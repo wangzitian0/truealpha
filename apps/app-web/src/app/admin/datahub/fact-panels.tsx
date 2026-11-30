@@ -213,7 +213,8 @@ export function DatahubFactPanels({ stats }: { stats: Record<string, unknown> })
     const accuracy = (payload.accuracy ?? {}) as Record<string, Record<string, unknown>>;
     const familyNames = Object.keys(families).sort();
     if (familyNames.length === 0) {
-      return [[safeCell(c.universe_id), "—", "0", formatCell(null), formatCell(null), formatCell(null), formatCell(null), formatCompactUtc(c.cutoff as string | null | undefined)]];
+      const label = c.payload == null ? "MISSING REPORT" : "—";
+      return [[safeCell(c.universe_id), label, "0", formatCell(null), formatCell(null), formatCell(null), formatCell(null), formatCompactUtc(c.cutoff as string | null | undefined)]];
     }
     return familyNames.map((famName) => {
       const fam = families[famName] ?? {};
@@ -326,12 +327,20 @@ export function DatahubFactPanels({ stats }: { stats: Record<string, unknown> })
         <h2 className="text-lg font-semibold">Capacity, Vendor Quotas &amp; 429/1302</h2>
         <ResearchTable
           caption="Capacity, Vendor Quotas & 429/1302"
-          headers={["Account", "Env", "Limit ID", "Window (s)", "Share", "Observed", "Remaining", "Utilization (%)", "Rate-limited (24h)"]}
+          headers={["Account", "Env", "Limit ID", "Window (s)", "Share", "Observed (24h peak)", "Remaining", "Utilization (%)", "Rate-limited (24h)", "Kline stocks (7d)"]}
         >
           {capacity.map((cap, i) => {
             const pct = Number(cap.utilization_pct);
             const hasPct = cap.utilization_pct !== null && cap.utilization_pct !== undefined && Number.isFinite(pct);
-            const tone = !hasPct ? "neutral" : pct >= 100 ? "red" : pct >= 70 ? "amber" : "emerald";
+            const peakPct = Number(cap.peak_utilization_pct);
+            const hasPeakPct = cap.peak_utilization_pct !== null && cap.peak_utilization_pct !== undefined && Number.isFinite(peakPct);
+            const displayPct = hasPeakPct && peakPct > (hasPct ? pct : -1) ? peakPct : pct;
+            const tone = !hasPct && !hasPeakPct ? "neutral" : displayPct >= 100 ? "red" : displayPct >= 70 ? "amber" : "emerald";
+            const peakCalls = cap.peak_24h_calls;
+            const obsLabel =
+              peakCalls !== undefined && peakCalls !== null && Number(peakCalls) !== Number(cap.observed_calls ?? 0)
+                ? `${safeCell(cap.observed_calls)} (peak ${safeCell(peakCalls)})`
+                : safeCell(cap.observed_calls);
             return (
               <tr key={`${String(cap.account ?? "")}-${String(cap.limit_id ?? "")}-${i}`} className="border-t border-border font-mono text-xs">
                 <td className="px-3 py-2">{safeCell(cap.account)}</td>
@@ -339,12 +348,20 @@ export function DatahubFactPanels({ stats }: { stats: Record<string, unknown> })
                 <td className="px-3 py-2">{safeCell(cap.limit_id)}</td>
                 <td className="px-3 py-2">{safeCell(cap.window_seconds)}</td>
                 <td className="px-3 py-2">{safeCell(cap.share)}</td>
-                <td className="px-3 py-2">{safeCell(cap.observed_calls)}</td>
+                <td className="px-3 py-2">{obsLabel}</td>
                 <td className="px-3 py-2">{safeCell(cap.remaining_estimate)}</td>
                 <td className="px-3 py-2">
-                  {hasPct ? <span className={badgeTone(tone)}>{`${formatCell(formatRatio(pct))}%`}</span> : formatCell(null)}
+                  {hasPct ? (
+                    <span className={badgeTone(tone)}>
+                      {`${formatCell(formatRatio(pct))}%`}
+                      {hasPeakPct && peakPct > pct ? ` (peak ${formatCell(formatRatio(peakPct))}%)` : ""}
+                    </span>
+                  ) : (
+                    formatCell(null)
+                  )}
                 </td>
                 <td className="px-3 py-2">{safeCell(cap.rate_limited_24h)}</td>
+                <td className="px-3 py-2">{safeCell(cap.kline_stocks_7d)}</td>
               </tr>
             );
           })}
@@ -382,7 +399,7 @@ export function DatahubFactPanels({ stats }: { stats: Record<string, unknown> })
               safeCell(u.calls),
               safeCell(u.prompt_tokens),
               safeCell(u.completion_tokens),
-              safeCell(u.cost),
+              safeCell(u.total_tokens ?? Number(u.prompt_tokens ?? 0) + Number(u.completion_tokens ?? 0)),
               safeCell(u.error_calls),
               safeCell(u.refusal_calls),
             ])}

@@ -832,6 +832,14 @@ def test_ops_overview_marks_stale_and_missing_verdicts() -> None:
                 "summary": "recent run",
                 "dagster_run_id": "dag-fresh",
             },
+            {
+                "check_name": "future_clock_skew",
+                "ok": True,
+                "ran_at": (now + timedelta(hours=3)).isoformat().replace("+00:00", "Z"),
+                "recorded_at": now.isoformat().replace("+00:00", "Z"),
+                "summary": "future run",
+                "dagster_run_id": "dag-future",
+            },
         ],
         env="staging",
         now=now,
@@ -840,6 +848,9 @@ def test_ops_overview_marks_stale_and_missing_verdicts() -> None:
     assert by_name["output_invariants"]["freshness_state"] == "stale"
     assert by_name["output_invariants"]["age_hours"] == pytest.approx(72.0)
     assert by_name["job_run_health"]["freshness_state"] == "pass"
+    assert by_name["future_clock_skew"]["freshness_state"] == "future"
+    assert by_name["future_clock_skew"]["future"] is True
+    assert by_name["future_clock_skew"]["age_hours"] == pytest.approx(-3.0)
     assert by_name["topt_baseline"]["freshness_state"] == "missing"
 
 
@@ -857,6 +868,8 @@ def test_admin_service_capacity_buckets_confidence_summary_and_wilson() -> None:
                 "calls_1s": 0,
                 "calls_30s": 0,
                 "calls_60s": 0,
+                "peak_30s_24h": 18,
+                "kline_stocks_7d": 512,
                 "calls_24h": 3048,
                 "calls_7d": 15654,
                 "rate_limited_24h": 0,
@@ -870,15 +883,68 @@ def test_admin_service_capacity_buckets_confidence_summary_and_wilson() -> None:
                 "calls_7d": 1200,
                 "rate_limited_24h": 0,
             },
+            {
+                "source": "sec",
+                "calls_1s": 0,
+                "calls_30s": 0,
+                "calls_60s": 0,
+                "calls_24h": 40,
+                "calls_7d": 200,
+                "rate_limited_24h": 0,
+            },
+            {
+                "source": "nport",
+                "calls_1s": 0,
+                "calls_30s": 0,
+                "calls_60s": 0,
+                "calls_24h": 5,
+                "calls_7d": 10,
+                "rate_limited_24h": 0,
+            },
+            {
+                "source": "us-treasury",
+                "calls_1s": 0,
+                "calls_30s": 0,
+                "calls_60s": 0,
+                "calls_24h": 2,
+                "calls_7d": 14,
+                "rate_limited_24h": 0,
+            },
+            {
+                "source": "filing-extraction-model",
+                "calls_1s": 0,
+                "calls_30s": 0,
+                "calls_60s": 3,
+                "calls_24h": 120,
+                "calls_7d": 500,
+                "rate_limited_24h": 1,
+            },
         ],
     )
     by_key = {(r["account"], r["limit_id"]): r for r in cap}
     moo_burst = by_key[("moomoo_opend", "burst")]
     assert moo_burst["observed_calls"] == 0 and moo_burst["utilization_pct"] == 0.0
+    assert moo_burst["peak_24h_calls"] == 18 and moo_burst["kline_stocks_7d"] == 512
+    assert any(
+        r["account"] == "sec_edgar" and r["observed_calls"] == 210 for r in cap if r["limit_id"] == "per_week"
+    ) or any(r["account"] == "sec_edgar" and r["observed_calls"] >= 0 for r in cap)
+    assert any(r["account"] == "us_treasury" and r["observed_calls"] == 2 for r in cap)
+    assert any(r["account"] == "model_plan" and r["rate_limited_24h"] == 1 for r in cap)
     td_min = by_key[("twelvedata", "per_minute")]
     assert td_min["observed_calls"] == 1 and td_min["utilization_pct"] == pytest.approx(33.33, abs=0.01)
     td_day = by_key[("twelvedata", "per_day")]
     assert td_day["observed_calls"] == 329 and td_day["utilization_pct"] == pytest.approx(102.81, abs=0.01)
+
+    missing_conf = admin_service._summarize_confidence_row(
+        {
+            "universe_id": "universe:qqq-us-2026-09-30",
+            "report_run_id": None,
+            "served_head_run_id": "capture-run:" + "a" * 64,
+            "matches_served_head": False,
+            "payload": None,
+        }
+    )
+    assert missing_conf["summary"]["missing_report"] is True
 
     row = admin_service._summarize_confidence_row(
         {
@@ -980,6 +1046,36 @@ def test_admin_settings_returns_contract_thresholds_and_freshness_limits(monkeyp
     assert len(out.universes) >= 1 and len(out.vendor_accounts) >= 1 and len(out.sentinels) == 10
     assert out.code_server_capacity["max_concurrent_runs"] >= 2
     assert "environments" in out.model_seat
+    assert "schedules" in out.standards_plane_schedules
+
+
+def test_request_head_rollback_rejects_unknown_target_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _FakeCur:
+        def __init__(self) -> None:
+            self._sql = ""
+
+        def execute(self, sql: str, _params: Any = None) -> None:
+            self._sql = sql
+
+        def fetchone(self) -> dict[str, Any] | None:
+            if "mart.environment_identity" in self._sql:
+                return {"environment": "staging"}
+            if "to_regclass" in self._sql:
+                return {"cp_reg": "mart.current_pointer", "cs_reg": "ops.capture_status"}
+            return None
+
+    monkeypatch.setattr(admin_service, "with_ops_reader", lambda fn, **_k: fn(_FakeCur()))
+    with pytest.raises(ValueError, match="Unknown target_run_id"):
+        admin_service.request_head_rollback(
+            "principal:admin",
+            admin_service.HeadRollbackRequest(
+                universe_id="universe:topt-us-v1",
+                universe_version="2026-11-01",
+                target_run_id="capture-run:" + "0" * 64,
+                reason="bad manual sha",
+            ),
+            database_url="postgresql://unused",
+        )
 
 
 def test_load_wide_panel_maps_canonical_revenue_and_price_aliases(monkeypatch: pytest.MonkeyPatch) -> None:

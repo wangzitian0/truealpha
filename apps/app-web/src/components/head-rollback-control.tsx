@@ -27,9 +27,14 @@ export function HeadRollbackControl({ heads = [], captureRuns = [] }: Props) {
     setSelectedHeadIdx(idx);
     const h = heads[idx];
     if (!h) return;
-    setUniverseId(String(h.universe_id ?? ""));
+    const uid = String(h.universe_id ?? "");
+    setUniverseId(uid);
     setUniverseVersion(String(h.universe_version ?? ""));
     setFactorId(String(h.factor_id ?? "gross_profit_per_employee"));
+    const matchingRun = captureRuns.find((r) => String(r.universe_id ?? "") === uid);
+    if (matchingRun?.run_id) {
+      setTargetRunId(String(matchingRun.run_id));
+    }
   }
 
   async function submit(event: React.FormEvent) {
@@ -118,6 +123,23 @@ export function HeadRollbackControl({ heads = [], captureRuns = [] }: Props) {
         </label>
         <label className="space-y-1 text-xs text-gray-300">
           <span>Target capture run ID</span>
+          {captureRuns.length > 0 && (
+            <select
+              aria-label="Choose known capture run"
+              value={captureRuns.some((r) => String(r.run_id ?? "") === targetRunId) ? targetRunId : ""}
+              onChange={(e) => {
+                if (e.target.value) setTargetRunId(e.target.value);
+              }}
+              className="mb-1 w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono text-xs"
+            >
+              <option value="">Select a known capture run or type below…</option>
+              {captureRuns.map((r, i) => (
+                <option key={`${String(r.run_id ?? "")}-${i}`} value={String(r.run_id ?? "")}>
+                  {String(r.universe_id ?? "")} · {String(r.advanced_at ?? r.cutoff ?? "")} · {String(r.run_id ?? "").slice(0, 24)}
+                </option>
+              ))}
+            </select>
+          )}
           <input
             type="text"
             required
@@ -129,9 +151,9 @@ export function HeadRollbackControl({ heads = [], captureRuns = [] }: Props) {
           />
           {captureRuns.length > 0 && (
             <datalist id="capture-run-choices">
-              {captureRuns.map((r) => (
-                <option key={String(r.run_id ?? "")} value={String(r.run_id ?? "")}>
-                  {String(r.universe_id ?? "")} · {String(r.cutoff ?? "")}
+              {captureRuns.map((r, i) => (
+                <option key={`${String(r.run_id ?? "")}-${i}`} value={String(r.run_id ?? "")}>
+                  {String(r.universe_id ?? "")} · {String(r.advanced_at ?? r.cutoff ?? "")}
                 </option>
               ))}
             </datalist>
