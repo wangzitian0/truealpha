@@ -203,3 +203,67 @@ def test_prod_surface_sends_audit_user_agent() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_prod_surface_retries_stale_data_engine_git_sha_until_converged() -> None:
+    base = "https://truealpha.club"
+    clock = [0.0]
+    sleeps: list[float] = []
+    health_calls = 0
+
+    def _sleep(sec: float) -> None:
+        sleeps.append(sec)
+        clock[0] += sec
+
+    def _get(url: str) -> tuple[int, str]:
+        nonlocal health_calls
+        if url == f"{base}/api/health":
+            health_calls += 1
+            de_sha = "v0.3.26" if health_calls < 3 else "v0.3.28"
+            return 200, _healthy_payload(version="v0.3.28", git_sha="v0.3.28", data_engine_git_sha=de_sha)
+        return 200, "<html></html>"
+
+    problems = verify_prod_surface(
+        base,
+        version_ref="v0.3.28",
+        http_get=_get,
+        retry_timeout_seconds=10.0,
+        retry_interval_seconds=3.0,
+        sleep_fn=_sleep,
+        now_fn=lambda: clock[0],
+    )
+    assert problems == []
+    assert health_calls == 3
+    assert sleeps == [3.0, 3.0]
+
+
+def test_prod_surface_fails_closed_after_retry_timeout_on_persistent_mismatch() -> None:
+    base = "https://truealpha.club"
+    clock = [0.0]
+    sleeps: list[float] = []
+
+    def _sleep(sec: float) -> None:
+        sleeps.append(sec)
+        clock[0] += sec
+
+    getter = _fake_http(
+        {
+            f"{base}/api/health": (
+                200,
+                _healthy_payload(version="v0.3.28", git_sha="v0.3.28", data_engine_git_sha="v0.3.26"),
+            ),
+            f"{base}/": (200, "<html></html>"),
+            f"{base}/login": (200, "<html></html>"),
+        }
+    )
+    problems = verify_prod_surface(
+        base,
+        version_ref="v0.3.28",
+        http_get=getter,
+        retry_timeout_seconds=5.0,
+        retry_interval_seconds=3.0,
+        sleep_fn=_sleep,
+        now_fn=lambda: clock[0],
+    )
+    assert any("data_engine_git_sha='v0.3.26'" in p for p in problems), problems
+    assert sleeps == [3.0, 2.0]
