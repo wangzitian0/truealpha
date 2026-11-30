@@ -6,6 +6,7 @@ import html as html_lib
 import json
 import re
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any, Final, Literal
 
@@ -317,6 +318,7 @@ def build_card_prompt(card: ResearchCard) -> str:
                 "metrics": [
                     {
                         "label": m.label,
+                        "label_zh": _DATA["metric_labels_zh"].get(m.label),
                         "value": m.value,
                         "currency": m.currency,
                         "unit": m.unit,
@@ -336,9 +338,10 @@ def build_card_prompt(card: ResearchCard) -> str:
         f"PROMPT_VERSION: {XHS_CARD_PROMPT_VERSION}\n"
         f"REQUIRED_DIMENSIONS: {XHS_CARD_WIDTH_PX}x{XHS_CARD_HEIGHT_PX}\n"
         "VERIFICATION_CHECKLIST: Include verbatim card_id_required_prefix, cutoff_date, "
-        "research_risk_note, source_attribution, each subject's availability & claim_class "
-        "(and scenario_only if present), and every metric's exact raw value string, period, "
-        "confidence, and trace_prefix in the HTML text.\n"
+        "research_risk_note, source_attribution, each subject's exact display_name (or subject_id), "
+        "availability & claim_class (and scenario_only if present), and for EVERY metric include its exact "
+        "raw `label` OR exact `label_zh` string verbatim (never shorten to bare P/GP or P/S), "
+        "exact unrounded `value` digits (no M/K suffix or decimal rounding), period, confidence, and trace_prefix.\n"
         f"INPUT_RESEARCH_CARD_JSON:\n{json.dumps(payload, indent=2, ensure_ascii=False)}"
     )
 
@@ -364,6 +367,40 @@ def _has(doc: str, raw: str, norm: str) -> bool:
     return raw in doc or _esc(raw) in doc or _WS_RE.sub(" ", html_lib.unescape(raw)).strip() in norm
 
 
+def _format_grouped_decimal(raw: str) -> str | None:
+    stripped = raw.strip()
+    if not stripped:
+        return None
+    try:
+        dec = Decimal(stripped)
+    except InvalidOperation:
+        return None
+    if not dec.is_finite():
+        return None
+    sign, unsigned = (stripped[0], stripped[1:]) if stripped[0] in "+-" else ("", stripped)
+    if not unsigned.replace(".", "", 1).isdigit():
+        return None
+    int_part, dot, frac_part = unsigned.partition(".")
+    if not int_part:
+        return None
+    chunks = [int_part[max(0, i - 3) : i] for i in range(len(int_part), 0, -3)]
+    return f"{sign}{','.join(reversed(chunks))}{dot}{frac_part}"
+
+
+def _has_numeric_value(doc: str, raw: str, norm: str) -> bool:
+    if _has(doc, raw, norm):
+        return True
+    grouped = _format_grouped_decimal(raw)
+    return grouped is not None and _has(doc, grouped, norm)
+
+
+def _has_subject_name(doc: str, display_name: str, subject_id: str, norm: str) -> bool:
+    if _has(doc, display_name, norm) or subject_id in doc:
+        return True
+    parts = [part.strip() for part in display_name.split(" · ") if part.strip()]
+    return len(parts) > 1 and all(_has(doc, part, norm) for part in parts)
+
+
 def verify_card_html(card: ResearchCard, html: str) -> tuple[bool, tuple[str, ...]]:
     u = _TAG_RE.sub(" ", html)
     for _ in range(3):
@@ -387,7 +424,7 @@ def verify_card_html(card: ResearchCard, html: str) -> tuple[bool, tuple[str, ..
         if bad:
             v.append(code)
     for s in card.subjects:
-        if not _has(html, s.display_name, norm) and s.subject_id not in html:
+        if not _has_subject_name(html, s.display_name, s.subject_id, norm):
             v.append(f"missing_subject:{s.subject_id}")
         if s.availability.value not in html and s.availability.value not in norm:
             v.append(f"missing_subject_availability:{s.subject_id}:{s.availability.value}")
@@ -409,7 +446,11 @@ def verify_card_html(card: ResearchCard, html: str) -> tuple[bool, tuple[str, ..
                     else None
                 )
             )
-            if m.value is not None and not _has(html, m.value, norm) and not (zh_val and _has(html, zh_val, norm)):
+            if (
+                m.value is not None
+                and not _has_numeric_value(html, m.value, norm)
+                and not (zh_val and _has(html, zh_val, norm))
+            ):
                 v.append(f"missing_metric_value:{s.subject_id}:{m.label}:{m.value}")
             for t, k in (
                 (m.currency if m.value is not None else None, "currency"),

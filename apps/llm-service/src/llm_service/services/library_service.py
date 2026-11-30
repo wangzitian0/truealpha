@@ -412,6 +412,7 @@ def _lookup_governed_card_artifact(
     *,
     card_kind: str,
     subject_key: str,
+    subject_aliases: tuple[str, ...] = (),
     convention: str,
     universe: str,
     cutoff_at: datetime | None = None,
@@ -420,6 +421,7 @@ def _lookup_governed_card_artifact(
     wildcard_universe = universe in ("", "all")
     universe_candidates = [universe, f"universe-list:{universe}"] if not wildcard_universe else [universe]
     universe_prefix = f"universe:{universe}-%" if not wildcard_universe else ""
+    subject_candidates = list(dict.fromkeys([subject_key, *(a for a in subject_aliases if a)]))
     sql = """
       select a.html, a.render_mode, a.card_json
       from mart.research_card_artifacts a
@@ -427,7 +429,7 @@ def _lookup_governed_card_artifact(
       where h.run_id is not null
         and not starts_with(h.universe_id, 'universe:canary-')
         and a.card_kind = %s
-        and a.subject_key = %s
+        and a.subject_key = any(%s::text[])
         and a.convention = %s
         and (%s::boolean or a.universe = any(%s::text[]) or a.universe like %s)
         and (%s::timestamptz is null or a.cutoff_at = %s::timestamptz)
@@ -440,7 +442,7 @@ def _lookup_governed_card_artifact(
             sql,
             (
                 card_kind,
-                subject_key,
+                subject_candidates,
                 convention,
                 wildcard_universe,
                 universe_candidates,
@@ -679,18 +681,27 @@ def export_or_render_card(
             card=json.loads(render_card_json(card)),
         )
 
-    pre = (
-        _lookup_governed_card_artifact(
-            card_kind=req.card_kind.value,
-            subject_key=subject_key,
-            convention=norm_convention,
-            universe=norm_universe,
-            cutoff_at=target_cutoff_dt,
-            database_url=postgres_db_url,
-        )
-        if req.page is None and postgres_db_url is not None
-        else None
-    )
+    etf_aliases: tuple[str, ...] = ()
+    if req.card_kind == CardKind.ETF and card.subjects:
+        for m in card.subjects[0].metrics:
+            if m.trace and m.trace.reference_id.startswith("mart.fund_virtual_company:"):
+                parts = m.trace.reference_id.split(":", 2)
+                if len(parts) == 3 and parts[2]:
+                    etf_aliases = (parts[2],)
+                    break
+
+    lookup_kwargs: dict[str, Any] = {
+        "card_kind": req.card_kind.value,
+        "subject_key": subject_key,
+        "convention": norm_convention,
+        "universe": norm_universe,
+        "cutoff_at": target_cutoff_dt,
+        "database_url": postgres_db_url,
+    }
+    if etf_aliases:
+        lookup_kwargs["subject_aliases"] = etf_aliases
+
+    pre = _lookup_governed_card_artifact(**lookup_kwargs) if req.page is None and postgres_db_url is not None else None
     if pre is None:
         raise LookupError(
             "No verified LLM HTML card artifact exists for this governed run; export JSON or wait for card materialization."
