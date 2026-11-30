@@ -99,7 +99,8 @@ def test_store_skips_the_write_when_head_reports_the_same_length() -> None:
 
 
 def test_store_skips_the_write_when_head_reports_a_gzip_object_of_the_same_payload() -> None:
-    client = HeadScriptedS3({"ContentLength": 7, "Metadata": {"sha256": hashlib.sha256(BODY).hexdigest()}})
+    recorded = {"Sha256": hashlib.sha256(BODY).hexdigest(), "codec": "gzip"}
+    client = HeadScriptedS3({"ContentLength": 7, "Metadata": recorded})
 
     _store(client).store(_capture())
 
@@ -108,6 +109,15 @@ def test_store_skips_the_write_when_head_reports_a_gzip_object_of_the_same_paylo
 
 def test_store_refuses_an_object_whose_recorded_sha256_is_another_payload() -> None:
     client = HeadScriptedS3({"ContentLength": len(BODY), "Metadata": {"sha256": "0" * 64}})
+
+    with pytest.raises(StorageError, match="content-address collision"):
+        _store(client).store(_capture())
+
+    assert client.put_calls == []
+
+
+def test_store_refuses_a_plain_object_of_another_length_that_records_the_payload_sha256() -> None:
+    client = HeadScriptedS3({"ContentLength": len(BODY) - 1, "Metadata": {"sha256": hashlib.sha256(BODY).hexdigest()}})
 
     with pytest.raises(StorageError, match="content-address collision"):
         _store(client).store(_capture())
