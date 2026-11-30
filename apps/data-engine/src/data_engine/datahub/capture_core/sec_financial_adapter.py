@@ -306,14 +306,48 @@ def _parse_entry_datum(entry: Mapping[str, Any], *, cutoff: date, allow_duration
     )
 
 
+class IndexedFacts(dict[str, Any]):
+    """Per-issuer `dict` subclass caching parsed XBRL entries across multiple cutoffs."""
+
+    def __init__(self, payload: Mapping[str, Any]) -> None:
+        super().__init__(payload)
+        self._entry_cache: dict[tuple[str, str, str, bool, bool], tuple[_Datum, ...]] = {}
+
+    def parsed_entries(
+        self, taxonomy: str, concept: str, unit: str, *, allow_duration: bool, segmented_only: bool
+    ) -> tuple[_Datum, ...]:
+        cache_key = (taxonomy, concept, unit, allow_duration, segmented_only)
+        cached = self._entry_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        entries = self.get("facts", {}).get(taxonomy, {}).get(concept, {}).get("units", {}).get(unit)
+        parsed: list[_Datum] = []
+        for entry in entries or ():
+            has_segment = _segment_key(entry, unit) is not None
+            if has_segment != segmented_only:
+                continue
+            datum = _parse_entry_datum(entry, cutoff=date.max, allow_duration=allow_duration)
+            if datum is not None:
+                parsed.append(datum)
+        result = tuple(parsed)
+        self._entry_cache[cache_key] = result
+        return result
+
+
 def annual_values_by_period_end(
     facts: dict[str, Any], taxonomy: str, concept: str, unit: str, cutoff: date
 ) -> dict[date, _Datum]:
     """Annual or instant values of one XBRL concept knowable at `cutoff`, keyed by period end."""
+    if isinstance(facts, IndexedFacts):
+        values: dict[date, _Datum] = {}
+        for datum in facts.parsed_entries(taxonomy, concept, unit, allow_duration=True, segmented_only=False):
+            if datum.filed <= cutoff:
+                _record_better_datum(values, datum.period_end, datum)
+        return values
     entries = facts.get("facts", {}).get(taxonomy, {}).get(concept, {}).get("units", {}).get(unit)
     if not entries:
         return {}
-    values: dict[date, _Datum] = {}
+    values = {}
     for entry in entries:
         if _segment_key(entry, unit) is not None:
             continue
@@ -593,6 +627,13 @@ def _segmented_shares_datum(facts: dict[str, Any], ruleset: ConceptMappingRulese
         return None
     candidates: dict[date, _Datum] = {}
     for item in mapping.concepts:
+        if isinstance(facts, IndexedFacts):
+            for datum in facts.parsed_entries(
+                item.taxonomy, item.concept, mapping.unit, allow_duration=False, segmented_only=True
+            ):
+                if datum.filed <= cutoff:
+                    _record_better_datum(candidates, datum.period_end, datum)
+            continue
         entries = facts.get("facts", {}).get(item.taxonomy, {}).get(item.concept, {}).get("units", {}).get(mapping.unit)
         for entry in entries or ():
             if _segment_key(entry, mapping.unit) is None:

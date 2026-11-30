@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Sequence
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -11,6 +12,62 @@ import psycopg
 from factors.backtest.corporate_actions import SeriesBar, SplitDerivationError, SplitEvent, derive_split_events
 
 DailySeries = dict[str, dict[date, tuple[Decimal | None, Decimal | None]]]
+
+_LAST_CLOSE_BULK_SQL = (
+    "select symbol, trading_date, close, transaction_time "
+    "from staging.market_prices_daily "
+    "where symbol = any(%s) and adjust = %s and close is not null "
+    "order by symbol, trading_date asc, recorded_at desc"
+)
+
+
+class DailyCloseIndex:
+    """In-memory PIT lookup equivalent to `trading_date < cutoff_date and transaction_time < cutoff_at`."""
+
+    def __init__(
+        self,
+        dates_by_symbol: dict[str, list[date]],
+        vintages_by_symbol: dict[str, list[list[tuple[Decimal, datetime]]]],
+    ) -> None:
+        self._dates = dates_by_symbol
+        self._vintages = vintages_by_symbol
+
+    @classmethod
+    def from_rows(cls, rows: Sequence[tuple[str, date, Any, datetime]]) -> DailyCloseIndex:
+        dates_by_symbol: dict[str, list[date]] = {}
+        vintages_by_symbol: dict[str, list[list[tuple[Decimal, datetime]]]] = {}
+        for symbol, trading_date, close, tx_time in rows:
+            sym = str(symbol)
+            dates = dates_by_symbol.setdefault(sym, [])
+            vintages = vintages_by_symbol.setdefault(sym, [])
+            if not dates or dates[-1] != trading_date:
+                dates.append(trading_date)
+                vintages.append([])
+            vintages[-1].append((Decimal(close), tx_time))
+        return cls(dates_by_symbol, vintages_by_symbol)
+
+    def lookup(self, symbol: str, cutoff_at: datetime) -> tuple[Decimal, datetime] | None:
+        dates = self._dates.get(symbol)
+        if not dates:
+            return None
+        vintages = self._vintages[symbol]
+        cutoff_date = cutoff_at.astimezone(UTC).date()
+        idx = bisect_left(dates, cutoff_date) - 1
+        for i in range(idx, -1, -1):
+            for close, tx_time in vintages[i]:
+                if tx_time < cutoff_at:
+                    return close, tx_time
+        return None
+
+
+def load_daily_close_index(
+    connection: psycopg.Connection[Any], symbols: Sequence[str], *, adjust: str
+) -> DailyCloseIndex:
+    if not symbols:
+        return DailyCloseIndex({}, {})
+    rows = connection.execute(_LAST_CLOSE_BULK_SQL, (sorted(set(symbols)), adjust)).fetchall()
+    return DailyCloseIndex.from_rows(rows)
+
 
 _SERIES_SQL = (
     "select distinct on (symbol, trading_date) symbol, trading_date, open, close "
@@ -71,4 +128,11 @@ def split_events_by_symbol(
     return events
 
 
-__all__ = ["DailySeries", "load_daily_series", "split_events_by_symbol", "split_events_of"]
+__all__ = [
+    "DailyCloseIndex",
+    "DailySeries",
+    "load_daily_close_index",
+    "load_daily_series",
+    "split_events_by_symbol",
+    "split_events_of",
+]
