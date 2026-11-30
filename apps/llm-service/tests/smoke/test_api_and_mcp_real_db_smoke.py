@@ -95,13 +95,41 @@ def test_all_seven_domains_http_and_mcp_on_real_postgres_as_app_service_login(
             assert trigger_resp.status_code == 202, trigger_resp.text
             trigger_dedupe = trigger_resp.json()["dedupe_key"]
 
+            # Unseeded target_run_id must be rejected cleanly before queuing (#1747).
+            rejected_rb = client.post(
+                "/api/v1/admin/head-rollback",
+                json={
+                    "universe_id": "universe:topt-smoke",
+                    "universe_version": "v1",
+                    "factor_id": "gross_profit_per_employee",
+                    "target_run_id": "capture-run:smoke-missing",
+                    "reason": "smoke invalid check",
+                },
+            )
+            assert rejected_rb.status_code == 400, rejected_rb.text
+
+            smoke_run_id = "capture-run:" + "a" * 64
+            with psycopg.connect(ctx.superuser_url, autocommit=True) as su_conn:
+                su_conn.execute(
+                    "insert into staging.evidence_nodes (node_id, kind, content_sha256, valid_from, transaction_time, recorded_at) "
+                    "values (%s, 'capture_run', %s, '2026-11-01', now(), now()) on conflict (node_id) do nothing",
+                    (smoke_run_id, "a" * 64),
+                )
+                su_conn.execute(
+                    "insert into mart.current_pointer (pointer_id, content_sha256, environment, universe_id, "
+                    "universe_version, factor_id, target_run_id, sequence, previous_run_id, advanced_at) "
+                    "values (%s, %s, (select environment from mart.environment_identity), 'universe:topt-smoke', "
+                    "'v1', 'gross_profit_per_employee', %s, 0, null, now()) on conflict do nothing",
+                    ("current-pointer:" + "a" * 64, "a" * 64, smoke_run_id),
+                )
+
             rollback_resp = client.post(
                 "/api/v1/admin/head-rollback",
                 json={
                     "universe_id": "universe:topt-smoke",
                     "universe_version": "v1",
                     "factor_id": "gross_profit_per_employee",
-                    "target_run_id": "capture-run:smoke-prev",
+                    "target_run_id": smoke_run_id,
                     "reason": "smoke test",
                 },
             )
@@ -111,6 +139,7 @@ def test_all_seven_domains_http_and_mcp_on_real_postgres_as_app_service_login(
             ops_after = client.get("/api/v1/admin/ops").json()
             assert any(row["dedupe_key"] == trigger_dedupe for row in ops_after["trigger_queue"])
             assert any(row["dedupe_key"] == rollback_dedupe for row in ops_after["rollback_requests"])
+            assert any(row["run_id"] == smoke_run_id for row in ops_after["recent_capture_runs"])
 
             # 5. real fact rows seeded into DB appear identically via HTTP and admin MCP tools
             with psycopg.connect(ctx.superuser_url, autocommit=True) as su_conn:
@@ -143,7 +172,8 @@ def test_all_seven_domains_http_and_mcp_on_real_postgres_as_app_service_login(
                 )
                 su_conn.execute(
                     "insert into dagster.event_logs (run_id, event, dagster_event_type, timestamp) "
-                    "values (%s, %s, %s, %s::timestamp), (%s, %s, %s, %s::timestamp)",
+                    "values (%s, %s, %s, (now() at time zone 'utc') - interval '1 hour'), "
+                    "(%s, %s, %s, (now() at time zone 'utc') - interval '30 minutes')",
                     (
                         "dagster-fail-1",
                         json.dumps(
@@ -157,23 +187,21 @@ def test_all_seven_domains_http_and_mcp_on_real_postgres_as_app_service_login(
                             }
                         ),
                         "STEP_FAILURE",
-                        "2026-11-25 05:11:06",
                         "dagster-ok-1",
                         json.dumps({"user_message": "Executing steps in process"}),
                         "ENGINE_EVENT",
-                        "2026-11-25 05:12:00",
                     ),
                 )
 
             ops_with_failures = client.get("/api/v1/admin/ops")
             assert ops_with_failures.status_code == 200, ops_with_failures.text
-            assert ops_with_failures.json()["failed_job_errors"] == [
-                {
-                    "run_id": "dagster-fail-1",
-                    "first_line_error": "Failure: smoke step boom",
-                    "logged_at": "2026-11-25T05:11:06Z",
-                }
-            ]
+            errs = ops_with_failures.json()["failed_job_errors"]
+            assert len(errs) == 1
+            assert errs[0]["run_id"] == "dagster-fail-1"
+            assert errs[0]["first_line_error"] == "Failure: smoke step boom"
+            assert errs[0]["job_name"] == "unknown"
+            assert errs[0]["recovered"] is False
+            assert errs[0]["logged_at"]
 
             datahub_with_facts = client.get("/api/v1/admin/datahub").json()
             assert any(row["metric"] == "smoke_metric" for row in datahub_with_facts["backfill_health"])
@@ -190,13 +218,7 @@ def test_all_seven_domains_http_and_mcp_on_real_postgres_as_app_service_login(
         assert isinstance(call_mcp_tool(mcp, "library_documents_list"), dict)
         ops_snap = call_mcp_tool(mcp, "admin_ops_snapshot")
         assert isinstance(ops_snap, dict)
-        assert ops_snap["failed_job_errors"] == [
-            {
-                "run_id": "dagster-fail-1",
-                "first_line_error": "Failure: smoke step boom",
-                "logged_at": "2026-11-25T05:11:06Z",
-            }
-        ]
+        assert ops_snap["failed_job_errors"] == errs
         facts_payload = call_mcp_tool(mcp, "admin_datahub_facts")
         assert any(row["metric"] == "smoke_metric" for row in facts_payload["facts"]["backfill_health"])
         assert any(row["invariant_id"] == "smoke-invariant-1" for row in facts_payload["facts"]["output_invariants"])

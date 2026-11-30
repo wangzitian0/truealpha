@@ -925,6 +925,8 @@ def test_admin_service_capacity_buckets_confidence_summary_and_wilson() -> None:
     moo_burst = by_key[("moomoo_opend", "burst")]
     assert moo_burst["observed_calls"] == 0 and moo_burst["utilization_pct"] == 0.0
     assert moo_burst["peak_24h_calls"] == 18 and moo_burst["kline_stocks_7d"] == 512
+    moo_kline = by_key[("moomoo_opend", "kline_stocks")]
+    assert moo_kline["observed_calls"] == 512 and moo_kline["kline_stocks_7d"] == 512
     assert any(
         r["account"] == "sec_edgar" and r["observed_calls"] == 210 for r in cap if r["limit_id"] == "per_week"
     ) or any(r["account"] == "sec_edgar" and r["observed_calls"] >= 0 for r in cap)
