@@ -61,6 +61,8 @@ __setApiFetch(async (input) => {
         : {
             app_git_sha: "abc123def456",
             data_engine: { git_sha: "fed987654321", image_digest: "sha256:1111", run_id: "de:1", created_at: "2026-11-25T00:00:00Z" },
+            dagster_daemon: { status: "healthy", latest_heartbeat_at: "2026-11-25T00:59:00Z", age_seconds: 12, daemons: [{ daemon_type: "SCHEDULER", last_heartbeat_at: "2026-11-25T00:59:00Z", age_seconds: 12 }] },
+            recent_capture_runs: [{ universe_id: "universe:topt-us-v1", universe_version: "2026-11-01", factor_id: "gross_profit_per_employee", run_id: RUN_ID, advanced_at: "2026-11-25T00:00:00Z" }],
             dependencies: [{ name: "database", status: "present", elapsed_ms: 2.4, detail: "Postgres ops reader reachable" }],
             served_heads: [
               {
@@ -83,7 +85,7 @@ __setApiFetch(async (input) => {
               { check_name: "topt_baseline", ok: true, freshness_state: "stale", age_hours: 72.0, max_age_hours: 48.0, ran_at: "2026-11-22T01:00:00Z", summary: "overdue check", dagster_run_id: "dag-0" },
               { check_name: "model_key_health", ok: null, freshness_state: "missing", age_hours: null, max_age_hours: 48.0, ran_at: null, summary: "missing from ops.nightly_verdicts", dagster_run_id: null },
             ],
-            failed_job_errors: [{ run_id: "dag-err-1", logged_at: "2026-11-25T00:30:00Z", first_line_error: "Upstream timeout 504" }],
+            failed_job_errors: [{ run_id: "dag-err-1", job_name: "topt_live_pipeline", recovered: true, logged_at: "2026-11-25T00:30:00Z", first_line_error: "Upstream timeout 504" }],
             runs: [{ run_id: "dag-1", job_name: "topt_live_pipeline", status: "SUCCESS", created_at: "2026-11-25T00:00:00Z", duration_seconds: 90 }],
             trigger_queue: [{ request_id: 11, job_name: "sp500_live_pipeline", force_fetch: true, requested_at: "2026-11-25T00:10:00Z", consumed_at: null, launched_run_key: null }],
             rollback_requests: [{ request_id: 3, universe_id: "universe:topt-us-v1", target_run_id: RUN_ID, reason: "revert spike", consumed_at: null, result_pointer_id: null }],
@@ -160,7 +162,7 @@ __setApiFetch(async (input) => {
             ],
             capacity: [{ account: "twelvedata", environment: "staging", limit_id: "per_day", window_seconds: 86400, share: 320, observed_calls: 64, remaining_estimate: 256, utilization_pct: 20.0, rate_limited_24h: 0 }],
             model_1302_by_day: [{ day: "2026-11-25", source: "zhipu", status_429: 1, code_1302: 2, total_calls: 20, failed_calls: 3 }],
-            llm_usage: [{ day: "2026-11-25", provider: "zhipu", served_model: "glm-4.5", standard: "gppe", calls: 15, prompt_tokens: 1200, completion_tokens: 400, cost: "0.25", error_calls: 1, refusal_calls: 0 }],
+            llm_usage: [{ day: "2026-11-25", provider: "zhipu", served_model: "glm-4.5", standard: "gppe", calls: 15, prompt_tokens: 1200, completion_tokens: 400, total_tokens: 1600, cost: "0.25", error_calls: 1, refusal_calls: 0 }],
             traffic: [{ source: "sec", calls: 40, failed: 0, avg_ms: 120, last_call: "2026-11-25 00:00:00Z" }],
             recent_calls: [{ id: 1, called_at: "2026-11-25 00:00:00Z", source: "sec", endpoint: "/api/xbrl", caller: "capture", ok: true, status_code: 200, duration_ms: 110, run_key: "rk-1", error: null }],
             ledger_coverage: [{ day: "2026-11-25", source: "sec", endpoint: "/api/xbrl", calls: 40, no_key: 0, by_reason: {}, keys_twice: 0, run_share: "1.0000", calls_per_run: "40.0" }],
@@ -410,6 +412,7 @@ __setApiFetch(async (input) => {
             },
             sentinels: [{ ticker: "AAPL", issuer_id: ISSUER_ID, trait: "tech_giant", defect_refs: ["#1"] }],
             metric_applicability: [{ ticker: "JPM", universe: "topt", metric: "gppe", status: "not_applicable", tracking_issue: "#528" }],
+            standards_plane_schedules: { schedules: { nport_monthly_schedule: { cron: "7 11 1 * *", status: { preview: "stopped", staging: "stopped", production: "stopped" } } } },
           };
     return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
   }
@@ -424,6 +427,8 @@ try {
   for (const needle of [
     "admin-ops-summary",
     "Run Backtest",
+    "Dagster Daemon",
+    "healthy",
     "Dependencies",
     "Postgres ops reader reachable",
     "Served heads",
@@ -432,7 +437,9 @@ try {
     "MISSING",
     "Failed job errors",
     "Upstream timeout 504",
+    "recovered",
     "Head rollback",
+    "Choose known capture run",
     "Target universe",
   ]) {
     assert(opsRich.includes(needle), `AdminOpsPage missing ${needle}`);
@@ -449,6 +456,8 @@ try {
     "70% (0.7)",
     "sec_edgar",
     "filing-extraction-model",
+    "Standards plane schedules",
+    "nport_monthly_schedule",
     "tech_giant",
   ]) {
     assert(settingsRich.includes(needle), `AdminSettingsPage missing ${needle}`);

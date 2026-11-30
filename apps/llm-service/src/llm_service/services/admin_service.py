@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 import uuid
@@ -19,6 +20,8 @@ from truealpha_runtime.checks import ObjectStorageCheck
 
 from llm_service.config import settings
 from llm_service.services._db import with_app_runtime, with_ops_reader
+
+logger = logging.getLogger(__name__)
 
 SWEEP_RUN_SOURCE_REGEX_SOURCE = "-[0-9]{8}T[0-9]{4}$"
 REGISTERED_RAW_SOURCE_FILTER = f"not (source ~ '{SWEEP_RUN_SOURCE_REGEX_SOURCE}')"
@@ -117,19 +120,23 @@ def _aggregate_ledger_window_rows(
 
 def governed_latest_per_universe_sql(table: str, extra_cols: str = "", payload_expr: str = "r.payload") -> str:
     return f"""
-  select distinct on (r.universe_id)
-         r.universe_id{extra_cols},
+  select h.universe_id{extra_cols},
          r.run_id as report_run_id,
          coalesce(h.run_id, h.head_run_id) as served_head_run_id,
          (h.run_id is not null and r.run_id = h.run_id) as matches_served_head,
          r.cutoff::text, r.created_at::text, {payload_expr} as payload
-  from {table} r
-  join mart.served_head h on h.universe_id = r.universe_id
+  from mart.served_head h
+  left join lateral (
+    select r.*
+    from {table} r
+    where r.universe_id = h.universe_id
+    order by (r.run_id = coalesce(h.run_id, h.head_run_id)) desc,
+             r.created_at desc
+    limit 1
+  ) r on true
   where h.factor_id = 'gross_profit_per_employee'
     and not starts_with(h.universe_id, 'universe:canary-')
-  order by r.universe_id,
-           (r.run_id = coalesce(h.run_id, h.head_run_id)) desc,
-           r.created_at desc
+  order by h.universe_id
 """
 
 
@@ -137,48 +144,55 @@ QUESTION_COVERAGE_SQL = governed_latest_per_universe_sql("mart.question_coverage
 _HIGH_CONFIDENCE_FROM, _MEDIUM_CONFIDENCE_FROM = confidence_band_thresholds()
 CONFIDENCE_REPORT_SQL = """
   with latest as (
-    select distinct on (r.universe_id)
-           r.universe_id, r.run_id,
+    select h.universe_id, r.run_id,
            r.run_id as report_run_id,
            coalesce(h.run_id, h.head_run_id) as served_head_run_id,
            (h.run_id is not null and r.run_id = h.run_id) as matches_served_head,
            r.cutoff::text, r.created_at::text, r.payload
-    from mart.datahub_confidence_report r
-    join mart.served_head h on h.universe_id = r.universe_id
+    from mart.served_head h
+    left join lateral (
+      select r.*
+      from mart.datahub_confidence_report r
+      where r.universe_id = h.universe_id
+      order by (r.run_id = coalesce(h.run_id, h.head_run_id)) desc,
+               r.created_at desc
+      limit 1
+    ) r on true
     where h.factor_id = 'gross_profit_per_employee'
       and not starts_with(h.universe_id, 'universe:canary-')
-    order by r.universe_id,
-             (r.run_id = coalesce(h.run_id, h.head_run_id)) desc,
-             r.created_at desc
+    order by h.universe_id
   )
   select universe_id, run_id, report_run_id, served_head_run_id,
          matches_served_head, cutoff, created_at,
-         (payload - 'cells' - 'sample') || jsonb_build_object(
-           'tier_counts',
-           case
-             when jsonb_typeof(latest.payload->'tier_counts') = 'object'
-               then latest.payload->'tier_counts'
-             else coalesce((
-               select jsonb_object_agg(fam_key, counts)
-               from (
-                 select fam.key as fam_key,
-                   jsonb_build_object(
-                     'high', count(*) filter (where tier_val = 'high' or (tier_val = '' and conf_num >= __HIGH_FROM__)),
-                     'medium', count(*) filter (where tier_val = 'medium' or (tier_val = '' and conf_num >= __MEDIUM_FROM__ and conf_num < __HIGH_FROM__)),
-                     'low', count(*) filter (where not coalesce(tier_val in ('high', 'medium') or (tier_val = '' and conf_num >= __MEDIUM_FROM__), false))
-                   ) as counts
-                 from jsonb_each(case when jsonb_typeof(latest.payload->'cells') = 'object' then latest.payload->'cells' else '{}'::jsonb end) as fam(key, value)
-                 cross join lateral jsonb_each(case when jsonb_typeof(fam.value) = 'object' then fam.value else '{}'::jsonb end) as cell(key, value)
-                 cross join lateral (
-                   select btrim(lower(coalesce(cell.value->>'tier', ''))) as tier_val,
-                          case when coalesce(cell.value->>'confidence', '') ~ '^-?[0-9]+(\\.[0-9]+)?$'
-                               then (cell.value->>'confidence')::numeric else null end as conf_num
-                 ) parsed
-                 group by fam.key
-               ) t
-             ), '{}'::jsonb)
-           end
-         ) as payload
+         case
+           when latest.payload is null then null
+           else (latest.payload - 'cells' - 'sample') || jsonb_build_object(
+             'tier_counts',
+             case
+               when jsonb_typeof(latest.payload->'tier_counts') = 'object'
+                 then latest.payload->'tier_counts'
+               else coalesce((
+                 select jsonb_object_agg(fam_key, counts)
+                 from (
+                   select fam.key as fam_key,
+                     jsonb_build_object(
+                       'high', count(*) filter (where tier_val = 'high' or (tier_val = '' and conf_num >= __HIGH_FROM__)),
+                       'medium', count(*) filter (where tier_val = 'medium' or (tier_val = '' and conf_num >= __MEDIUM_FROM__ and conf_num < __HIGH_FROM__)),
+                       'low', count(*) filter (where not coalesce(tier_val in ('high', 'medium') or (tier_val = '' and conf_num >= __MEDIUM_FROM__), false))
+                     ) as counts
+                   from jsonb_each(case when jsonb_typeof(latest.payload->'cells') = 'object' then latest.payload->'cells' else '{}'::jsonb end) as fam(key, value)
+                   cross join lateral jsonb_each(case when jsonb_typeof(fam.value) = 'object' then fam.value else '{}'::jsonb end) as cell(key, value)
+                   cross join lateral (
+                     select btrim(lower(coalesce(cell.value->>'tier', ''))) as tier_val,
+                            case when coalesce(cell.value->>'confidence', '') ~ '^-?[0-9]+(\\.[0-9]+)?$'
+                                 then (cell.value->>'confidence')::numeric else null end as conf_num
+                   ) parsed
+                   group by fam.key
+                 ) t
+               ), '{}'::jsonb)
+             end
+           )
+         end as payload
   from latest
 """.replace("__HIGH_FROM__", str(_HIGH_CONFIDENCE_FROM)).replace("__MEDIUM_FROM__", str(_MEDIUM_CONFIDENCE_FROM))
 ORACLE_OUTCOMES_SQL = """
@@ -283,11 +297,20 @@ ROLLBACK_QUEUE_SQL = """
 
 FAILED_JOB_ERRORS_SQL = """
   with recent_failures as (
-    (select id, run_id, event, timestamp from dagster.event_logs where dagster_event_type = 'STEP_FAILURE' order by id desc limit 60)
+    (select id, run_id, event, timestamp from dagster.event_logs
+     where dagster_event_type = 'STEP_FAILURE'
+       and timestamp >= (now() at time zone 'utc') - interval '7 days'
+     order by id desc limit 60)
     union all
-    (select id, run_id, event, timestamp from dagster.event_logs where dagster_event_type = 'PIPELINE_FAILURE' order by id desc limit 60)
+    (select id, run_id, event, timestamp from dagster.event_logs
+     where dagster_event_type = 'PIPELINE_FAILURE'
+       and timestamp >= (now() at time zone 'utc') - interval '7 days'
+     order by id desc limit 60)
     union all
-    (select id, run_id, event, timestamp from dagster.event_logs where dagster_event_type = 'RUN_FAILURE' order by id desc limit 60)
+    (select id, run_id, event, timestamp from dagster.event_logs
+     where dagster_event_type = 'RUN_FAILURE'
+       and timestamp >= (now() at time zone 'utc') - interval '7 days'
+     order by id desc limit 60)
   ),
   deduped_runs as (
     select distinct on (run_id) id, run_id, event, timestamp
@@ -302,9 +325,18 @@ FAILED_JOB_ERRORS_SQL = """
   )
   select
     t.run_id,
+    coalesce(r.pipeline_name, 'unknown') as job_name,
+    exists (
+      select 1
+      from dagster.runs r2
+      where r2.pipeline_name = r.pipeline_name
+        and r2.status = 'SUCCESS'
+        and r2.create_timestamp > r.create_timestamp
+    ) as recovered,
     split_part(j.err_text, E'\\n', 1) as first_line_error,
     to_char(t.timestamp, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as logged_at
   from top_runs t
+  left join dagster.runs r on r.run_id = t.run_id
   cross join lateral (
     select coalesce(
       nullif(t.event::jsonb #>> '{dagster_event,event_specific_data,error,message}', ''),
@@ -390,9 +422,13 @@ def _enrich_nightly_verdicts(
             cadence_hours = float(all_per_universe[base_name].get("cadence_hours", 24))
         max_age_hours = round(cadence_hours * 2.0, 2) if cadence_hours is not None else None
         ran_at_dt = _parse_iso_utc(item.get("ran_at"))
-        age_hours = round(max(0.0, (check_now - ran_at_dt).total_seconds() / 3600.0), 2) if ran_at_dt else None
+        delta_seconds = (check_now - ran_at_dt).total_seconds() if ran_at_dt else None
+        future = delta_seconds is not None and delta_seconds < -60.0
+        age_hours = round(delta_seconds / 3600.0, 2) if delta_seconds is not None else None
         ok_val = item.get("ok")
-        if age_hours is not None and max_age_hours is not None and age_hours > max_age_hours:
+        if future:
+            freshness_state = "future"
+        elif age_hours is not None and max_age_hours is not None and age_hours > max_age_hours:
             freshness_state = "stale"
         elif ok_val is True:
             freshness_state = "pass"
@@ -405,6 +441,7 @@ def _enrich_nightly_verdicts(
             {
                 "freshness_state": freshness_state,
                 "age_hours": age_hours,
+                "future": future,
                 "cadence_hours": cadence_hours,
                 "max_age_hours": max_age_hours,
                 "expected": expected,
@@ -424,6 +461,7 @@ def _enrich_nightly_verdicts(
                 "recorded_at": None,
                 "freshness_state": "missing",
                 "age_hours": None,
+                "future": False,
                 "cadence_hours": cadence_hours,
                 "max_age_hours": round(cadence_hours * 2.0, 2),
                 "expected": True,
@@ -436,6 +474,8 @@ class OpsOverviewResponse(BaseModel):
     runs: list[OpsRunRowDto] | str = "unavailable"
     data_engine: OpsDataEngineBuildDto | None = None
     app_git_sha: str = "unknown"
+    dagster_daemon: dict[str, Any] = Field(default_factory=dict)
+    recent_capture_runs: list[dict[str, Any]] = Field(default_factory=list)
     served_heads: list[dict[str, Any]] = Field(default_factory=list)
     nightly_verdicts: list[dict[str, Any]] = Field(default_factory=list)
     dependencies: list[dict[str, Any]] = Field(default_factory=list)
@@ -479,6 +519,7 @@ class AdminSettingsResponse(BaseModel):
     model_seat: dict[str, Any] = Field(default_factory=dict)
     sentinels: list[dict[str, Any]] = Field(default_factory=list)
     metric_applicability: list[dict[str, Any]] = Field(default_factory=list)
+    standards_plane_schedules: dict[str, Any] = Field(default_factory=dict)
 
 
 class TriggerPipelineRequest(BaseModel):
@@ -532,24 +573,58 @@ def _optional_rows(
                 cur.execute("select to_regclass(%s) as reg", (table_check,))
                 reg_row = cur.fetchone()
                 if reg_row is not None and reg_row.get("reg") is None:
+                    logger.warning("optional query skipped (%s): table absent", table_check)
                     return []
             if params:
                 cur.execute(sql, params)
             else:
                 cur.execute(sql)
             return [dict(r) for r in cur.fetchall()]
-    except (psycopg.errors.UndefinedTable, psycopg.errors.InsufficientPrivilege):
+    except (psycopg.errors.UndefinedTable, psycopg.errors.InsufficientPrivilege) as exc:
+        logger.warning("optional query failed (%s): %s", table_check or "query", exc)
         return []
 
 
-def _ledger_source_match(account_name: str, usage_by_source: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    norm = account_name.strip().lower()
-    if norm in usage_by_source:
-        return usage_by_source[norm]
-    for source, stats in usage_by_source.items():
-        if norm in source.lower() or source.lower() in norm:
-            return stats
-    return {}
+def _ledger_source_match(
+    account_name: str,
+    usage_by_source: dict[str, dict[str, Any]],
+    *,
+    seats: tuple[str, ...] | list[str] = (),
+) -> dict[str, Any]:
+    sum_keys = (
+        "calls_1s",
+        "calls_30s",
+        "calls_60s",
+        "calls_24h",
+        "failed_24h",
+        "rate_limited_24h",
+        "calls_7d",
+        "failed_7d",
+        "kline_stocks_7d",
+    )
+    max_keys = ("peak_1s_24h", "peak_30s_24h", "peak_60s_24h")
+    matched_rows: list[dict[str, Any]] = []
+    seen_sources: set[str] = set()
+    for seat in seats:
+        norm_seat = seat.strip().lower()
+        for src, stats in usage_by_source.items():
+            if src.lower() == norm_seat and src not in seen_sources:
+                seen_sources.add(src)
+                matched_rows.append(stats)
+    if not matched_rows:
+        norm = account_name.strip().lower()
+        if norm in usage_by_source:
+            matched_rows.append(usage_by_source[norm])
+        else:
+            for source, stats in usage_by_source.items():
+                if norm in source.lower() or source.lower() in norm:
+                    matched_rows.append(stats)
+    if not matched_rows:
+        return {}
+    agg: dict[str, Any] = {k: sum(int(r.get(k) or 0) for r in matched_rows) for k in sum_keys}
+    for k in max_keys:
+        agg[k] = max(int(r.get(k) or 0) for r in matched_rows)
+    return agg
 
 
 def _compute_tier_counts(cells_by_family: Any) -> dict[str, dict[str, int]]:
@@ -614,6 +689,20 @@ def _summarize_confidence_row(row: dict[str, Any]) -> dict[str, Any]:
             "report_version": compact_payload.get("report_version"),
             "generated_at": compact_payload.get("generated_at"),
             "mean_confidence": compact_payload.get("mean_confidence"),
+            "missing_report": False,
+        }
+    else:
+        out["summary"] = {
+            "subjects": 0,
+            "sources_connected": [],
+            "sources_count": 0,
+            "families_count": 0,
+            "accuracy_fields": 0,
+            "tier_counts": {},
+            "report_version": None,
+            "generated_at": None,
+            "mean_confidence": None,
+            "missing_report": True,
         }
     return out
 
@@ -633,33 +722,49 @@ def _build_vendor_capacity(contract: Any, env_name: str, usage_rows: list[dict[s
     capacity_out: list[dict[str, Any]] = []
     for name, acct in sorted(contract.vendor_accounts.accounts.items()):
         share = contract.account_share(name, env_name)
-        usage = _ledger_source_match(name, usage_by_source)
+        usage = _ledger_source_match(name, usage_by_source, seats=acct.seats)
         calls_1s = int(usage.get("calls_1s") or 0)
         calls_30s = int(usage.get("calls_30s") or 0)
         calls_60s = int(usage.get("calls_60s") or 0)
+        peak_1s_24h = max(calls_1s, int(usage.get("peak_1s_24h") or 0))
+        peak_30s_24h = max(calls_30s, int(usage.get("peak_30s_24h") or 0))
+        peak_60s_24h = max(calls_60s, int(usage.get("peak_60s_24h") or 0))
         calls_24h = int(usage.get("calls_24h") or 0)
         calls_7d = int(usage.get("calls_7d") or 0)
+        kline_stocks_7d = int(usage.get("kline_stocks_7d") or 0)
         rate_limited_24h = int(usage.get("rate_limited_24h") or 0)
         for lim in share.limits:
             window = lim.window_seconds
             share_val = lim.share
-            if window is None:
+            if lim.unit == "stocks" and kline_stocks_7d:
+                observed = kline_stocks_7d
+                peak_24h = kline_stocks_7d
+                util = round((observed / share_val) * 100.0, 2) if share_val and share_val > 0 else None
+                remaining = max(share_val - observed, 0) if share_val is not None else None
+            elif window is None:
                 observed = calls_24h
+                peak_24h = calls_24h
                 util = None
                 remaining = None
             else:
                 if window <= 1:
                     observed = calls_1s
+                    peak_24h = peak_1s_24h
                 elif window <= 30:
                     observed = calls_30s
+                    peak_24h = peak_30s_24h
                 elif window <= 60:
                     observed = calls_60s
+                    peak_24h = peak_60s_24h
                 elif window <= 86400:
                     observed = calls_24h
+                    peak_24h = calls_24h
                 else:
                     observed = calls_7d
+                    peak_24h = calls_7d
                 util = round((observed / share_val) * 100.0, 2) if share_val and share_val > 0 else None
                 remaining = max(share_val - observed, 0) if share_val is not None else None
+            peak_util = round((peak_24h / share_val) * 100.0, 2) if share_val and share_val > 0 else None
             capacity_out.append(
                 {
                     "account": name,
@@ -669,9 +774,12 @@ def _build_vendor_capacity(contract: Any, env_name: str, usage_rows: list[dict[s
                     "window_seconds": lim.window_seconds,
                     "share": share_val,
                     "observed_calls": observed,
+                    "peak_24h_calls": peak_24h,
+                    "peak_utilization_pct": peak_util,
                     "remaining_estimate": remaining,
                     "utilization_pct": util,
                     "rate_limited_24h": rate_limited_24h,
+                    "kline_stocks_7d": kline_stocks_7d if name == "moomoo_opend" else None,
                 }
             )
     return capacity_out
@@ -693,28 +801,65 @@ def get_ops_overview(*, database_url: str | None = None) -> OpsOverviewResponse:
 
         runs: list[OpsRunRowDto] | str = "unavailable"
         try:
-            cur.execute("select to_regclass('dagster.runs') as reg")
-            dag_reg = cur.fetchone()
-            if dag_reg is None or dag_reg.get("reg") is not None:
-                cur.execute(
-                    "select run_id, pipeline_name, status, create_timestamp, start_time, end_time from dagster.runs order by create_timestamp desc limit 10"
-                )
-                runs = [
-                    OpsRunRowDto(
-                        run_id=str(r["run_id"]),
-                        job_name=str(r["pipeline_name"]),
-                        status=str(r["status"]),
-                        created_at=r["create_timestamp"].isoformat(),
-                        duration_seconds=(
-                            round(float(r["end_time"]) - float(r["start_time"]))
-                            if r.get("start_time") is not None and r.get("end_time") is not None
-                            else None
-                        ),
+            with cur.connection.transaction():
+                cur.execute("select to_regclass('dagster.runs') as reg")
+                dag_reg = cur.fetchone()
+                if dag_reg is None or dag_reg.get("reg") is not None:
+                    cur.execute(
+                        "select run_id, pipeline_name, status, create_timestamp, start_time, end_time from dagster.runs order by create_timestamp desc limit 10"
                     )
-                    for r in cur.fetchall()
-                ]
-        except (psycopg.errors.UndefinedTable, psycopg.errors.InsufficientPrivilege):
-            cur.connection.rollback()
+                    runs = [
+                        OpsRunRowDto(
+                            run_id=str(r["run_id"]),
+                            job_name=str(r["pipeline_name"]),
+                            status=str(r["status"]),
+                            created_at=r["create_timestamp"].isoformat(),
+                            duration_seconds=(
+                                round(float(r["end_time"]) - float(r["start_time"]))
+                                if r.get("start_time") is not None and r.get("end_time") is not None
+                                else None
+                            ),
+                        )
+                        for r in cur.fetchall()
+                    ]
+        except (psycopg.errors.UndefinedTable, psycopg.errors.InsufficientPrivilege) as exc:
+            logger.warning("dagster.runs probe unavailable: %s", exc)
+
+        dagster_daemon: dict[str, Any] = {
+            "status": "unavailable",
+            "latest_heartbeat_at": None,
+            "age_seconds": None,
+            "daemons": [],
+        }
+        try:
+            with cur.connection.transaction():
+                cur.execute("select to_regclass('dagster.daemon_heartbeats') as reg")
+                hb_reg = cur.fetchone()
+                if hb_reg is None or hb_reg.get("reg") is not None:
+                    cur.execute(
+                        "select daemon_type, "
+                        'to_char(max(timestamp), \'YYYY-MM-DD"T"HH24:MI:SS"Z"\') as last_heartbeat_at, '
+                        "round(extract(epoch from ((now() at time zone 'utc') - max(timestamp))))::int as age_seconds "
+                        "from dagster.daemon_heartbeats group by daemon_type order by daemon_type"
+                    )
+                    hb_rows = [dict(r) for r in cur.fetchall()]
+                    if not hb_rows:
+                        dagster_daemon["status"] = "missing"
+                    else:
+                        ages = [int(r["age_seconds"]) for r in hb_rows if r.get("age_seconds") is not None]
+                        latest_ts = max(
+                            (str(r["last_heartbeat_at"]) for r in hb_rows if r.get("last_heartbeat_at")),
+                            default=None,
+                        )
+                        min_age = min(ages) if ages else None
+                        dagster_daemon = {
+                            "status": "healthy" if min_age is not None and min_age <= 180 else "stale",
+                            "latest_heartbeat_at": latest_ts,
+                            "age_seconds": min_age,
+                            "daemons": hb_rows,
+                        }
+        except (psycopg.errors.UndefinedTable, psycopg.errors.InsufficientPrivilege) as exc:
+            logger.warning("dagster.daemon_heartbeats probe unavailable: %s", exc)
 
         pg_t0 = time.perf_counter()
         cur.execute("select 1 as ok")
@@ -769,6 +914,25 @@ def get_ops_overview(*, database_url: str | None = None) -> OpsOverviewResponse:
 
         env_name = str(getattr(settings, "environment", "") or "").strip() or None
         served_heads = _optional_rows(cur, SERVED_HEADS_SQL)
+        recent_capture_runs = _optional_rows(
+            cur,
+            """
+            with ranked as (
+              select universe_id, universe_version, factor_id, target_run_id, advanced_at,
+                     row_number() over (partition by universe_id, target_run_id order by advanced_at desc) as rn
+              from mart.current_pointer
+              where environment = (select environment from mart.environment_identity limit 1)
+                and not starts_with(universe_id, 'universe:canary-')
+            )
+            select universe_id, universe_version, factor_id, target_run_id as run_id,
+                   to_char(advanced_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as advanced_at
+            from ranked
+            where rn = 1
+            order by advanced_at desc
+            limit 40
+            """,
+            table_check="mart.current_pointer",
+        )
         raw_verdicts = _optional_rows(cur, NIGHTLY_VERDICTS_SQL)
         nightly_verdicts = _enrich_nightly_verdicts(raw_verdicts, env=env_name)
         failed_job_errors = _optional_rows(cur, FAILED_JOB_ERRORS_SQL, table_check="dagster.event_logs")
@@ -779,6 +943,8 @@ def get_ops_overview(*, database_url: str | None = None) -> OpsOverviewResponse:
             runs=runs,
             data_engine=de,
             app_git_sha=settings.git_commit_sha,
+            dagster_daemon=dagster_daemon,
+            recent_capture_runs=recent_capture_runs,
             served_heads=served_heads,
             nightly_verdicts=nightly_verdicts,
             dependencies=deps,
@@ -874,6 +1040,64 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             ("%1302%", "%rate limit%", "%1302%"),
         )
         traffic, usage_rows, model_1302_by_day = _aggregate_ledger_window_rows(ledger_window)
+        peak_rows = _optional_rows(
+            cur,
+            """
+            with base as (
+              select source, called_at
+              from staging.api_call_ledger
+              where called_at > now() - interval '24 hours'
+            ),
+            b1 as (
+              select source, max(cnt)::int as peak_1s_24h
+              from (select source, date_trunc('second', called_at) as b, count(*) as cnt from base group by 1, 2) s1
+              group by source
+            ),
+            b30 as (
+              select source, max(cnt)::int as peak_30s_24h
+              from (
+                select source, date_bin('30 seconds', called_at, '2020-01-01'::timestamptz) as b, count(*) as cnt
+                from base group by 1, 2
+              ) s30
+              group by source
+            ),
+            b60 as (
+              select source, max(cnt)::int as peak_60s_24h
+              from (select source, date_trunc('minute', called_at) as b, count(*) as cnt from base group by 1, 2) s60
+              group by source
+            ),
+            k7 as (
+              select source, count(distinct fetch_key)::int as kline_stocks_7d
+              from staging.api_call_ledger
+              where called_at > now() - interval '7 days'
+                and endpoint = 'request_history_kline'
+                and ok
+                and fetch_key is not null
+              group by source
+            ),
+            srcs as (
+              select source from b1 union select source from b30 union select source from b60 union select source from k7
+            )
+            select srcs.source,
+                   coalesce(b1.peak_1s_24h, 0) as peak_1s_24h,
+                   coalesce(b30.peak_30s_24h, 0) as peak_30s_24h,
+                   coalesce(b60.peak_60s_24h, 0) as peak_60s_24h,
+                   coalesce(k7.kline_stocks_7d, 0) as kline_stocks_7d
+            from srcs
+            left join b1 using (source)
+            left join b30 using (source)
+            left join b60 using (source)
+            left join k7 using (source)
+            """,
+            table_check="staging.api_call_ledger",
+        )
+        peak_by_source = {str(r["source"]): r for r in peak_rows if r.get("source") is not None}
+        for u in usage_rows:
+            if p := peak_by_source.get(str(u.get("source") or "")):
+                u["peak_1s_24h"] = int(p.get("peak_1s_24h") or 0)
+                u["peak_30s_24h"] = int(p.get("peak_30s_24h") or 0)
+                u["peak_60s_24h"] = int(p.get("peak_60s_24h") or 0)
+                u["kline_stocks_7d"] = int(p.get("kline_stocks_7d") or 0)
         capacity = _build_vendor_capacity(contract, normalized_env, usage_rows)
         recent_calls = _rows(
             cur,
@@ -933,6 +1157,7 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                    count(*)::int as calls,
                    coalesce(sum(prompt_tokens), 0)::bigint as prompt_tokens,
                    coalesce(sum(completion_tokens), 0)::bigint as completion_tokens,
+                   (coalesce(sum(prompt_tokens), 0) + coalesce(sum(completion_tokens), 0))::bigint as total_tokens,
                    coalesce(sum(cost), 0)::text as cost,
                    (count(*) filter (where status_code is distinct from 200))::int as error_calls,
                    (count(*) filter (where coalesce(decision->>'abstained', 'false') = 'true'
@@ -1192,6 +1417,7 @@ def get_admin_settings(*, database_url: str | None = None) -> AdminSettingsRespo
                 }
                 for e in contract.metric_applicability
             ],
+            standards_plane_schedules=dict(getattr(contract, "standards_plane_schedules", None) or {}),
         )
 
     return with_ops_reader(_q, database_url=database_url)
@@ -1261,14 +1487,31 @@ def request_head_rollback(
 
     contract = load_environment_contract()
 
-    def _read_env(cur: Any) -> str:
+    def _read_env_and_validate_run(cur: Any) -> str:
         cur.execute("select environment from mart.environment_identity limit 1")
         row = cur.fetchone()
-        if row and row.get("environment"):
-            return str(row["environment"])
-        return contract.normalize_environment(req.environment or settings.environment)
+        env_val = (
+            str(row["environment"])
+            if row and row.get("environment")
+            else contract.normalize_environment(req.environment or settings.environment)
+        )
+        cur.execute("select to_regclass('mart.current_pointer') as cp_reg, to_regclass('ops.capture_status') as cs_reg")
+        reg = cur.fetchone()
+        has_cp = bool(reg and reg.get("cp_reg") is not None)
+        has_cs = bool(reg and reg.get("cs_reg") is not None)
+        if has_cp or has_cs:
+            found = False
+            if has_cp:
+                cur.execute("select 1 from mart.current_pointer where target_run_id = %s limit 1", (target_run_id,))
+                found = cur.fetchone() is not None
+            if not found and has_cs:
+                cur.execute("select 1 from ops.capture_status where run_id = %s limit 1", (target_run_id,))
+                found = cur.fetchone() is not None
+            if not found:
+                raise ValueError(f"Unknown target_run_id {target_run_id!r}; choose an existing capture run")
+        return env_val
 
-    declared_env = with_ops_reader(_read_env, database_url=database_url)
+    declared_env = with_ops_reader(_read_env_and_validate_run, database_url=database_url)
     if req.environment is not None and contract.normalize_environment(
         req.environment
     ) != contract.normalize_environment(declared_env):

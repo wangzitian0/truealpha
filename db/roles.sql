@@ -171,6 +171,10 @@ do $$ begin
                where table_schema = 'dagster' and table_name = 'event_logs') then
         grant select on dagster.event_logs to app_ops_reader;
     end if;
+    if exists (select 1 from information_schema.tables
+               where table_schema = 'dagster' and table_name = 'daemon_heartbeats') then
+        grant select on dagster.daemon_heartbeats to app_ops_reader;
+    end if;
 end $$;
 grant usage on schema raw to app_ops_reader;
 grant select on raw.fetches to app_ops_reader;
@@ -180,7 +184,7 @@ grant usage on schema staging to app_ops_reader;
 grant select on staging.api_call_ledger to app_ops_reader;
 grant select on staging.model_invocations, staging.ingestion_health_log to app_ops_reader;
 grant usage on schema mart to app_ops_reader;
-grant select on mart.current_pointer_head to app_ops_reader;
+grant select on mart.current_pointer, mart.current_pointer_head to app_ops_reader;
 -- #1062: the served head, with its age, limit, label and availability.
 -- Also its two tables and the view of the environments that hold heads.
 -- Consumers read mart.served_head, not mart.current_pointer_head. mart_readonly already

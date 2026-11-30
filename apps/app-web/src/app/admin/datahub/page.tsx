@@ -165,9 +165,9 @@ export default async function AdminDatahubPage() {
         headers={["Universe", "Report run", "Served head", "Aligned", "Cutoff", "Created"]}
         rows={questionCoverage.map((q) => [
           safeCell(q.universe_id),
-          formatShortSha((q.report_run_id as string | null | undefined) ?? null),
+          q.report_run_id ? formatShortSha(String(q.report_run_id)) : "missing",
           formatShortSha((q.served_head_run_id as string | null | undefined) ?? null),
-          q.matches_served_head === true ? "yes" : q.matches_served_head === false ? "no" : formatCell(null),
+          !q.report_run_id ? "missing" : q.matches_served_head === true ? "yes" : q.matches_served_head === false ? "no" : formatCell(null),
           formatCompactUtc(q.cutoff as string | null | undefined),
           formatCompactUtc(q.created_at as string | null | undefined),
         ])}

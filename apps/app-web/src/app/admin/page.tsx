@@ -31,6 +31,7 @@ function pillTone(tone: "emerald" | "red" | "amber" | "neutral"): string {
 
 function verdictLabel(row: Record<string, unknown>): string {
   const state = row.freshness_state;
+  if (state === "future" || row.future === true) return "FUTURE";
   if (state === "stale") return "STALE";
   if (state === "missing") return "MISSING";
   if (row.ok === true) return "pass";
@@ -40,13 +41,13 @@ function verdictLabel(row: Record<string, unknown>): string {
 
 function verdictTone(label: string): "emerald" | "red" | "amber" {
   if (label === "pass") return "emerald";
-  if (label === "pending") return "amber";
+  if (label === "pending" || label === "FUTURE") return "amber";
   return "red";
 }
 
 function verdictPriority(row: Record<string, unknown>): number {
   const label = verdictLabel(row);
-  if (label === "STALE" || label === "MISSING" || label === "fail") return 0;
+  if (label === "STALE" || label === "MISSING" || label === "fail" || label === "FUTURE") return 0;
   if (label === "pending") return 1;
   return 2;
 }
@@ -65,6 +66,8 @@ export default async function AdminOpsPage() {
   const td = "px-4 py-2";
   const dependencies = (ops?.dependencies ?? []) as Record<string, unknown>[];
   const servedHeads = (ops?.served_heads ?? []) as Record<string, unknown>[];
+  const recentCaptureRuns = (ops?.recent_capture_runs ?? []) as Record<string, unknown>[];
+  const dagsterDaemon = (ops?.dagster_daemon ?? {}) as Record<string, unknown>;
   const nightlyVerdicts = (ops?.nightly_verdicts ?? []) as Record<string, unknown>[];
   const failedJobErrors = (ops?.failed_job_errors ?? []) as Record<string, unknown>[];
   const triggerQueue = (ops?.trigger_queue ?? []) as Record<string, unknown>[];
@@ -78,9 +81,13 @@ export default async function AdminOpsPage() {
   const passVerdicts = nightlyVerdicts.filter((v) => verdictLabel(v) === "pass").length;
   const badVerdicts = nightlyVerdicts.filter((v) => {
     const l = verdictLabel(v);
-    return l === "fail" || l === "STALE" || l === "MISSING";
+    return l === "fail" || l === "STALE" || l === "MISSING" || l === "FUTURE" || l === "pending";
   }).length;
+  const missingEngineSha = !ops?.data_engine?.git_sha;
   const shaMismatch = Boolean(ops?.app_git_sha && ops?.data_engine?.git_sha && ops.app_git_sha !== ops.data_engine.git_sha);
+  const daemonStatus = String(dagsterDaemon.status ?? "unavailable");
+  const daemonTone: "emerald" | "amber" | "red" =
+    daemonStatus === "healthy" ? "emerald" : daemonStatus === "unavailable" ? "amber" : "red";
   const pendingTriggers = triggerQueue.filter((t) => !t.consumed_at).length;
   const pendingRollbacks = rollbackRequests.filter((rb) => !rb.consumed_at).length;
 
@@ -88,19 +95,25 @@ export default async function AdminOpsPage() {
     failedJobErrors
       .reduce((acc, row) => {
         const msg = String(row.first_line_error ?? "").trim() || "Unknown error";
-        const existing = acc.get(msg);
+        const jobName = String(row.job_name ?? "unknown");
+        const recovered = Boolean(row.recovered);
+        const key = `${jobName}\0${msg}`;
+        const existing = acc.get(key);
         if (existing) {
           existing.count += 1;
+          existing.recovered = existing.recovered || recovered;
         } else {
-          acc.set(msg, {
+          acc.set(key, {
             msg,
+            jobName,
+            recovered,
             latestRunId: String(row.run_id ?? ""),
             latestLoggedAt: String(row.logged_at ?? ""),
             count: 1,
           });
         }
         return acc;
-      }, new Map<string, { msg: string; latestRunId: string; latestLoggedAt: string; count: number }>())
+      }, new Map<string, { msg: string; jobName: string; recovered: boolean; latestRunId: string; latestLoggedAt: string; count: number }>())
       .values(),
   );
 
@@ -119,14 +132,28 @@ export default async function AdminOpsPage() {
       {error && <ReadStateNotice state={{ kind: "error", message: error }} />}
       {ops && (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5" data-testid="admin-ops-summary">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6" data-testid="admin-ops-summary">
             <div className={card}>
               <div className="flex items-center justify-between text-xs text-gray-500">
                 <span>Release</span>
-                <span className={pillTone(shaMismatch ? "amber" : "emerald")}>{shaMismatch ? "sha drift" : "aligned"}</span>
+                <span className={pillTone(shaMismatch ? "red" : missingEngineSha ? "amber" : "emerald")}>
+                  {shaMismatch ? "sha drift" : missingEngineSha ? "no engine sha" : "aligned"}
+                </span>
               </div>
               <div className="mt-2 font-mono text-xs text-gray-200">app: {formatShortSha(ops.app_git_sha)}</div>
               <div className="mt-0.5 font-mono text-xs text-gray-400">engine: {formatShortSha(ops.data_engine?.git_sha)}</div>
+            </div>
+            <div className={card}>
+              <div className="flex items-center justify-between text-xs text-gray-500">
+                <span>Dagster Daemon</span>
+                <span className={pillTone(daemonTone)}>{daemonStatus}</span>
+              </div>
+              <div className="mt-2 font-mono text-xs text-gray-200">
+                {dagsterDaemon.latest_heartbeat_at ? formatCompactUtc(String(dagsterDaemon.latest_heartbeat_at)) : "no heartbeat"}
+              </div>
+              <div className="mt-0.5 font-mono text-xs text-gray-400">
+                {typeof dagsterDaemon.age_seconds === "number" ? `age ${dagsterDaemon.age_seconds}s` : "heartbeats unprobed"}
+              </div>
             </div>
             <div className={card}>
               <div className="flex items-center justify-between text-xs text-gray-500">
@@ -153,8 +180,8 @@ export default async function AdminOpsPage() {
             <div className={card}>
               <div className="flex items-center justify-between text-xs text-gray-500">
                 <span>Nightly Verdicts</span>
-                <span className={pillTone(badVerdicts > 0 ? "red" : "emerald")}>
-                  {badVerdicts > 0 ? `${badVerdicts} red` : "all green"}
+                <span className={pillTone(nightlyVerdicts.length === 0 || badVerdicts > 0 ? "red" : "emerald")}>
+                  {nightlyVerdicts.length === 0 ? "empty" : badVerdicts > 0 ? `${badVerdicts} red` : "all green"}
                 </span>
               </div>
               <div className="mt-2 font-mono text-lg font-semibold">
@@ -227,7 +254,7 @@ export default async function AdminOpsPage() {
                 })}
               </ResearchTable>
             )}
-            <HeadRollbackControl heads={servedHeads} />
+            <HeadRollbackControl heads={servedHeads} captureRuns={recentCaptureRuns} />
           </div>
 
           <div className="space-y-2">
@@ -261,10 +288,16 @@ export default async function AdminOpsPage() {
               <h2 className="text-lg font-semibold">
                 Failed job errors ({failedJobErrors.length} recent · {groupedFailedErrors.length} unique)
               </h2>
-              <ResearchTable caption="Failed job errors" headers={["Count", "Latest run", "Latest logged", "First-line error"]}>
+              <ResearchTable caption="Failed job errors" headers={["Count", "Job", "Status", "Latest run", "Latest logged", "First-line error"]}>
                 {groupedFailedErrors.map((g) => (
-                  <tr key={`${g.latestRunId}-${g.msg.slice(0, 32)}`} className="border-t border-border font-mono text-xs">
+                  <tr key={`${g.jobName}-${g.latestRunId}-${g.msg.slice(0, 32)}`} className="border-t border-border font-mono text-xs">
                     <td className={td}><span className={pillTone(g.count > 1 ? "red" : "amber")}>×{g.count}</span></td>
+                    <td className={td}>{g.jobName}</td>
+                    <td className={td}>
+                      <span className={pillTone(g.recovered ? "emerald" : "red")}>
+                        {g.recovered ? "recovered" : "failing"}
+                      </span>
+                    </td>
                     <td className={td} title={g.latestRunId}>{formatShortSha(g.latestRunId)}</td>
                     <td className={`${td} whitespace-nowrap`}>{formatCompactUtc(g.latestLoggedAt)}</td>
                     <td className={`${td} text-red-300`}>{g.msg}</td>

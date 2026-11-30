@@ -28,6 +28,8 @@ export default async function AdminSettingsPage() {
   const codeCap = (settings?.code_server_capacity ?? {}) as Record<string, unknown>;
   const modelSeat = (settings?.model_seat ?? {}) as Record<string, unknown>;
   const modelEnvs = (modelSeat.environments ?? {}) as Record<string, Record<string, unknown>>;
+  const standardsPlane = (settings?.standards_plane_schedules ?? {}) as Record<string, unknown>;
+  const standardsSchedules = (standardsPlane.schedules ?? {}) as Record<string, Record<string, unknown>>;
 
   return (
     <section aria-labelledby="admin-settings-heading" className="space-y-8">
@@ -181,6 +183,26 @@ export default async function AdminSettingsPage() {
               ))}
             </ResearchTable>
           </div>
+
+          {Object.keys(standardsSchedules).length > 0 && (
+            <div className="space-y-2">
+              <h2 className="text-lg font-semibold">Standards plane schedules</h2>
+              <ResearchTable caption="Standards plane schedules" headers={["Schedule", "Cron (UTC)", "Preview", "Staging", "Production"]}>
+                {Object.entries(standardsSchedules).map(([schedName, spec]) => {
+                  const statusMap = (spec.status ?? {}) as Record<string, unknown>;
+                  return (
+                    <tr key={schedName} className="border-t border-border font-mono text-xs">
+                      <td className={td}>{schedName}</td>
+                      <td className={td}>{scalar(spec.cron)}</td>
+                      <td className={td}>{scalar(statusMap.preview)}</td>
+                      <td className={td}>{scalar(statusMap.staging)}</td>
+                      <td className={td}>{scalar(statusMap.production)}</td>
+                    </tr>
+                  );
+                })}
+              </ResearchTable>
+            </div>
+          )}
 
           {(sentinels.length > 0 || exclusions.length > 0) && (
             <div className="grid gap-6 lg:grid-cols-2">

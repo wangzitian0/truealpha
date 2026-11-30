@@ -1454,6 +1454,11 @@
             },
             "type": "array",
             "title": "Metric Applicability"
+          },
+          "standards_plane_schedules": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Standards Plane Schedules"
           }
         },
         "type": "object",
@@ -3468,6 +3473,19 @@
             "type": "string",
             "title": "App Git Sha",
             "default": "unknown"
+          },
+          "dagster_daemon": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Dagster Daemon"
+          },
+          "recent_capture_runs": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Recent Capture Runs"
           },
           "served_heads": {
             "items": {

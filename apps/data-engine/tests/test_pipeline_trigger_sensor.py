@@ -269,11 +269,22 @@ def test_consume_head_rollback_requests_advances_with_original_cutoff_and_is_ide
         def fetchall(self):
             return self._rows
 
+    class _FakeTx:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
     class _FakeConn:
-        def __init__(self, requests: list[tuple]):
+        def __init__(self, requests: list[tuple], *, valid_runs: set[str] | None = None):
             self.requests = requests
+            self.valid_runs = valid_runs if valid_runs is not None else {target_run, current_run}
             self.updates: list[tuple[str, int]] = []
             self.current_head = head_ptr
+
+        def transaction(self):
+            return _FakeTx()
 
         def execute(self, sql: str, params=()):
             low = sql.lower()
@@ -281,6 +292,8 @@ def test_consume_head_rollback_requests_advances_with_original_cutoff_and_is_ide
                 return _FakeRes([("ops.head_rollback_requests",)])
             if "from ops.head_rollback_requests" in low:
                 return _FakeRes(self.requests)
+            if "from staging.evidence_nodes" in low:
+                return _FakeRes([(1,)] if str(params[0]) in self.valid_runs else [])
             if "from raw.capture_runs" in low:
                 return _FakeRes([(original_cutoff,)])
             if "update ops.head_rollback_requests" in low:
@@ -337,5 +350,16 @@ def test_consume_head_rollback_requests_advances_with_original_cutoff_and_is_ide
         assert len(advances) == 1
         assert res2 == [head_ptr.pointer_id]
         assert conn2.updates == [(head_ptr.pointer_id, 12)]
+
+        # Missing evidence node is marked rejected without crashing or wedging subsequent rollback requests.
+        missing_run = f"capture-run:{canonical_sha256({'run': 'missing'})}"
+        conn3 = _FakeConn(
+            [(13, "staging", key.universe_id, key.universe_version, key.factor_id, missing_run, original_cutoff)],
+            valid_runs=set(),
+        )
+        res3 = triggers.consume_head_rollback_requests(conn3)
+        assert len(advances) == 1
+        assert res3 == ["rejected:ValueError"]
+        assert conn3.updates == [("rejected:ValueError", 13)]
     finally:
         triggers.PostgresEvidenceGraphRepository = orig_repo  # type: ignore[misc]

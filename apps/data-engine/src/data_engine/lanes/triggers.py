@@ -44,32 +44,49 @@ def consume_head_rollback_requests(connection: Any) -> list[str]:
     repo = PostgresEvidenceGraphRepository(connection)
     advanced: list[str] = []
     for request_id, environment, universe_id, universe_version, factor_id, target_run_id, requested_at in pending:
-        key = CurrentPointerKey(
-            environment=CaptureEnvironment(str(environment)),
-            universe_id=str(universe_id),
-            universe_version=str(universe_version),
-            factor_id=str(factor_id),
-        )
-        current = repo.head(key)
-        if current is not None and current.target_run.node_id == str(target_run_id):
-            pointer_id = current.pointer_id
-        else:
-            cutoff_row = connection.execute(
-                "select c.cutoff from raw.capture_runs r "
-                "join raw.capture_campaigns c using (campaign_id) "
-                "where r.run_id = %s",
-                (target_run_id,),
-            ).fetchone()
-            target_cutoff = cutoff_row[0] if cutoff_row and cutoff_row[0] is not None else requested_at
-            pointer = CurrentPointer(
-                key=key,
-                target_run=EvidenceNodeRef(kind=EvidenceNodeKind.CAPTURE_RUN, node_id=str(target_run_id)),
-                sequence=0 if current is None else current.sequence + 1,
-                previous_run=None if current is None else current.target_run,
-                advanced_at=target_cutoff,
+        pointer_id: str | None = None
+        try:
+            with connection.transaction():
+                exists_row = connection.execute(
+                    "select 1 from staging.evidence_nodes where node_id = %s and kind = 'capture_run'",
+                    (target_run_id,),
+                ).fetchone()
+                if exists_row is None:
+                    raise ValueError(f"missing capture_run evidence node: {target_run_id}")
+                key = CurrentPointerKey(
+                    environment=CaptureEnvironment(str(environment)),
+                    universe_id=str(universe_id),
+                    universe_version=str(universe_version),
+                    factor_id=str(factor_id),
+                )
+                current = repo.head(key)
+                if current is not None and current.target_run.node_id == str(target_run_id):
+                    pointer_id = current.pointer_id
+                else:
+                    cutoff_row = connection.execute(
+                        "select c.cutoff from raw.capture_runs r "
+                        "join raw.capture_campaigns c using (campaign_id) "
+                        "where r.run_id = %s",
+                        (target_run_id,),
+                    ).fetchone()
+                    target_cutoff = cutoff_row[0] if cutoff_row and cutoff_row[0] is not None else requested_at
+                    pointer = CurrentPointer(
+                        key=key,
+                        target_run=EvidenceNodeRef(kind=EvidenceNodeKind.CAPTURE_RUN, node_id=str(target_run_id)),
+                        sequence=0 if current is None else current.sequence + 1,
+                        previous_run=None if current is None else current.target_run,
+                        advanced_at=target_cutoff,
+                    )
+                    repo.advance(pointer)
+                    pointer_id = pointer.pointer_id
+        except Exception as exc:  # noqa: BLE001
+            dg.get_dagster_logger().warning(
+                "Rejecting head rollback request_id=%s target_run_id=%s without wedging sensor: %s",
+                request_id,
+                target_run_id,
+                exc,
             )
-            repo.advance(pointer)
-            pointer_id = pointer.pointer_id
+            pointer_id = f"rejected:{type(exc).__name__}"[:128]
         connection.execute(
             "update ops.head_rollback_requests "
             "set consumed_at = clock_timestamp(), result_pointer_id = %s where request_id = %s",
