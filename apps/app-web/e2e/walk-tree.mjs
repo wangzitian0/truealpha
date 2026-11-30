@@ -305,7 +305,6 @@ async function walkRoutes(role, context, pageErrors) {
 
 setDefaultResultOrder("ipv4first");
 const browser = await chromium.launch();
-const pageErrors = createPageErrorLedger();
 let failures = 0;
 let sessions = [];
 try {
@@ -314,9 +313,12 @@ try {
     identities.push({ role: "member", email: MEMBER_EMAIL, password: PASSWORD });
   }
   sessions = await preflightIdentities(browser, identities, { base: BASE });
-  for (const session of sessions) {
-    failures += await walkRoutes(session.role, session.context, pageErrors);
-  }
+  const roleFailures = await Promise.all(
+    sessions.map((session) =>
+      walkRoutes(session.role, session.context, createPageErrorLedger()),
+    ),
+  );
+  failures += roleFailures.reduce((sum, count) => sum + count, 0);
   failures += await walkSignOutJourney(browser, { base: BASE, email: EMAIL, password: PASSWORD, gotoStable });
 } finally {
   await browser.close();
