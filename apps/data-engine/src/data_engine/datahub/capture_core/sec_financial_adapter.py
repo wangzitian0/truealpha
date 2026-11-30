@@ -306,6 +306,25 @@ def _parse_entry_datum(entry: Mapping[str, Any], *, cutoff: date, allow_duration
     )
 
 
+def prune_company_facts(payload: Mapping[str, Any], ruleset: ConceptMappingRuleset = DEFAULT_RULESET) -> dict[str, Any]:
+    """Keep only concepts referenced by `ruleset` and headcount so large SEC payloads drop unused XBRL trees."""
+    allowed: set[tuple[str, str]] = {("dei", "EntityNumberOfEmployees")}
+    for mapping in ruleset.mappings:
+        for item in mapping.concepts:
+            allowed.add((item.taxonomy, item.concept))
+    raw_facts = payload.get("facts") or {}
+    pruned_facts: dict[str, dict[str, Any]] = {}
+    for taxonomy, concept in allowed:
+        concepts = raw_facts.get(taxonomy)
+        if isinstance(concepts, Mapping) and concept in concepts:
+            pruned_facts.setdefault(taxonomy, {})[concept] = concepts[concept]
+    slim: dict[str, Any] = {"facts": pruned_facts}
+    for meta_key in ("cik", "entityName"):
+        if meta_key in payload:
+            slim[meta_key] = payload[meta_key]
+    return slim
+
+
 class IndexedFacts(dict[str, Any]):
     """Per-issuer `dict` subclass caching parsed XBRL entries across multiple cutoffs."""
 

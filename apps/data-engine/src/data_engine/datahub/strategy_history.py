@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import calendar
 import json
-from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+import queue
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -24,7 +25,7 @@ from data_engine.datahub.canonical_issuer import (
     ConflictingPredecessorError as ConflictingPredecessorError,
 )
 from data_engine.datahub.canonical_issuer import stored_entity_of
-from data_engine.datahub.capture_core.concept_mapping import resolve_ruleset
+from data_engine.datahub.capture_core.concept_mapping import DEFAULT_RULESET, resolve_ruleset
 from data_engine.datahub.capture_core.executor import FetchSuccess
 from data_engine.datahub.capture_core.headcount import in_memory_headcount_extractor
 from data_engine.datahub.capture_core.issuer_registry import UNAVAILABLE_PAYLOAD_KEY
@@ -38,6 +39,7 @@ from data_engine.datahub.capture_core.sec_financial_adapter import (
     build_bundle,
     company_facts_record_id,
     predecessor_ciks,
+    prune_company_facts,
 )
 from data_engine.datahub.capture_core.source_registrations import last_settled_accession_date
 from data_engine.datahub.input_cells import InputCell, financial_input_rows, vintage_knowable_at
@@ -57,6 +59,7 @@ from data_engine.datahub.share_basis import (
 )
 from data_engine.datahub.standards.listing_unit_ratio import CoverRatioReader
 from data_engine.datahub.strategy_bridge import load_strategy_definition
+from data_engine.sources import gateway
 
 DEFAULT_MONTHS = 36
 UNADJUSTED_BARS = "none"
@@ -543,6 +546,79 @@ def _write_new_rows(connection: psycopg.Connection[Any], issuer: HistoryIssuer, 
     return len(rows) - len(fresh)
 
 
+def _project_issuers_concurrent(
+    issuers: Sequence[HistoryIssuer],
+    cutoffs: Sequence[datetime],
+    *,
+    load_facts: FactsLoader,
+    headcount_extractor: HeadcountExtractor,
+    last_close: PriceReader,
+    split_events: SplitReader,
+    ruleset: ConceptMappingRuleset,
+    max_workers: int = 4,
+) -> Iterator[tuple[HistoryIssuer, Projection]]:
+    """Project issuers concurrently across bounded workers and yield results in deterministic issuer order."""
+    worker_count = max(1, min(max_workers, len(issuers)))
+    work_q: queue.Queue[tuple[int, HistoryIssuer] | None] = queue.Queue()
+    results_q: queue.Queue[tuple[int, Projection | BaseException]] = queue.Queue()
+    stop_event = threading.Event()
+    for idx, issuer in enumerate(issuers):
+        work_q.put((idx, issuer))
+    for _ in range(worker_count):
+        work_q.put(None)
+
+    def _worker() -> None:
+        try:
+            with CoverRatioReader() as ratio_reader:
+                while not stop_event.is_set():
+                    try:
+                        item = work_q.get(timeout=0.1)
+                    except queue.Empty:
+                        continue
+                    if item is None:
+                        return
+                    idx, issuer = item
+                    try:
+                        proj = project_issuer_rows(
+                            issuer,
+                            cutoffs,
+                            load_facts=load_facts,
+                            headcount_extractor=headcount_extractor,
+                            last_close=last_close,
+                            split_events=split_events,
+                            ruleset=ruleset,
+                            listing_ratio_reader=ratio_reader,
+                        )
+                        results_q.put((idx, proj))
+                    except BaseException as exc:  # noqa: BLE001
+                        stop_event.set()
+                        results_q.put((idx, exc))
+                        return
+        finally:
+            gateway._pg_reset()
+
+    threads = [threading.Thread(target=_worker, daemon=True) for _ in range(worker_count)]
+    for thread in threads:
+        thread.start()
+
+    ready: dict[int, Projection] = {}
+    next_idx = 0
+    try:
+        while next_idx < len(issuers):
+            idx, payload = results_q.get()
+            if isinstance(payload, BaseException):
+                stop_event.set()
+                raise payload
+            ready[idx] = payload
+            while next_idx in ready:
+                yield issuers[next_idx], ready.pop(next_idx)
+                next_idx += 1
+    finally:
+        stop_event.set()
+        for thread in threads:
+            thread.join()
+
+
 def run_strategy_history(
     connection: psycopg.Connection[Any],
     *,
@@ -564,29 +640,53 @@ def run_strategy_history(
     reader = last_close or in_memory_last_close(connection, tickers)
     splits = split_events or postgres_split_events(connection, tickers)
     rules = ruleset or resolve_ruleset(connection)
-    ratio_cm = nullcontext(listing_ratio_reader) if listing_ratio_reader is not None else CoverRatioReader()
-    inserted = already_present = no_outcome = undated = split_adj = cover = stmt = unrec = 0
-    with ratio_cm as ratio_reader:
-        for issuer in issuers:
-            proj = project_issuer_rows(
-                issuer,
+
+    def _iter_projections() -> Iterator[tuple[HistoryIssuer, Projection]]:
+        if (
+            headcount_extractor is None
+            and last_close is None
+            and split_events is None
+            and listing_ratio_reader is None
+            and len(issuers) > 1
+        ):
+            yield from _project_issuers_concurrent(
+                issuers,
                 cutoffs,
                 load_facts=load_facts,
                 headcount_extractor=extractor,
                 last_close=reader,
                 split_events=splits,
                 ruleset=rules,
-                listing_ratio_reader=ratio_reader,
             )
-            skipped = _write_new_rows(connection, issuer, proj.rows)
-            already_present += skipped
-            inserted += len(proj.rows) - skipped
-            no_outcome += proj.no_outcome
-            undated += proj.undated
-            split_adj += proj.split_adjusted
-            cover += proj.share_basis_cover
-            stmt += proj.share_basis_statement
-            unrec += proj.share_basis_unrecognised
+            return
+        ratio_cm = nullcontext(listing_ratio_reader) if listing_ratio_reader is not None else CoverRatioReader()
+        with ratio_cm as ratio_reader:
+            for issuer in issuers:
+                yield (
+                    issuer,
+                    project_issuer_rows(
+                        issuer,
+                        cutoffs,
+                        load_facts=load_facts,
+                        headcount_extractor=extractor,
+                        last_close=reader,
+                        split_events=splits,
+                        ruleset=rules,
+                        listing_ratio_reader=ratio_reader,
+                    ),
+                )
+
+    inserted = already_present = no_outcome = undated = split_adj = cover = stmt = unrec = 0
+    for issuer, proj in _iter_projections():
+        skipped = _write_new_rows(connection, issuer, proj.rows)
+        already_present += skipped
+        inserted += len(proj.rows) - skipped
+        no_outcome += proj.no_outcome
+        undated += proj.undated
+        split_adj += proj.split_adjusted
+        cover += proj.share_basis_cover
+        stmt += proj.share_basis_statement
+        unrec += proj.share_basis_unrecognised
     return HistorySummary(
         len(issuers), len(cutoffs), inserted, already_present, no_outcome, undated, (), 0, split_adj, cover, stmt, unrec
     )
@@ -603,7 +703,7 @@ _FACT_REFS_SQL = (
 
 
 class _ChunkedFactsLoader:
-    """Prefetch immutable S3 company-facts payloads in bounded windows to overlap network latency."""
+    """Thread-safe S3 company-facts loader that prunes unused concepts before indexing."""
 
     def __init__(
         self,
@@ -611,10 +711,12 @@ class _ChunkedFactsLoader:
         issuers: Sequence[HistoryIssuer],
         *,
         store: Any | None = None,
+        ruleset: ConceptMappingRuleset | None = None,
         chunk_size: int = 16,
         max_workers: int = 8,
     ) -> None:
         self._store = store or raw_store.object_store()
+        self._ruleset = ruleset or DEFAULT_RULESET
         self._chunk_size = chunk_size
         self._max_workers = max_workers
         record_ids = sorted(
@@ -626,40 +728,17 @@ class _ChunkedFactsLoader:
             digits = str(rec_id).removeprefix(_COMPANY_FACTS_PREFIX)
             if digits.isdigit():
                 self._refs_by_cik[int(digits)] = (str(uri), str(sha), blen, ctype)
-        self._issuer_ciks: list[tuple[int, ...]] = [
-            tuple(c for c in (iss.cik, iss.predecessor_cik) if c is not None) for iss in issuers
-        ]
-        self._cik_pos: dict[int, int] = {}
-        for idx, ciks in enumerate(self._issuer_ciks):
-            for cik in ciks:
-                self._cik_pos.setdefault(cik, idx)
-        self._cache: dict[int, tuple[bytes, IndexedFacts] | None] = {}
-        self._loaded_until = -1
 
     def _fetch_one(self, cik: int) -> tuple[int, tuple[bytes, IndexedFacts] | None]:
         ref = self._refs_by_cik.get(cik)
         if ref is None:
             return cik, None
         body = raw_store.get_uri_payload(*ref, store=self._store)
-        return cik, (body, IndexedFacts(json.loads(body)))
+        pruned = prune_company_facts(json.loads(body), self._ruleset)
+        return cik, (b"", IndexedFacts(pruned))
 
     def __call__(self, cik: int) -> tuple[bytes, dict[str, Any]] | None:
-        if cik not in self._cache:
-            pos = self._cik_pos.get(cik, self._loaded_until + 1)
-            start = max(self._loaded_until + 1, pos)
-            end = min(len(self._issuer_ciks), start + self._chunk_size)
-            batch_ciks = sorted(
-                {c for ciks in self._issuer_ciks[start:end] for c in ciks if c not in self._cache} | {cik}
-            )
-            if start > 0:
-                keep_ciks = {c for ciks in self._issuer_ciks[pos:] for c in ciks}
-                for stale in [k for k in self._cache if k not in keep_ciks]:
-                    del self._cache[stale]
-            with ThreadPoolExecutor(max_workers=min(self._max_workers, len(batch_ciks))) as pool:
-                for loaded_cik, loaded_val in pool.map(self._fetch_one, batch_ciks):
-                    self._cache[loaded_cik] = loaded_val
-            self._loaded_until = max(self._loaded_until, end - 1)
-        return self._cache.get(cik)
+        return self._fetch_one(cik)[1]
 
 
 def project_deployed_history(
@@ -674,13 +753,15 @@ def project_deployed_history(
         raise RuntimeError(
             f"no issuer to project: {len(issuer_ids)} issuers hold strategy inputs, none resolves from stored lineage"
         )
-    loader = _ChunkedFactsLoader(connection, canonical.issuers, store=store)
+    rules = resolve_ruleset(connection)
+    loader = _ChunkedFactsLoader(connection, canonical.issuers, store=store, ruleset=rules)
     summary = run_strategy_history(
         connection,
         tick=tick,
         issuers=list(canonical.issuers),
         months=months,
         load_facts=loader,
+        ruleset=rules,
     )
     if summary.inserted + summary.already_present == 0:
         raise RuntimeError(

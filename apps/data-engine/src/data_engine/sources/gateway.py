@@ -7,6 +7,7 @@ import functools
 import hashlib
 import json
 import logging
+import threading
 import time
 import urllib.parse
 from collections import Counter
@@ -206,23 +207,24 @@ def redact_uri(uri: str | None) -> str | None:
     return _sdk_redact_uri(uri)
 
 
-_pg_conn = None
+_pg_local = threading.local()
 
 
 def _pg():
-    global _pg_conn
-    if _pg_conn is None or _pg_conn.closed:
-        _pg_conn = db.connect(autocommit=True)
-    return _pg_conn
+    conn = getattr(_pg_local, "conn", None)
+    if conn is None or conn.closed:
+        conn = db.connect(autocommit=True)
+        _pg_local.conn = conn
+    return conn
 
 
 def _pg_reset() -> None:
-    global _pg_conn
+    conn = getattr(_pg_local, "conn", None)
     try:
-        if _pg_conn is not None:
-            _pg_conn.close()
+        if conn is not None:
+            conn.close()
     finally:
-        _pg_conn = None
+        _pg_local.conn = None
 
 
 def _pg_execute(sql: str, params=()):
