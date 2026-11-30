@@ -41,22 +41,34 @@ class StorageError(Exception):
     pass
 
 
+def _metadata(head: Mapping[str, Any]) -> dict[str, str]:
+    """Return the user metadata of a HEAD reply with lower-case keys."""
+    return {str(key).lower(): str(value) for key, value in (head.get("Metadata") or {}).items()}
+
+
 def _holds_payload(head: Mapping[str, Any], ref: RawObjectRef) -> bool:
-    """Tell if a stored object is the payload of `ref`: by its recorded SHA-256, else by its length."""
-    recorded = (head.get("Metadata") or {}).get("sha256")
-    if recorded:
-        return bool(recorded == ref.sha256)
+    """Tell if a stored object is the payload of `ref`.
+
+    A recorded SHA-256 must be the SHA-256 of the payload. A gzip object must record it.
+    A plain object must have the length of the payload.
+    """
+    metadata = _metadata(head)
+    recorded = metadata.get("sha256")
+    if recorded and recorded != ref.sha256:
+        return False
+    if metadata.get("codec") == "gzip":
+        return bool(recorded)
     return int(head.get("ContentLength", -1)) == ref.byte_length
 
 
 def _gzip_payload(stored: bytes, byte_length: int) -> bytes | None:
-    """Return the payload of one gzip member of at most `byte_length` bytes, else None."""
+    """Return the payload of one gzip member, else None. A `byte_length` above 0 is the exact payload length."""
     inflater = zlib.decompressobj(wbits=31)
     try:
         payload = inflater.decompress(stored, byte_length + 1 if byte_length else 0)
     except zlib.error:
         return None
-    if not inflater.eof or inflater.unused_data:
+    if not inflater.eof or inflater.unused_data or (byte_length and len(payload) != byte_length):
         return None
     return payload
 
