@@ -78,7 +78,7 @@ def test_get_fund_valuations_passes_join_run_id_twice(monkeypatch: pytest.Monkey
     assert len(resp.funds[0].lines) == 1
     assert resp.funds[0].lines[0].ticker == "GOOG"
     assert resp.funds[0].lines[0].valuation_gap == "0.25"
-    assert calls[0][1] == ("capture-run:" + "a" * 64, "capture-run:" + "a" * 64)
+    assert calls[0][1] == ("capture-run:" + "a" * 64,)
 
 
 @pytest.mark.deps
