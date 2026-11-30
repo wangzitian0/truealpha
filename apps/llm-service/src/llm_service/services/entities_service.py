@@ -811,24 +811,32 @@ def get_fund_valuations(*, database_url: str | None = None) -> FundValuationsRes
       ), decisions as materialized (
         select coalesce(ei.listing_id, d.issuer_id) as listing_id,
                coalesce(
-                 lpad(nullif(ltrim(ei_issuer.cik, '0'), ''), 10, '0'),
+                 lpad(nullif(ltrim(ei.cik, '0'), ''), 10, '0'),
                  lpad(substring(d.issuer_id from '^(?:issuer|company):cik:0*([0-9]+)$'), 10, '0')
                ) as issuer_cik,
                d.current_price_to_sales as current_ps,
                d.target_price_to_sales as target_ps_midpoint,
                d.current_price_to_gross_profit as current_pgp,
                d.target_price_to_gross_profit as target_pgp_midpoint,
-               d.valuation_gap, d.tier, d.outcome as availability
+               d.valuation_gap, d.tier, d.outcome as availability,
+               case when scope.capture_run_id = %s then 0 else 1 end as priority_rank,
+               coalesce(sh.advanced_at, d.cutoff_at) as sort_at,
+               d.cutoff_at,
+               d.strategy_run_id
         from mart.strategy_decisions d
         left join mart.strategy_run_capture scope on scope.strategy_run_id = d.strategy_run_id
         left join mart.entity_identity ei on ei.entity_id::text = d.issuer_id
-        left join mart.entity_identity ei_issuer on ei_issuer.entity_id::text = d.issuer_id
+        left join lateral (
+          select 1 as is_served, sh.advanced_at
+          from mart.served_head sh
+          where sh.run_id = scope.capture_run_id
+            and not starts_with(sh.universe_id, 'universe:canary-')
+          order by sh.advanced_at desc nulls last, sh.sequence desc nulls last
+          limit 1
+        ) sh on true
         where (
             scope.capture_run_id = %s
-            or scope.capture_run_id in (
-              select sh.run_id from mart.served_head sh
-              where sh.run_id is not null and not starts_with(sh.universe_id, 'universe:canary-')
-            )
+            or sh.is_served = 1
         )
       )
       select v.fund_id, v.fund_name, v.report_period, v.holding_name, v.ticker,
@@ -837,7 +845,25 @@ def get_fund_valuations(*, database_url: str | None = None) -> FundValuationsRes
              r.current_pgp::text, r.target_pgp_midpoint::text,
              r.valuation_gap::text, r.tier, r.availability
       from vintage v
-      left join decisions r on (r.listing_id = v.listing_id or (r.issuer_cik is not null and r.issuer_cik = v.issuer_cik))
+      left join lateral (
+        select r.current_ps, r.target_ps_midpoint,
+               r.current_pgp, r.target_pgp_midpoint,
+               r.valuation_gap, r.tier, r.availability
+        from decisions r
+        where (
+          (r.listing_id is not null and v.listing_id is not null and r.listing_id = v.listing_id)
+          or (r.issuer_cik is not null and r.issuer_cik = v.issuer_cik)
+        )
+        order by r.priority_rank asc,
+                 case
+                   when r.listing_id is not null and v.listing_id is not null and r.listing_id = v.listing_id then 0
+                   else 1
+                 end asc,
+                 r.sort_at desc nulls last,
+                 r.cutoff_at desc nulls last,
+                 r.strategy_run_id desc
+        limit 1
+      ) r on true
       order by v.fund_id, v.percent_of_net_assets desc nulls last, v.holding_name
     """
     consolidation_sql = f"""
@@ -854,7 +880,7 @@ def get_fund_valuations(*, database_url: str | None = None) -> FundValuationsRes
     def _q(cur: Any) -> FundValuationsResponse:
         run_id, _ = resolve_governed_head_run_id(cur, _id_prefix_like("fund_consolidation"))
         join_run_id = run_id or "capture-run:none"
-        cur.execute(lines_sql, (join_run_id,))
+        cur.execute(lines_sql, (join_run_id, join_run_id))
         line_rows = cur.fetchall()
         cur.execute(consolidation_sql, (join_run_id,))
         consol = {str(r["fund_id"]): dict(r) for r in cur.fetchall()}
