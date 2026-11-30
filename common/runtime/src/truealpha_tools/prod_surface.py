@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -45,11 +46,75 @@ def _matches_version_ref(actual: str, expected: str) -> bool:
     return actual.startswith(expected) or expected.startswith(actual)
 
 
+def _probe_health_once(health_url: str, expected: str, getter: HttpGet) -> list[str]:
+    problems: list[str] = []
+    status, body = getter(health_url)
+    if status != 200:
+        return [f"{health_url} returned HTTP {status}"]
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError as exc:
+        return [f"{health_url} returned invalid JSON: {exc}"]
+    if not isinstance(payload, dict):
+        return [f"{health_url} did not return a JSON object"]
+
+    if expected and expected != "local":
+        candidates = [
+            v
+            for key in ("git_sha", "version")
+            if isinstance(v := payload.get(key), str) and v.strip() and v.strip() != "unknown"
+        ]
+        if not candidates or not any(_matches_version_ref(v.strip(), expected) for v in candidates):
+            problems.append(
+                f"{health_url} version/git_sha ({payload.get('version')!r}/{payload.get('git_sha')!r}) "
+                f"does not match APP_VERSION_REF={expected!r}"
+            )
+
+    de_sha = payload.get("data_engine_git_sha")
+    if not isinstance(de_sha, str) or not de_sha.strip() or de_sha.strip() == "unknown":
+        problems.append(f"{health_url} missing or unknown data_engine_git_sha: {de_sha!r}")
+    elif expected.startswith("v") and de_sha.strip() != expected:
+        problems.append(f"{health_url} data_engine_git_sha={de_sha!r} does not match APP_VERSION_REF={expected!r}")
+
+    pointers = payload.get("governed_pointers")
+    if not isinstance(pointers, list) or len(pointers) == 0:
+        problems.append(f"{health_url} governed_pointers must be a non-empty list, got {pointers!r}")
+
+    return problems
+
+
+def _probe_web_route_once(url: str, getter: HttpGet) -> list[str]:
+    page_status, _ = getter(url)
+    return [] if page_status == 200 else [f"{url} returned HTTP {page_status}"]
+
+
+def _poll_until_clear(
+    probe: Callable[[], list[str]],
+    *,
+    deadline: float,
+    interval: float,
+    now_fn: Callable[[], float],
+    sleep_fn: Callable[[float], None],
+) -> list[str]:
+    problems = probe()
+    while problems:
+        remaining = deadline - now_fn()
+        if remaining <= 0:
+            break
+        sleep_fn(min(interval, remaining) if interval > 0 else 0.0)
+        problems = probe()
+    return problems
+
+
 def verify_prod_surface(
     app_url: str,
     *,
     version_ref: str = "",
     http_get: HttpGet | None = None,
+    retry_timeout_seconds: float = 0.0,
+    retry_interval_seconds: float = 3.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    now_fn: Callable[[], float] = time.monotonic,
 ) -> list[str]:
     """Verify /api/health metadata and Next.js SSR / and /login endpoints."""
     base = app_url.strip().rstrip("/")
@@ -57,51 +122,27 @@ def verify_prod_surface(
         return ["APP_URL is required"]
     getter = http_get or default_http_get()
     expected = version_ref.strip()
-    problems: list[str] = []
+    deadline = now_fn() + max(0.0, retry_timeout_seconds)
 
-    health_url = f"{base}/api/health"
-    status, body = getter(health_url)
-    if status != 200:
-        problems.append(f"{health_url} returned HTTP {status}")
-    else:
-        try:
-            payload = json.loads(body)
-        except json.JSONDecodeError as exc:
-            problems.append(f"{health_url} returned invalid JSON: {exc}")
-            payload = None
-        if payload is not None and not isinstance(payload, dict):
-            problems.append(f"{health_url} did not return a JSON object")
-            payload = None
-        if payload is not None:
-            if expected and expected != "local":
-                candidates = [
-                    v
-                    for key in ("git_sha", "version")
-                    if isinstance(v := payload.get(key), str) and v.strip() and v.strip() != "unknown"
-                ]
-                if not candidates or not any(_matches_version_ref(v.strip(), expected) for v in candidates):
-                    problems.append(
-                        f"{health_url} version/git_sha ({payload.get('version')!r}/{payload.get('git_sha')!r}) "
-                        f"does not match APP_VERSION_REF={expected!r}"
-                    )
-
-            de_sha = payload.get("data_engine_git_sha")
-            if not isinstance(de_sha, str) or not de_sha.strip() or de_sha.strip() == "unknown":
-                problems.append(f"{health_url} missing or unknown data_engine_git_sha: {de_sha!r}")
-            elif expected.startswith("v") and de_sha.strip() != expected:
-                problems.append(
-                    f"{health_url} data_engine_git_sha={de_sha!r} does not match APP_VERSION_REF={expected!r}"
-                )
-
-            pointers = payload.get("governed_pointers")
-            if not isinstance(pointers, list) or len(pointers) == 0:
-                problems.append(f"{health_url} governed_pointers must be a non-empty list, got {pointers!r}")
+    problems = _poll_until_clear(
+        lambda: _probe_health_once(f"{base}/api/health", expected, getter),
+        deadline=deadline,
+        interval=retry_interval_seconds,
+        now_fn=now_fn,
+        sleep_fn=sleep_fn,
+    )
 
     for path in ("/", "/login"):
         url = f"{base}{path}"
-        page_status, _ = getter(url)
-        if page_status != 200:
-            problems.append(f"{url} returned HTTP {page_status}")
+        problems.extend(
+            _poll_until_clear(
+                lambda u=url: _probe_web_route_once(u, getter),
+                deadline=deadline,
+                interval=retry_interval_seconds,
+                now_fn=now_fn,
+                sleep_fn=sleep_fn,
+            )
+        )
 
     return problems
 
@@ -110,8 +151,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app-url", default=os.environ.get("APP_URL", ""))
     parser.add_argument("--version-ref", default=os.environ.get("APP_VERSION_REF", ""))
+    parser.add_argument("--retry-timeout", type=float, default=45.0)
     args = parser.parse_args(list(argv) if argv is not None else None)
-    problems = verify_prod_surface(args.app_url, version_ref=args.version_ref)
+    problems = verify_prod_surface(
+        args.app_url,
+        version_ref=args.version_ref,
+        retry_timeout_seconds=args.retry_timeout,
+    )
     if problems:
         for problem in problems:
             print(f"prod_surface check failed: {problem}", file=sys.stderr)
