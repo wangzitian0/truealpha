@@ -57,10 +57,10 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"object_storage: scanned={report.scanned} {'converted' if args.apply else 'convertible'}="
             f"{report.converted} bytes_before={report.bytes_before} bytes_after={report.bytes_after} "
-            f"mismatched={report.mismatched} complete={report.complete}"
+            f"mismatched={report.mismatched} failed={report.failed} complete={report.complete}"
         )
-        # A pass that scanned no object, or found bytes that are not their key, is a failure.
-        return 1 if report.mismatched or not report.scanned else 0
+        # A pass is a failure when it scanned no object, an object failed, or bytes are not their key.
+        return 1 if report.mismatched or report.failed or not report.scanned else 0
     if not args.live:
         return 0
     checks: tuple[_ProbeCheck, ...] = (DatabaseCheck(settings), GraphStoreCheck(settings), ObjectStorageCheck(settings))

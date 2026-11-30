@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import gzip
 import hashlib
 import io
@@ -144,6 +145,7 @@ class MemoryS3:
     def __init__(self) -> None:
         self.objects: dict[str, dict[str, Any]] = {}
         self.put_count = 0
+        self.put_limit: int | None = None
 
     def head_bucket(self, *, Bucket: str) -> dict[str, Any]:
         return {}
@@ -158,7 +160,12 @@ class MemoryS3:
             "Metadata": stored["Metadata"],
         }
 
-    def put_object(self, *, Bucket: str, Key: str, Body: bytes, ContentType: str, Metadata: dict[str, str]) -> None:
+    def put_object(
+        self, *, Bucket: str, Key: str, Body: bytes, ContentType: str, Metadata: dict[str, str], ChecksumSHA256: str
+    ) -> None:
+        assert ChecksumSHA256 == base64.b64encode(hashlib.sha256(Body).digest()).decode()
+        if self.put_limit is not None and self.put_count >= self.put_limit:
+            raise ClientError({"Error": {"Code": "500"}}, "PutObject")
         self.put_count += 1
         self.objects[Key] = {"Body": Body, "ContentType": ContentType, "Metadata": Metadata}
 
@@ -263,15 +270,24 @@ class ReadBackFailsS3(MemoryS3):
         return super().get_object(Bucket=Bucket, Key=Key)
 
 
-def test_conversion_writes_the_plain_object_again_when_the_read_back_fails() -> None:
+def test_conversion_writes_the_plain_object_again_and_counts_it_when_the_read_back_fails() -> None:
     client = ReadBackFailsS3()
     ref = S3RawObjectStore(_settings("production"), client=client).store(_large_capture()).object
 
-    with pytest.raises(StorageError, match="the plain object is written again"):
-        S3RawObjectStore(_settings("staging"), client=client).compress_stored_objects(apply=True)
+    report = S3RawObjectStore(_settings("staging"), client=client).compress_stored_objects(apply=True)
 
+    assert (report.converted, report.failed) == (0, 1)
     assert client.objects[ref.key]["Body"] == LARGE_BODY
     assert client.objects[ref.key]["Metadata"] == {"sha256": ref.sha256, "source": "sec"}
+
+
+def test_conversion_stops_when_the_plain_object_cannot_be_written_again() -> None:
+    client = ReadBackFailsS3()
+    S3RawObjectStore(_settings("production"), client=client).store(_large_capture())
+    client.put_limit = client.put_count + 1
+
+    with pytest.raises(StorageError, match="could not be written again"):
+        S3RawObjectStore(_settings("staging"), client=client).compress_stored_objects(apply=True)
 
 
 def test_cli_conversion_exits_one_when_the_pass_scans_no_object(

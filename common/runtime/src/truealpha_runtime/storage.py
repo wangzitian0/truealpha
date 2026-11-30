@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import gzip
 import hashlib
 import re
@@ -44,7 +45,13 @@ class StorageError(Exception):
     pass
 
 
+class _ConversionAborted(StorageError):
+    """A key holds a gzip object that was not read back, and the plain object could not be written again."""
+
+
 _SHA256_NAME = re.compile(r"[0-9a-f]{64}")
+# A conversion pass stops when this number of objects failed.
+_MAX_FAILED_OBJECTS = 20
 
 
 @dataclass(frozen=True)
@@ -56,6 +63,7 @@ class CompressionReport:
     bytes_before: int = 0
     bytes_after: int = 0
     mismatched: int = 0
+    failed: int = 0
     complete: bool = True
 
 
@@ -158,33 +166,39 @@ class S3RawObjectStore:
             if packed is not None:
                 metadata["codec"] = "gzip"
             try:
-                self.client.put_object(
-                    Bucket=self.bucket,
-                    Key=ref.key,
-                    Body=capture.body if packed is None else packed,
-                    ContentType=capture.content_type,
-                    Metadata=metadata,
-                )
+                self._put(ref.key, capture.body if packed is None else packed, capture.content_type, metadata)
             except (BotoCoreError, ClientError) as exc:
                 raise StorageError(f"cannot store {ref.key}") from exc
         return envelope
+
+    def _put(self, key: str, body: bytes, content_type: str, metadata: Mapping[str, str]) -> None:
+        """Write one object. The service refuses the write when it receives other bytes."""
+        self.client.put_object(
+            Bucket=self.bucket,
+            Key=key,
+            Body=body,
+            ContentType=content_type,
+            Metadata=dict(metadata),
+            ChecksumSHA256=base64.b64encode(hashlib.sha256(body).digest()).decode(),
+        )
 
     def compress_stored_objects(self, *, apply: bool, limit: int | None = None) -> CompressionReport:
         """Verify each object of the raw prefix and write each plain object again as gzip.
 
         Without `apply` it writes nothing. `limit` stops the pass after that number of conversions.
+        An object that fails is counted and the pass continues, up to `_MAX_FAILED_OBJECTS`.
         """
         if not self.settings.writes_gzip_raw_objects:
             raise StorageError("this environment writes plain raw objects; the conversion is refused")
         self._require_endpoint()
-        scanned = converted = before = after = mismatched = 0
+        scanned = converted = before = after = mismatched = failed = 0
         pages = self.client.get_paginator("list_objects_v2").paginate(
             Bucket=self.bucket, Prefix=f"{self.settings.s3_raw_prefix}/"
         )
         for page in pages:
             for item in page.get("Contents", ()):
                 if limit is not None and converted >= limit:
-                    return CompressionReport(scanned, converted, before, after, mismatched, complete=False)
+                    return CompressionReport(scanned, converted, before, after, mismatched, failed, complete=False)
                 key = str(item["Key"])
                 digest = key.rsplit("/", 1)[-1]
                 if not _SHA256_NAME.fullmatch(digest):
@@ -192,15 +206,20 @@ class S3RawObjectStore:
                 scanned += 1
                 try:
                     sizes = self._compress_object(key, digest, apply=apply)
-                except (BotoCoreError, ClientError) as exc:
-                    raise StorageError(f"cannot convert {key}: {exc}") from exc
+                except _ConversionAborted:
+                    raise
+                except Exception as exc:
+                    failed += 1
+                    if failed >= _MAX_FAILED_OBJECTS:
+                        raise StorageError(f"{failed} objects failed; the last one is {key}: {exc}") from exc
+                    continue
                 if sizes is None:
                     mismatched += 1
                 elif sizes[0]:
                     converted += 1
                     before += sizes[0]
                     after += sizes[1]
-        return CompressionReport(scanned, converted, before, after, mismatched)
+        return CompressionReport(scanned, converted, before, after, mismatched, failed)
 
     def _compress_object(self, key: str, digest: str, *, apply: bool) -> tuple[int, int] | None:
         """Return (payload bytes, gzip bytes) of a conversion, (0, 0) when none is due.
@@ -220,21 +239,18 @@ class S3RawObjectStore:
             return (0, 0)
         if apply:
             content_type = str(head.get("ContentType") or "application/octet-stream")
-            self.client.put_object(
-                Bucket=self.bucket,
-                Key=key,
-                Body=packed,
-                ContentType=content_type,
-                Metadata={**metadata, "sha256": digest, "codec": "gzip"},
-            )
+            self._put(key, packed, content_type, {**metadata, "sha256": digest, "codec": "gzip"})
             try:
                 written = read_object_bytes(self.client, bucket=self.bucket, key=key)
-            except (BotoCoreError, ClientError):
+            except Exception:
                 written = b""
             if _gzip_payload(written, len(stored)) != stored:
-                self.client.put_object(
-                    Bucket=self.bucket, Key=key, Body=stored, ContentType=content_type, Metadata=metadata
-                )
+                try:
+                    self._put(key, stored, content_type, metadata)
+                except Exception as exc:
+                    raise _ConversionAborted(
+                        f"{key} holds a gzip object that was not read back; the plain object could not be written again"
+                    ) from exc
                 raise StorageError(f"cannot read back the gzip object {key}; the plain object is written again")
         return len(stored), len(packed)
 
