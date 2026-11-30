@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import zlib
+from collections.abc import Mapping
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -37,6 +39,26 @@ def build_raw_envelope(capture: RawCapture, *, bucket: str, prefix: str = "raw")
 
 class StorageError(Exception):
     pass
+
+
+def _holds_payload(head: Mapping[str, Any], ref: RawObjectRef) -> bool:
+    """Tell if a stored object is the payload of `ref`: by its recorded SHA-256, else by its length."""
+    recorded = (head.get("Metadata") or {}).get("sha256")
+    if recorded:
+        return bool(recorded == ref.sha256)
+    return int(head.get("ContentLength", -1)) == ref.byte_length
+
+
+def _gzip_payload(stored: bytes, byte_length: int) -> bytes | None:
+    """Return the payload of one gzip member of at most `byte_length` bytes, else None."""
+    inflater = zlib.decompressobj(wbits=31)
+    try:
+        payload = inflater.decompress(stored, byte_length + 1 if byte_length else 0)
+    except zlib.error:
+        return None
+    if not inflater.eof or inflater.unused_data:
+        return None
+    return payload
 
 
 class S3RawObjectStore:
@@ -84,18 +106,17 @@ class S3RawObjectStore:
         ref = envelope.object
         self.ensure_bucket()
 
-        existing_length: int | None = None
+        existing: Mapping[str, Any] | None = None
         try:
             existing = self.client.head_object(Bucket=self.bucket, Key=ref.key)
-            existing_length = int(existing.get("ContentLength", -1))
         except Exception as exc:
             if not is_not_found(exc):
                 raise StorageError(f"cannot inspect {ref.key}") from exc
 
-        if existing_length is not None and existing_length != ref.byte_length:
+        if existing is not None and not _holds_payload(existing, ref):
             raise StorageError(f"content-address collision for {ref.key}")
 
-        if existing_length is None:
+        if existing is None:
             try:
                 self.client.put_object(
                     Bucket=self.bucket,
@@ -116,6 +137,9 @@ class S3RawObjectStore:
             content = read_object_bytes(self.client, bucket=ref.bucket, key=ref.key)
         except Exception as exc:
             raise StorageError(f"cannot read {ref.key}: {exc}") from exc
-        if hashlib.sha256(content).hexdigest() != ref.sha256:
+        if hashlib.sha256(content).hexdigest() == ref.sha256:
+            return content
+        payload = _gzip_payload(content, ref.byte_length)
+        if payload is None or hashlib.sha256(payload).hexdigest() != ref.sha256:
             raise StorageError(f"checksum mismatch for {ref.key}")
-        return content
+        return payload
