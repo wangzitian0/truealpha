@@ -31,21 +31,20 @@ _MAX_INPUT_AGE_DAYS = load_live_strategy_definition().eligibility.maximum_input_
 _BASE_GPPE_NODE = GPPE_V0_SPEC.root
 _BANK_GPPE_NODE = GPPE_BANKING_TCE_SPEC.root
 
-GOVERNED_HEAD = f"""
+GOVERNED_HEADS = f"""
     select run_id from mart.served_head
     where factor_id = 'gross_profit_per_employee'
+      and run_id is not null
       and ({_SERVED_UNIVERSE_SQL})
-    order by advanced_at desc limit 1
 """
 
 DASHBOARD_STRATEGY = "large_model_value_v0"
-LATEST_STRATEGY_RUN = f"""
+LATEST_STRATEGY_RUNS = f"""
     select r.strategy_run_id
     from mart.strategy_runs r
     where r.strategy_key = '{DASHBOARD_STRATEGY}'
       and exists (select 1 from mart.governed_strategy_run g
                   where g.strategy_run_id = r.strategy_run_id)
-    order by r.executed_at desc, r.created_at desc, r.strategy_run_id desc limit 1
 """
 
 
@@ -146,7 +145,7 @@ def _sign_policy_queries(table: str = SIGN_POLICY_TABLE) -> tuple[str, str | Non
             f"from {table} mv "
             f"join mart.capture_issuer_lineage cil using (run_id, issuer_id)"
             f"{extra_join} "
-            f"where mv.run_id = ({GOVERNED_HEAD}) and mv.node_key = '{node_key}' "
+            f"where mv.run_id in ({GOVERNED_HEADS}) and mv.node_key = '{node_key}' "
             f"and mv.availability_status <> 'not_applicable'{scope} and ({predicate})"
         )
 
@@ -260,7 +259,7 @@ _TEMPLATES: tuple[Invariant, ...] = (
             "exactly that (init.md rule 17, #528)"
         ),
         violations=_SIGN_VIOLATIONS,
-        population=f"select count(*) from {SIGN_POLICY_TABLE} where run_id = ({GOVERNED_HEAD})",
+        population=f"select count(*) from {SIGN_POLICY_TABLE} where run_id in ({GOVERNED_HEADS})",
         signals=_SIGN_SIGNALS,
     ),
     Invariant(
@@ -275,14 +274,14 @@ _TEMPLATES: tuple[Invariant, ...] = (
                    coalesce(mv.value::text, 'null') as gppe, mv.confidence::text
             from mart.metric_node_values mv
             left join mart.capture_issuer_lineage cil using (run_id, issuer_id)
-            where mv.run_id = ({GOVERNED_HEAD})
+            where mv.run_id in ({GOVERNED_HEADS})
               and mv.node_key in ('{_BASE_GPPE_NODE}', '{_BANK_GPPE_NODE}')
               and mv.availability_status = 'available'
               and (mv.value is null or mv.confidence = 0)
         """,
         population=f"""
             select count(*) from mart.metric_node_values
-            where run_id = ({GOVERNED_HEAD})
+            where run_id in ({GOVERNED_HEADS})
               and node_key in ('{_BASE_GPPE_NODE}', '{_BANK_GPPE_NODE}')
               and availability_status = 'available'
         """,
@@ -318,13 +317,13 @@ _TEMPLATES: tuple[Invariant, ...] = (
         violations=f"""
             select strategy_run_id, round(sum(target_weight), 6)::text as total, count(*)::text as selected
             from mart.strategy_decisions
-            where strategy_run_id = ({LATEST_STRATEGY_RUN}) and outcome = 'selected'
+            where strategy_run_id in ({LATEST_STRATEGY_RUNS}) and outcome = 'selected'
             group by strategy_run_id
             having abs(sum(target_weight) - 1) > 0.000001
         """,
         population=f"""
             select count(*) from mart.strategy_decisions
-            where strategy_run_id = ({LATEST_STRATEGY_RUN}) and outcome = 'selected'
+            where strategy_run_id in ({LATEST_STRATEGY_RUNS}) and outcome = 'selected'
         """,
     ),
     Invariant(
