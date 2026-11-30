@@ -11,6 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Sequence
+from functools import partial
 
 HttpGet = Callable[[str], tuple[int, str]]
 
@@ -125,7 +126,7 @@ def verify_prod_surface(
     deadline = now_fn() + max(0.0, retry_timeout_seconds)
 
     problems = _poll_until_clear(
-        lambda: _probe_health_once(f"{base}/api/health", expected, getter),
+        partial(_probe_health_once, f"{base}/api/health", expected, getter),
         deadline=deadline,
         interval=retry_interval_seconds,
         now_fn=now_fn,
@@ -136,7 +137,7 @@ def verify_prod_surface(
         url = f"{base}{path}"
         problems.extend(
             _poll_until_clear(
-                lambda u=url: _probe_web_route_once(u, getter),
+                partial(_probe_web_route_once, url, getter),
                 deadline=deadline,
                 interval=retry_interval_seconds,
                 now_fn=now_fn,
