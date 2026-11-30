@@ -120,7 +120,10 @@ class InlineXbrl:
     def text_facts(self, concepts: Collection[str], *, limit: int) -> list[TextFact]:
         found = []
         for tag in _NON_NUMERIC.finditer(self._raw):
-            attributes = _attributes(tag.group(0))
+            tag_text = tag.group(0)
+            if not any(concept in tag_text for concept in concepts):
+                continue
+            attributes = _attributes(tag_text)
             concept = attributes.get("name", "")
             context_id = attributes.get("contextRef", "")
             if concept not in concepts or not context_id:

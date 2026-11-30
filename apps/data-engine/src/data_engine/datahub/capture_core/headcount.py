@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -127,6 +128,67 @@ class PostgresHeadcountExtractor:
 
     def __call__(self, cik: int, cutoff: date) -> HeadcountFact | None:
         return lookup_headcount(self._connection, cik, cutoff)
+
+
+class InMemoryHeadcountExtractor:
+    """Point-in-time headcount reader backed by preloaded priority-ordered rows per CIK."""
+
+    def __init__(self, by_cik: dict[int, tuple[HeadcountFact, ...]]) -> None:
+        self._by_cik = by_cik
+
+    @classmethod
+    def from_rows(
+        cls, rows: Sequence[tuple[int, Any, datetime, str, str, date | None, Any]]
+    ) -> InMemoryHeadcountExtractor:
+        grouped: dict[int, list[HeadcountFact]] = {}
+        for cik, headcount, knowable_at, source, evidence_ref, period_end, confidence in rows:
+            src = str(source)
+            ev_ref = str(evidence_ref)
+            if not is_eligible_headcount_row(
+                knowable_at=knowable_at,
+                source=src,
+                evidence_ref=ev_ref,
+                period_end=period_end,
+            ):
+                continue
+            grouped.setdefault(int(cik), []).append(
+                HeadcountFact(
+                    value=Decimal(headcount),
+                    knowable_at=knowable_at,
+                    source=src,
+                    evidence_ref=ev_ref,
+                    period_end=period_end,
+                    confidence=None if confidence is None else Decimal(confidence),
+                )
+            )
+        return cls({cik: tuple(facts) for cik, facts in grouped.items()})
+
+    def __call__(self, cik: int, cutoff: date) -> HeadcountFact | None:
+        boundary = datetime.combine(cutoff, datetime.max.time(), tzinfo=UTC)
+        for fact in self._by_cik.get(cik, ()):
+            if fact.knowable_at <= boundary:
+                return fact
+        return None
+
+
+_BATCH_HEADCOUNT_SQL = """
+select cik, headcount, knowable_at, source, evidence_ref, period_end, confidence
+from staging.issuer_headcount_facts
+where cik = any(%s)
+order by cik, array_position(%s::text[], source) nulls last, knowable_at desc, id desc
+"""
+
+
+def in_memory_headcount_extractor(connection: Connection[Any], ciks: Sequence[int]) -> InMemoryHeadcountExtractor:
+    """Preload all eligible headcount facts for `ciks` in a single Postgres query."""
+    unique_ciks = sorted(set(ciks))
+    if not unique_ciks:
+        return InMemoryHeadcountExtractor({})
+    rows = connection.execute(
+        _BATCH_HEADCOUNT_SQL,
+        (unique_ciks, list(reconciliation_policies.HEADCOUNT_RECONCILIATION_POLICY.source_priority)),
+    ).fetchall()
+    return InMemoryHeadcountExtractor.from_rows(rows)
 
 
 def record_headcount(

@@ -26,7 +26,7 @@ from data_engine.datahub.canonical_issuer import (
 from data_engine.datahub.canonical_issuer import stored_entity_of
 from data_engine.datahub.capture_core.concept_mapping import resolve_ruleset
 from data_engine.datahub.capture_core.executor import FetchSuccess
-from data_engine.datahub.capture_core.headcount import PostgresHeadcountExtractor
+from data_engine.datahub.capture_core.headcount import in_memory_headcount_extractor
 from data_engine.datahub.capture_core.issuer_registry import UNAVAILABLE_PAYLOAD_KEY
 from data_engine.datahub.capture_core.parser_identity import PARSER_VERSION
 from data_engine.datahub.capture_core.sec_financial_adapter import (
@@ -558,8 +558,9 @@ def run_strategy_history(
     listing_ratio_reader: ListingRatioReader | None = None,
 ) -> HistorySummary:
     tickers = [issuer.ticker for issuer in issuers]
+    ciks = [c for iss in issuers for c in (iss.cik, iss.predecessor_cik) if c is not None]
     cutoffs = history_cutoffs(tick, months, schedule or load_strategy_definition().schedule)
-    extractor = headcount_extractor or PostgresHeadcountExtractor(connection)
+    extractor = headcount_extractor or in_memory_headcount_extractor(connection, ciks)
     reader = last_close or in_memory_last_close(connection, tickers)
     splits = split_events or postgres_split_events(connection, tickers)
     rules = ruleset or resolve_ruleset(connection)
@@ -610,7 +611,7 @@ class _ChunkedFactsLoader:
         issuers: Sequence[HistoryIssuer],
         *,
         store: Any | None = None,
-        chunk_size: int = 32,
+        chunk_size: int = 16,
         max_workers: int = 8,
     ) -> None:
         self._store = store or raw_store.object_store()

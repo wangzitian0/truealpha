@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
+from data_engine.datahub.capture_core.headcount import InMemoryHeadcountExtractor
 from data_engine.datahub.capture_core.sec_financial_adapter import IndexedFacts, build_bundle
 from data_engine.datahub.price_series import DailyCloseIndex
 from data_engine.datahub.standards import filing_extraction as fe
@@ -51,14 +52,14 @@ def test_cover_ratio_reader_reuses_http_and_caches_submissions_and_parsed_access
 
     monkeypatch.setattr(fe, "_fetch_bytes_via_gateway", _fake_fetch_bytes)
 
-    orig_cover_securities = lur.cover_securities
+    orig_parse_cover = lur.parse_cover_document
 
-    def _counting_cover_securities(body: bytes) -> tuple[Any, ...]:
+    def _counting_parse_cover(body: bytes) -> tuple[Any, ...]:
         nonlocal cover_parse_calls
         cover_parse_calls += 1
-        return orig_cover_securities(body)
+        return orig_parse_cover(body)
 
-    monkeypatch.setattr(lur, "cover_securities", _counting_cover_securities)
+    monkeypatch.setattr(lur, "parse_cover_document", _counting_parse_cover)
 
     cutoffs = [
         date(2024, 3, 31),
@@ -70,13 +71,19 @@ def test_cover_ratio_reader_reuses_http_and_caches_submissions_and_parsed_access
     ]
     with lur.CoverRatioReader() as reader:
         results = [reader(100000, c, "AKAM") for c in cutoffs]
+        # Raw HTML bodies must be released immediately after cover parsing while still reusing parsed covers.
+        assert all(doc.body == b"" for doc in reader._document_cache.values())
+        for extra_cik in range(200001, 200007):
+            reader(extra_cik, date(2025, 3, 31), "AKAM")
+        cached_ciks = {cik for cik, _ in reader._submissions_cache}
+        assert len(cached_ciks) <= lur.CoverRatioReader._MAX_SUBMISSION_CIKS
 
     assert len(results) == 6
     assert http_creations == 1
-    assert submissions_fetches == 1
-    # Only 2 unique annual accessions exist across all 6 cutoffs.
-    assert archive_fetches == 2
-    assert cover_parse_calls == 2
+    assert submissions_fetches == 7
+    # Only 2 unique annual accessions for CIK 100000 + 1 each for the 6 extra CIKs.
+    assert archive_fetches == 8
+    assert cover_parse_calls == 8
 
 
 def test_indexed_facts_matches_raw_dict_build_bundle_bit_identically() -> None:
@@ -210,3 +217,65 @@ def test_standard_history_backfill_launch_tags_carry_universe_for_run_launcher()
     cfg = history_run_config("2026-11-30T09:07:00+00:00", "universe-list:sp500")
     tags = launch_tags("standard_history_backfill_pipeline", {}, cfg.to_config_dict(), instance=None)
     assert tags[UNIVERSE_TAG] == "universe-list:sp500"
+
+
+def test_parse_cover_document_matches_individual_extractors() -> None:
+    body = (
+        b"<html><body>"
+        b"<ix:nonNumeric name='us-gaap:AccountingPoliciesTextBlock' contextRef='c0'>Long note text</ix:nonNumeric>"
+        b"<ix:nonNumeric name='dei:EntityRegistrantName' contextRef='c0'>Acme Holdings Ltd</ix:nonNumeric>"
+        b"<ix:nonNumeric name='dei:Security12bTitle' contextRef='c1'>American Depositary Shares</ix:nonNumeric>"
+        b"<ix:nonNumeric name='dei:TradingSymbol' contextRef='c1'>ACME</ix:nonNumeric>"
+        b"<ix:nonNumeric name='dei:Security12bTitle' contextRef='c2'>Senior Notes due 2030</ix:nonNumeric>"
+        b"<ix:nonNumeric name='dei:TradingSymbol' contextRef='c2'>ACME30</ix:nonNumeric>"
+        b"</body></html>"
+    )
+    assert lur.parse_cover_document(body) == (
+        lur.cover_securities(body),
+        lur.cover_titles(body),
+        lur.cover_registrants(body),
+    )
+
+
+def test_in_memory_headcount_extractor_matches_priority_pit_and_eligibility() -> None:
+    acc = "accession=000010000025000001 filed=2025-02-15"
+    old_acc = "accession=000010000024000001 filed=2024-02-15"
+    rows = [
+        # Retired/ineligible rows must be ignored.
+        (
+            100,
+            Decimal("999"),
+            datetime(2025, 2, 16, tzinfo=UTC),
+            "curated-10k-2025",
+            old_acc,
+            date(2024, 12, 31),
+            "0.9",
+        ),
+        (
+            100,
+            Decimal("888"),
+            datetime(2025, 2, 16, tzinfo=UTC),
+            "10k-extraction",
+            "missing-citation",
+            date(2024, 12, 31),
+            "0.9",
+        ),
+        # Eligible rows in SQL order (priority then newest knowable_at).
+        (100, Decimal("1200"), datetime(2025, 2, 15, tzinfo=UTC), "10k-extraction", acc, date(2024, 12, 31), "0.85"),
+        (
+            100,
+            Decimal("1100"),
+            datetime(2024, 2, 15, tzinfo=UTC),
+            "10k-extraction",
+            old_acc,
+            date(2023, 12, 31),
+            "0.85",
+        ),
+    ]
+    extractor = InMemoryHeadcountExtractor.from_rows(rows)
+    fact_2025 = extractor(100, date(2025, 3, 1))
+    assert fact_2025 is not None and fact_2025.value == Decimal("1200")
+    fact_2024 = extractor(100, date(2024, 3, 1))
+    assert fact_2024 is not None and fact_2024.value == Decimal("1100")
+    assert extractor(100, date(2023, 12, 31)) is None
+    assert extractor(999, date(2025, 3, 1)) is None
