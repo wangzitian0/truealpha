@@ -10,8 +10,21 @@ from typing import Any
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 from truealpha_runtime.access import AccessContext, AuthenticationMethod, PrincipalKind
-from truealpha_runtime.research_cards import CardKind, ResearchCard, build_card, render_card_json
-from truealpha_runtime.research_report import ResearchReportKind, ResearchReportRequest, build_research_report
+from truealpha_runtime.research_cards import (
+    CardKind,
+    ResearchCard,
+    build_card,
+    build_strategy_context_from_report,
+    enrich_card_metadata,
+    paginate_card_series,
+    render_card_json,
+)
+from truealpha_runtime.research_report import (
+    ReportSectionKind,
+    ResearchReportKind,
+    ResearchReportRequest,
+    build_research_report,
+)
 from truealpha_runtime.research_report_mart import MartResearchReadRepository
 
 from data_engine.config import settings
@@ -107,14 +120,22 @@ def materialize_head_research_cards(
     context = _service_access_context(now)
 
     cards_to_generate: list[tuple[str, ResearchCard]] = []
+    strategy_id = "large_model_value_v0"
 
     ranking_req = ResearchReportRequest(
         report_kind=ResearchReportKind.THEME_RANKING,
         target_entity_ids=("theme:large_model_value",),
         cutoff_at=cutoff,
+        section_kinds=(ReportSectionKind.VALUATION, ReportSectionKind.STRATEGY_SUMMARY, ReportSectionKind.RANKING),
+        strategy_id=strategy_id,
     )
     ranking_report = build_research_report(ranking_req, repository, context=context)
     ranking_card = build_card(ranking_report, CardKind.RANKING)
+    ranking_ctx = build_strategy_context_from_report(ranking_report, strategy_id=strategy_id)
+    ranking_card = enrich_card_metadata(ranking_card, ranking_report, strategy_context=ranking_ctx)
+    ranking_pages = paginate_card_series(ranking_card)
+    if ranking_pages:
+        ranking_card = ranking_pages[0]
     cards_to_generate.append(("theme:large_model_value", ranking_card))
 
     top_subject_ids = [s.subject_id for s in ranking_report.subjects[:max_entities] if s.subject_id]
@@ -123,10 +144,41 @@ def materialize_head_research_cards(
             report_kind=ResearchReportKind.COMPANY,
             target_entity_ids=(subject_id,),
             cutoff_at=cutoff,
+            section_kinds=(
+                ReportSectionKind.OPERATING_EFFICIENCY,
+                ReportSectionKind.VALUATION,
+                ReportSectionKind.STRATEGY_SUMMARY,
+            ),
+            strategy_id=strategy_id,
         )
         company_report = build_research_report(company_req, repository, context=context)
         company_card = build_card(company_report, CardKind.COMPANY)
+        company_card = enrich_card_metadata(company_card, company_report)
         cards_to_generate.append((subject_id, company_card))
+
+    etf_rows = connection.execute(
+        """
+        select distinct fund_id
+        from mart.fund_virtual_company
+        where run_id = %s
+        order by fund_id
+        limit %s
+        """,
+        (run_id, max_entities),
+    ).fetchall()
+    for row in etf_rows:
+        fund_id = str(row[0] if isinstance(row, tuple) else row["fund_id"])
+        etf_req = ResearchReportRequest(
+            report_kind=ResearchReportKind.ETF,
+            target_entity_ids=(fund_id,),
+            cutoff_at=cutoff,
+            section_kinds=(ReportSectionKind.ETF_VIRTUAL_COMPANY, ReportSectionKind.VALUATION),
+            strategy_id=strategy_id,
+        )
+        etf_report = build_research_report(etf_req, repository, context=context)
+        etf_card = build_card(etf_report, CardKind.ETF)
+        etf_card = enrich_card_metadata(etf_card, etf_report)
+        cards_to_generate.append((fund_id, etf_card))
 
     written = 0
     model_rendered = 0

@@ -418,3 +418,124 @@ def test_fetch_issuer_basic_info_falls_back_to_cik_when_duplicate_uuid_is_dedupl
     )
     assert dto is not None and dto.primary_ticker == "XOM" and dto.cik == "0002115436"
     assert "cik = any" in seen[0][0] and seen[0][1][1] == ["0002115436"]
+
+
+def test_lookup_governed_card_artifact_supports_wildcard_all_and_universe_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[str, Any]] = []
+    stored_card = {"card_id": "card:" + "1" * 64, "card_kind": "company"}
+
+    class _FakeCur:
+        def execute(self, sql: str, params: Any = None) -> None:
+            seen.append((sql, params))
+
+        def fetchone(self) -> dict[str, Any]:
+            return {"html": "<html>ok</html>", "render_mode": "model_glm", "card_json": stored_card}
+
+    monkeypatch.setattr(library_service, "with_mart_readonly", lambda fn, **_k: fn(_FakeCur()))
+
+    hit_all = library_service._lookup_governed_card_artifact(
+        card_kind="company",
+        subject_key="issuer:nvda",
+        convention="historical_cagr",
+        universe="all",
+        database_url="postgresql://unused",
+    )
+    assert hit_all == ("<html>ok</html>", "model_glm", stored_card)
+    assert seen[-1][1][3] is True
+
+    hit_topt = library_service._lookup_governed_card_artifact(
+        card_kind="ranking",
+        subject_key="theme:large_model_value",
+        convention="historical_cagr",
+        universe="topt",
+        database_url="postgresql://unused",
+    )
+    assert hit_topt == ("<html>ok</html>", "model_glm", stored_card)
+    assert seen[-1][1][3] is False
+    assert seen[-1][1][4] == ["topt", "universe-list:topt"]
+    assert seen[-1][1][5] == "universe:topt-%"
+
+
+def test_export_card_uses_all_universe_wildcard_and_verifies_stored_card_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    from pathlib import Path
+
+    fixtures_dir = Path(__file__).resolve().parents[3] / "common/runtime/tests/fixtures"
+    if str(fixtures_dir) not in sys.path:
+        sys.path.insert(0, str(fixtures_dir))
+    from strategy_run_fixture import FixtureStrategyRunRepository  # type: ignore[import-not-found]
+    from truealpha_runtime.research_cards import build_card
+    from truealpha_runtime.research_report import (
+        ReportSectionKind,
+        ResearchReportKind,
+        ResearchReportRequest,
+        build_research_report,
+    )
+    from truealpha_runtime.research_report_mart import MartResearchReadRepository
+
+    class _FakeModules:
+        def supply_chain_exposure(self, **_k: Any) -> None:
+            return None
+
+        def analyst_ratings(self, **_k: Any) -> None:
+            return None
+
+    fake_repo = MartResearchReadRepository(
+        strategy_repository=FixtureStrategyRunRepository(),
+        issuer_modules=_FakeModules(),
+    )
+    principal = auth_service.PrincipalRecord(principal_id="principal:1", tenant_id="tenant:1", principal_kind="member")
+    ctx = auth_service.access_context_for(principal)
+    cutoff = datetime.fromisoformat("2026-06-30T23:59:59+00:00")
+    stored_report = build_research_report(
+        ResearchReportRequest(
+            report_kind=ResearchReportKind.COMPANY,
+            target_entity_ids=("issuer:nvda",),
+            cutoff_at=cutoff,
+            section_kinds=(
+                ReportSectionKind.OPERATING_EFFICIENCY,
+                ReportSectionKind.VALUATION,
+                ReportSectionKind.STRATEGY_SUMMARY,
+            ),
+        ),
+        fake_repo,
+        context=ctx,
+    )
+    stored_card_dict = build_card(
+        stored_report, library_service.CardKind.COMPANY, title="Stored Materialized Card"
+    ).model_dump(mode="json")
+
+    lookup_calls: list[dict[str, Any]] = []
+    verified_against: list[str] = []
+
+    def _fake_lookup(**kwargs: Any) -> tuple[str, str, dict[str, Any]]:
+        lookup_calls.append(kwargs)
+        return ("<html><body>materialized</body></html>", "model_glm", stored_card_dict)
+
+    def _fake_verify(target_card: Any, html: str) -> tuple[bool, tuple[str, ...]]:
+        verified_against.append(target_card.title)
+        assert html == "<html><body>materialized</body></html>"
+        return True, ()
+
+    monkeypatch.setattr(library_service, "_lookup_governed_card_artifact", _fake_lookup)
+    monkeypatch.setattr(library_service, "verify_card_html", _fake_verify)
+
+    resp = library_service.export_or_render_card(
+        ctx,
+        library_service.CardExportRequest(
+            card_kind=library_service.CardKind.COMPANY,
+            issuer_id="issuer:nvda",
+            cutoff="2026-06-30T23:59:59Z",
+            format="html",
+            persist=False,
+        ),
+        research_repo=fake_repo,
+        database_url="postgresql://unused",
+    )
+    assert resp.rendered_html == "<html><body>materialized</body></html>"
+    assert lookup_calls[0]["universe"] == "all"
+    assert verified_against == ["Stored Materialized Card"]
