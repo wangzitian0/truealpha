@@ -40,7 +40,7 @@ def s3(conn):
 
 def test_fetch_roundtrip_dedupe_and_payload_readback(conn, s3):
     record_id = f"test:{uuid.uuid4().hex[:10]}"
-    body = b'{"hello": "raw"}'
+    body = b'{"hello": "raw"}' * 500  # large enough to be stored as a gzip object
     fetched_at = datetime.now(UTC)
 
     assert not raw_store.already_fetched(conn, source=DataSource.SEC, source_record_id=record_id)
