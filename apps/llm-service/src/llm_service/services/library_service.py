@@ -16,6 +16,7 @@ from truealpha_contracts.common import require_stable_and_immutable
 from truealpha_runtime.access import AccessContext
 from truealpha_runtime.research_cards import (
     CardKind,
+    ResearchCard,
     build_card,
     build_strategy_context_from_report,
     enrich_card_metadata,
@@ -415,26 +416,44 @@ def _lookup_governed_card_artifact(
     universe: str,
     cutoff_at: datetime | None = None,
     database_url: str | None = None,
-) -> tuple[str, str] | None:
-    universe_candidates = [universe, f"universe-list:{universe}"] if universe and universe != "all" else [universe]
+) -> tuple[str, str, dict[str, Any] | None] | None:
+    wildcard_universe = universe in ("", "all")
+    universe_candidates = [universe, f"universe-list:{universe}"] if not wildcard_universe else [universe]
+    universe_prefix = f"universe:{universe}-%" if not wildcard_universe else ""
     sql = """
-      select a.html, a.render_mode
+      select a.html, a.render_mode, a.card_json
       from mart.research_card_artifacts a
       join mart.served_head h on h.run_id = a.run_id
       where h.run_id is not null
+        and not starts_with(h.universe_id, 'universe:canary-')
         and a.card_kind = %s
         and a.subject_key = %s
         and a.convention = %s
-        and a.universe = any(%s::text[])
+        and (%s::boolean or a.universe = any(%s::text[]) or a.universe like %s)
         and (%s::timestamptz is null or a.cutoff_at = %s::timestamptz)
       order by h.advanced_at desc, h.sequence desc, a.run_id desc
       limit 1
     """
 
-    def _q(cur: Any) -> tuple[str, str] | None:
-        cur.execute(sql, (card_kind, subject_key, convention, universe_candidates, cutoff_at, cutoff_at))
+    def _q(cur: Any) -> tuple[str, str, dict[str, Any] | None] | None:
+        cur.execute(
+            sql,
+            (
+                card_kind,
+                subject_key,
+                convention,
+                wildcard_universe,
+                universe_candidates,
+                universe_prefix,
+                cutoff_at,
+                cutoff_at,
+            ),
+        )
         row = cur.fetchone()
-        return (str(row["html"]), str(row["render_mode"])) if row else None
+        if not row:
+            return None
+        card_json = row.get("card_json")
+        return (str(row["html"]), str(row["render_mode"]), card_json if isinstance(card_json, dict) else None)
 
     return with_mart_readonly(_q, database_url=database_url)
 
@@ -590,7 +609,11 @@ def export_or_render_card(
     )
     active_repo = research_repo or MartResearchReadRepository(database_url=db_url)
     norm_convention = normalize_peg_convention(req.convention)
-    norm_universe = normalize_ranking_universe(req.universe) or "all"
+    norm_universe = (
+        "all"
+        if req.card_kind != CardKind.RANKING and not (req.universe or "").strip()
+        else (normalize_ranking_universe(req.universe) or "all")
+    )
     if report_request is not None:
         effective_req = report_request
         target_cutoff_dt = report_request.cutoff_at
@@ -672,8 +695,13 @@ def export_or_render_card(
         raise LookupError(
             "No verified LLM HTML card artifact exists for this governed run; export JSON or wait for card materialization."
         )
-    html, render_mode = pre
-    ok, violations = verify_card_html(card, html)
+    if len(pre) == 2:
+        html, render_mode = pre
+        stored_card_json = None
+    else:
+        html, render_mode, stored_card_json = pre
+    verify_target = ResearchCard.model_validate_json(json.dumps(stored_card_json)) if stored_card_json else card
+    ok, violations = verify_card_html(verify_target, html)
     if not ok:
         raise ValueError(f"governed card HTML artifact failed verification: {violations}")
 
@@ -681,7 +709,7 @@ def export_or_render_card(
     if req.persist:
         saved = create_document(
             context,
-            source_artifact_id=card.card_id,
+            source_artifact_id=verify_target.card_id,
             content_bytes=html.encode("utf-8"),
             content_type="text/html; charset=utf-8",
             database_url=db_url,
@@ -689,12 +717,12 @@ def export_or_render_card(
         doc_id = saved.document.document_id
 
     return CardExportResponse(
-        card_id=card.card_id,
-        card_kind=card.card_kind.value,
+        card_id=verify_target.card_id,
+        card_kind=verify_target.card_kind.value,
         render_mode=render_mode,
         document_id=doc_id,
         rendered_html=html,
-        card=json.loads(render_card_json(card)),
+        card=json.loads(render_card_json(verify_target)),
     )
 
 
