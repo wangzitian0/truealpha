@@ -351,6 +351,55 @@ FAILED_JOB_ERRORS_SQL = """
   limit 20
 """
 
+FAILED_JOB_ERRORS_EVENT_ONLY_SQL = """
+  with recent_failures as (
+    (select id, run_id, event, timestamp from dagster.event_logs
+     where dagster_event_type = 'STEP_FAILURE'
+       and timestamp >= (now() at time zone 'utc') - interval '7 days'
+     order by id desc limit 60)
+    union all
+    (select id, run_id, event, timestamp from dagster.event_logs
+     where dagster_event_type = 'PIPELINE_FAILURE'
+       and timestamp >= (now() at time zone 'utc') - interval '7 days'
+     order by id desc limit 60)
+    union all
+    (select id, run_id, event, timestamp from dagster.event_logs
+     where dagster_event_type = 'RUN_FAILURE'
+       and timestamp >= (now() at time zone 'utc') - interval '7 days'
+     order by id desc limit 60)
+  ),
+  deduped_runs as (
+    select distinct on (run_id) id, run_id, event, timestamp
+    from recent_failures
+    order by run_id, id desc
+  ),
+  top_runs as (
+    select id, run_id, event, timestamp
+    from deduped_runs
+    order by id desc
+    limit 25
+  )
+  select
+    t.run_id,
+    'unknown'::text as job_name,
+    false as recovered,
+    split_part(j.err_text, E'\\n', 1) as first_line_error,
+    to_char(t.timestamp, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as logged_at
+  from top_runs t
+  cross join lateral (
+    select coalesce(
+      nullif(t.event::jsonb #>> '{dagster_event,event_specific_data,error,message}', ''),
+      nullif(t.event::jsonb #>> '{error_info,message}', ''),
+      nullif(t.event::jsonb ->> 'user_message', ''),
+      nullif(t.event::jsonb ->> 'message', ''),
+      ''
+    ) as err_text
+  ) j
+  where j.err_text <> ''
+  order by t.id desc
+  limit 20
+"""
+
 
 class OpsRunRowDto(BaseModel):
     run_id: str
@@ -736,7 +785,7 @@ def _build_vendor_capacity(contract: Any, env_name: str, usage_rows: list[dict[s
         for lim in share.limits:
             window = lim.window_seconds
             share_val = lim.share
-            if lim.unit == "stocks" and kline_stocks_7d:
+            if lim.unit in ("distinct_stock", "stocks") and "kline_stocks_7d" in usage:
                 observed = kline_stocks_7d
                 peak_24h = kline_stocks_7d
                 util = round((observed / share_val) * 100.0, 2) if share_val and share_val > 0 else None
@@ -851,11 +900,11 @@ def get_ops_overview(*, database_url: str | None = None) -> OpsOverviewResponse:
                             (str(r["last_heartbeat_at"]) for r in hb_rows if r.get("last_heartbeat_at")),
                             default=None,
                         )
-                        min_age = min(ages) if ages else None
+                        max_age = max(ages) if ages else None
                         dagster_daemon = {
-                            "status": "healthy" if min_age is not None and min_age <= 180 else "stale",
+                            "status": "healthy" if max_age is not None and max_age <= 180 else "stale",
                             "latest_heartbeat_at": latest_ts,
-                            "age_seconds": min_age,
+                            "age_seconds": max_age,
                             "daemons": hb_rows,
                         }
         except (psycopg.errors.UndefinedTable, psycopg.errors.InsufficientPrivilege) as exc:
@@ -935,7 +984,11 @@ def get_ops_overview(*, database_url: str | None = None) -> OpsOverviewResponse:
         )
         raw_verdicts = _optional_rows(cur, NIGHTLY_VERDICTS_SQL)
         nightly_verdicts = _enrich_nightly_verdicts(raw_verdicts, env=env_name)
-        failed_job_errors = _optional_rows(cur, FAILED_JOB_ERRORS_SQL, table_check="dagster.event_logs")
+        failed_job_errors = _optional_rows(
+            cur,
+            FAILED_JOB_ERRORS_EVENT_ONLY_SQL if isinstance(runs, str) else FAILED_JOB_ERRORS_SQL,
+            table_check="dagster.event_logs",
+        )
         trigger_queue = _optional_rows(cur, TRIGGER_QUEUE_SQL)
         rollback_requests = _optional_rows(cur, ROLLBACK_QUEUE_SQL)
 
@@ -1502,10 +1555,17 @@ def request_head_rollback(
         if has_cp or has_cs:
             found = False
             if has_cp:
-                cur.execute("select 1 from mart.current_pointer where target_run_id = %s limit 1", (target_run_id,))
+                cur.execute(
+                    "select 1 from mart.current_pointer "
+                    "where environment = %s and universe_id = %s and factor_id = %s and target_run_id = %s limit 1",
+                    (env_val, universe_id, factor_id, target_run_id),
+                )
                 found = cur.fetchone() is not None
             if not found and has_cs:
-                cur.execute("select 1 from ops.capture_status where run_id = %s limit 1", (target_run_id,))
+                cur.execute(
+                    "select 1 from ops.capture_status where universe_id = %s and run_id = %s and complete limit 1",
+                    (universe_id, target_run_id),
+                )
                 found = cur.fetchone() is not None
             if not found:
                 raise ValueError(f"Unknown target_run_id {target_run_id!r}; choose an existing capture run")

@@ -11,10 +11,13 @@ interface Props {
 export function HeadRollbackControl({ heads = [], captureRuns = [] }: Props) {
   const firstHead = heads[0] ?? {};
   const [selectedHeadIdx, setSelectedHeadIdx] = useState(0);
-  const [universeId, setUniverseId] = useState(String(firstHead.universe_id ?? ""));
+  const firstUniverseId = String(firstHead.universe_id ?? "");
+  const initialMatchingRun =
+    captureRuns.find((r) => String(r.universe_id ?? "") === firstUniverseId) ?? captureRuns[0];
+  const [universeId, setUniverseId] = useState(firstUniverseId);
   const [universeVersion, setUniverseVersion] = useState(String(firstHead.universe_version ?? ""));
   const [factorId, setFactorId] = useState(String(firstHead.factor_id ?? "gross_profit_per_employee"));
-  const [targetRunId, setTargetRunId] = useState(String(captureRuns[0]?.run_id ?? ""));
+  const [targetRunId, setTargetRunId] = useState(String(initialMatchingRun?.run_id ?? ""));
   const [reason, setReason] = useState("");
   const [state, setState] = useState<
     | { kind: "idle" }
@@ -32,9 +35,7 @@ export function HeadRollbackControl({ heads = [], captureRuns = [] }: Props) {
     setUniverseVersion(String(h.universe_version ?? ""));
     setFactorId(String(h.factor_id ?? "gross_profit_per_employee"));
     const matchingRun = captureRuns.find((r) => String(r.universe_id ?? "") === uid);
-    if (matchingRun?.run_id) {
-      setTargetRunId(String(matchingRun.run_id));
-    }
+    setTargetRunId(matchingRun?.run_id ? String(matchingRun.run_id) : "");
   }
 
   async function submit(event: React.FormEvent) {
