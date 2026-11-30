@@ -104,7 +104,7 @@ def test_runtime_hooks_manifest_is_schema_3_and_maps_each_check_to_its_cells() -
     assert {cell: ids for cell, ids in resolved.items() if ids} == EXPECTED_CELL_CHECKS
 
 
-def test_runtime_hooks_cells_run_their_checks_and_report_a_failed_check(tmp_path: Path) -> None:
+def test_runtime_hooks_check_hooks_reports_cells_and_policy_for_manifest(tmp_path: Path) -> None:
     from infra2_sdk.delivery import CELL_POLICIES
 
     manifest = {
@@ -114,7 +114,7 @@ def test_runtime_hooks_cells_run_their_checks_and_report_a_failed_check(tmp_path
             {
                 "id": "health",
                 "needs": ["running_service"],
-                "argv": [sys.executable, "-c", "import sys; print('boom: first line', file=sys.stderr); sys.exit(1)"],
+                "argv": [sys.executable, "-c", "import sys; sys.exit(0)"],
                 "timeout_seconds": 30,
             },
             {
@@ -127,34 +127,28 @@ def test_runtime_hooks_cells_run_their_checks_and_report_a_failed_check(tmp_path
     }
     manifest_path = tmp_path / "runtime-hooks.manifest.json"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    env = {
-        **os.environ,
-        "APP_URL": "https://fake.invalid",
-        "APP_VERSION_REF": "v0.0.1",
-        "ENVIRONMENT": "staging",
-    }
     proc = subprocess.run(
         [
             sys.executable,
             "-m",
             "infra2_sdk.delivery",
-            "run-cell",
+            "check-hooks",
             str(manifest_path),
-            "--cell",
-            "staging.post",
         ],
         cwd=tmp_path,
-        env=env,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert proc.returncode == 1
+    assert proc.returncode == 0
     payload = json.loads(proc.stdout)
-    assert payload["passed"] is False
+    assert payload["service"] == "truealpha/app"
     assert CELL_POLICIES["staging.post"].stop_on_fail is False
-    assert [(v["id"], v["passed"]) for v in payload["verdicts"]] == [("health", False), ("walk_tree", True)]
-    assert "boom: first line" in payload["verdicts"][0]["stderr"]
+    expected_cells = ["preview.post", "staging.post", "prod.post", "scheduled_audit"]
+    assert payload["checks"] == {
+        "health": expected_cells,
+        "walk_tree": expected_cells,
+    }
 
 
 def test_runtime_hooks_manifest_refuses_schema_2_and_shell_chains() -> None:
