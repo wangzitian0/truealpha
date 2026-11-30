@@ -53,6 +53,9 @@ def test_fetch_roundtrip_dedupe_and_payload_readback(conn, s3):
         fetched_at=fetched_at,
     )
     assert raw_store.raw_ref(fetch_id) == f"raw.fetches:{fetch_id}"
+    object_uri = conn.execute("select object_uri from raw.fetches where id = %s", (fetch_id,)).fetchone()[0]
+    bucket, key = raw_store.parse_s3_uri(object_uri)
+    assert s3.client.head_object(Bucket=bucket, Key=key)["Metadata"]["codec"] == "gzip"
     assert raw_store.already_fetched(conn, source=DataSource.SEC, source_record_id=record_id)
 
     # identical bytes -> collapses onto the existing pointer row
