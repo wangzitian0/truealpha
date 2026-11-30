@@ -351,9 +351,9 @@ def annual_values_by_period_end(
     for entry in entries:
         if _segment_key(entry, unit) is not None:
             continue
-        datum = _parse_entry_datum(entry, cutoff=cutoff, allow_duration=True)
-        if datum is not None:
-            _record_better_datum(values, datum.period_end, datum)
+        parsed = _parse_entry_datum(entry, cutoff=cutoff, allow_duration=True)
+        if parsed is not None:
+            _record_better_datum(values, parsed.period_end, parsed)
     return values
 
 
@@ -638,9 +638,9 @@ def _segmented_shares_datum(facts: dict[str, Any], ruleset: ConceptMappingRulese
         for entry in entries or ():
             if _segment_key(entry, mapping.unit) is None:
                 continue
-            datum = _parse_entry_datum(entry, cutoff=cutoff, allow_duration=False)
-            if datum is not None:
-                _record_better_datum(candidates, datum.period_end, datum)
+            parsed = _parse_entry_datum(entry, cutoff=cutoff, allow_duration=False)
+            if parsed is not None:
+                _record_better_datum(candidates, parsed.period_end, parsed)
     return _fresh_shares(_latest(candidates), cutoff)
 
 
