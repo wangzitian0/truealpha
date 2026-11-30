@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
+import re
 import zlib
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -41,6 +44,21 @@ class StorageError(Exception):
     pass
 
 
+_SHA256_NAME = re.compile(r"[0-9a-f]{64}")
+
+
+@dataclass(frozen=True)
+class CompressionReport:
+    """Counts of one pass of `S3RawObjectStore.compress_stored_objects`."""
+
+    scanned: int = 0
+    converted: int = 0
+    bytes_before: int = 0
+    bytes_after: int = 0
+    mismatched: int = 0
+    complete: bool = True
+
+
 def _metadata(head: Mapping[str, Any]) -> dict[str, str]:
     """Return the user metadata of a HEAD reply with lower-case keys."""
     return {str(key).lower(): str(value) for key, value in (head.get("Metadata") or {}).items()}
@@ -59,6 +77,12 @@ def _holds_payload(head: Mapping[str, Any], ref: RawObjectRef) -> bool:
     if metadata.get("codec") == "gzip":
         return bool(recorded)
     return int(head.get("ContentLength", -1)) == ref.byte_length
+
+
+def _gzip_body(body: bytes) -> bytes | None:
+    """Return `body` as one gzip member when that saves 10 % or more, else None."""
+    packed = gzip.compress(body, compresslevel=6, mtime=0)
+    return packed if len(packed) * 10 <= len(body) * 9 else None
 
 
 def _gzip_payload(stored: bytes, byte_length: int) -> bytes | None:
@@ -129,17 +153,90 @@ class S3RawObjectStore:
             raise StorageError(f"content-address collision for {ref.key}")
 
         if existing is None:
+            packed = _gzip_body(capture.body) if self.settings.writes_gzip_raw_objects else None
+            metadata = {"sha256": ref.sha256, "source": capture.source.value}
+            if packed is not None:
+                metadata["codec"] = "gzip"
             try:
                 self.client.put_object(
                     Bucket=self.bucket,
                     Key=ref.key,
-                    Body=capture.body,
+                    Body=capture.body if packed is None else packed,
                     ContentType=capture.content_type,
-                    Metadata={"sha256": ref.sha256, "source": capture.source.value},
+                    Metadata=metadata,
                 )
             except (BotoCoreError, ClientError) as exc:
                 raise StorageError(f"cannot store {ref.key}") from exc
         return envelope
+
+    def compress_stored_objects(self, *, apply: bool, limit: int | None = None) -> CompressionReport:
+        """Verify each object of the raw prefix and write each plain object again as gzip.
+
+        Without `apply` it writes nothing. `limit` stops the pass after that number of conversions.
+        """
+        if not self.settings.writes_gzip_raw_objects:
+            raise StorageError("this environment writes plain raw objects; the conversion is refused")
+        self._require_endpoint()
+        scanned = converted = before = after = mismatched = 0
+        pages = self.client.get_paginator("list_objects_v2").paginate(
+            Bucket=self.bucket, Prefix=f"{self.settings.s3_raw_prefix}/"
+        )
+        for page in pages:
+            for item in page.get("Contents", ()):
+                if limit is not None and converted >= limit:
+                    return CompressionReport(scanned, converted, before, after, mismatched, complete=False)
+                key = str(item["Key"])
+                digest = key.rsplit("/", 1)[-1]
+                if not _SHA256_NAME.fullmatch(digest):
+                    continue
+                scanned += 1
+                try:
+                    sizes = self._compress_object(key, digest, apply=apply)
+                except (BotoCoreError, ClientError) as exc:
+                    raise StorageError(f"cannot convert {key}: {exc}") from exc
+                if sizes is None:
+                    mismatched += 1
+                elif sizes[0]:
+                    converted += 1
+                    before += sizes[0]
+                    after += sizes[1]
+        return CompressionReport(scanned, converted, before, after, mismatched)
+
+    def _compress_object(self, key: str, digest: str, *, apply: bool) -> tuple[int, int] | None:
+        """Return (payload bytes, gzip bytes) of a conversion, (0, 0) when none is due.
+
+        Return None when the stored bytes are not the payload of `digest`.
+        """
+        head = self.client.head_object(Bucket=self.bucket, Key=key)
+        metadata = _metadata(head)
+        stored = read_object_bytes(self.client, bucket=self.bucket, key=key)
+        if metadata.get("codec") == "gzip":
+            payload = _gzip_payload(stored, 0)
+            return (0, 0) if payload is not None and hashlib.sha256(payload).hexdigest() == digest else None
+        if hashlib.sha256(stored).hexdigest() != digest:
+            return None
+        packed = _gzip_body(stored)
+        if packed is None:
+            return (0, 0)
+        if apply:
+            content_type = str(head.get("ContentType") or "application/octet-stream")
+            self.client.put_object(
+                Bucket=self.bucket,
+                Key=key,
+                Body=packed,
+                ContentType=content_type,
+                Metadata={**metadata, "sha256": digest, "codec": "gzip"},
+            )
+            try:
+                written = read_object_bytes(self.client, bucket=self.bucket, key=key)
+            except (BotoCoreError, ClientError):
+                written = b""
+            if _gzip_payload(written, len(stored)) != stored:
+                self.client.put_object(
+                    Bucket=self.bucket, Key=key, Body=stored, ContentType=content_type, Metadata=metadata
+                )
+                raise StorageError(f"cannot read back the gzip object {key}; the plain object is written again")
+        return len(stored), len(packed)
 
     def get(self, ref: RawObjectRef) -> bytes:
         if ref.bucket != self.bucket:

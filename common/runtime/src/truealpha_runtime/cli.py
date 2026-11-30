@@ -21,10 +21,19 @@ def _run_probes(checks: tuple[_ProbeCheck, ...]) -> tuple[ProbeResult, ...]:
     return tuple(check.probe() for check in checks)
 
 
+def _positive(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("the limit must be 1 or more")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate TrueAlpha runtime dependencies")
-    parser.add_argument("check", nargs="?", choices=("check", "ensure-bucket"), default="check")
+    parser.add_argument("check", nargs="?", choices=("check", "ensure-bucket", "compress-raw-objects"), default="check")
     parser.add_argument("--live", action="store_true", help="probe PostgreSQL, KG tables, and object storage")
+    parser.add_argument("--apply", action="store_true", help="compress-raw-objects: write the gzip objects")
+    parser.add_argument("--limit", type=_positive, default=None, help="compress-raw-objects: stop after N conversions")
     args = parser.parse_args(argv)
     settings = RuntimeSettings()
     required = DEPENDENCY_MANIFEST.required_for(settings.environment_tier)
@@ -38,6 +47,20 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(f"object_storage: bucket {settings.s3_bucket} ready")
         return 0
+    if args.check == "compress-raw-objects":
+        # A pass without --apply reads each plain object and writes nothing.
+        try:
+            report = S3RawObjectStore(settings).compress_stored_objects(apply=args.apply, limit=args.limit)
+        except (RuntimeError, StorageError) as exc:
+            print(f"object_storage: {exc}")
+            return 1
+        print(
+            f"object_storage: scanned={report.scanned} {'converted' if args.apply else 'convertible'}="
+            f"{report.converted} bytes_before={report.bytes_before} bytes_after={report.bytes_after} "
+            f"mismatched={report.mismatched} complete={report.complete}"
+        )
+        # A pass that scanned no object, or found bytes that are not their key, is a failure.
+        return 1 if report.mismatched or not report.scanned else 0
     if not args.live:
         return 0
     checks: tuple[_ProbeCheck, ...] = (DatabaseCheck(settings), GraphStoreCheck(settings), ObjectStorageCheck(settings))

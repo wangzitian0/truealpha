@@ -97,6 +97,11 @@ class RuntimeSettings(CoreRuntimeSettings):
         return cleaned
 
     @property
+    def writes_gzip_raw_objects(self) -> bool:
+        """Production writes plain raw objects until its bucket is converted (#1966, slice 4)."""
+        return self.environment_tier is not EnvironmentTier.PRODUCTION
+
+    @property
     def may_create_bucket(self) -> bool:
         return self.environment_tier in {
             EnvironmentTier.LOCAL_DEV,
