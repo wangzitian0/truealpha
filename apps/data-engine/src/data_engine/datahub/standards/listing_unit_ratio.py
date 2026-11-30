@@ -364,9 +364,50 @@ def latest_annual_filing_over_http(cik: int, cutoff: datetime) -> FilingDocument
 
 class CoverRatioReader:
     def __init__(self, find_filing: FilingFinder | None = None) -> None:
+        self._custom_find_filing = find_filing
         self._find_filing = find_filing or latest_annual_filing_over_http
         self._covers: dict[tuple[int, date], _Cover | ListingUnitRatio] = {}
+        self._submissions_cache: dict[tuple[int, str | None], dict[str, Any]] = {}
+        self._document_cache: dict[tuple[int, str], FilingDocument] = {}
+        self._parsed_by_accession: dict[tuple[int, str], _Cover] = {}
+        self._http_cm: Any = None
+        self._http: Any = None
         self._failed_in_a_row = 0
+
+    def __enter__(self) -> CoverRatioReader:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self._http_cm is not None:
+            try:
+                self._http_cm.__exit__(None, None, None)
+            finally:
+                self._http_cm = None
+                self._http = None
+
+    def _shared_http(self) -> Any:
+        if self._http is None:
+            from data_engine.sources import sec
+
+            self._http_cm = sec.client()
+            self._http = self._http_cm.__enter__()
+        return self._http
+
+    def _fetch_document(self, cik: int, cutoff_at: datetime) -> FilingDocument | None:
+        if self._custom_find_filing is not None:
+            return self._custom_find_filing(cik, cutoff_at)
+        from data_engine.datahub.standards.filing_extraction import latest_annual_filing
+
+        return latest_annual_filing(
+            cik,
+            http=self._shared_http(),
+            cutoff=cutoff_at,
+            submissions_cache=self._submissions_cache,
+            document_cache=self._document_cache,
+        )
 
     def __call__(self, cik: int, cutoff: date, ticker: str) -> ListingUnitRatio:
         if not ticker.strip():
@@ -394,18 +435,23 @@ class CoverRatioReader:
             return unparsed(REASON_READ_SKIPPED)
         cutoff_at = datetime.combine(cutoff, datetime.max.time(), tzinfo=UTC)
         try:
-            document = self._find_filing(cik, cutoff_at)
+            document = self._fetch_document(cik, cutoff_at)
             self._failed_in_a_row = 0
             if document is None:
                 return unparsed(REASON_NO_ANNUAL_FILING)
-            return _Cover(
-                accession=format_accession(document.accession),
-                form=document.form,
-                filed=document.filing_date,
-                securities=cover_securities(document.body),
-                titles=cover_titles(document.body),
-                registrants=cover_registrants(document.body),
-            )
+            parsed_key = (cik, document.accession)
+            parsed = self._parsed_by_accession.get(parsed_key)
+            if parsed is None:
+                parsed = _Cover(
+                    accession=format_accession(document.accession),
+                    form=document.form,
+                    filed=document.filing_date,
+                    securities=cover_securities(document.body),
+                    titles=cover_titles(document.body),
+                    registrants=cover_registrants(document.body),
+                )
+                self._parsed_by_accession[parsed_key] = parsed
+            return parsed
         except Exception as error:  # noqa: BLE001
             self._failed_in_a_row = self._failed_in_a_row + 1 if _may_repeat(error) else 0
             log.warning("listing ratio read failed for CIK %s: %s: %s", cik, type(error).__name__, error)

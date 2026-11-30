@@ -219,16 +219,27 @@ def _latest_filing_for_forms(
     gateway: SourceGateway | None = None,
     cutoff: datetime,
     allowed_forms: Collection[str],
+    submissions_cache: dict[tuple[int, str | None], dict[str, Any]] | None = None,
+    document_cache: dict[tuple[int, str], FilingDocument] | None = None,
 ) -> FilingDocument | None:
     cutoff_date = cutoff.astimezone(UTC).date()
 
-    def fetch_json(url: str, key: FetchKey) -> dict[str, Any]:
-        return dict(json.loads(_fetch_bytes_via_gateway(http, gateway, "submissions", url, key=key).decode()))
+    def fetch_json(url: str, key: FetchKey, overflow: str | None = None) -> dict[str, Any]:
+        cache_key = (cik, overflow)
+        if submissions_cache is not None and cache_key in submissions_cache:
+            return submissions_cache[cache_key]
+        parsed = dict(json.loads(_fetch_bytes_via_gateway(http, gateway, "submissions", url, key=key).decode()))
+        if submissions_cache is not None:
+            submissions_cache[cache_key] = parsed
+        return parsed
 
     def scan(block: dict[str, Any]) -> FilingDocument | None:
         for index, form in enumerate(block.get("form") or ()):
             if form in allowed_forms and (filing_date := date.fromisoformat(block["filingDate"][index])) <= cutoff_date:
                 accession = block["accessionNumber"][index].replace("-", "")
+                doc_key = (cik, accession)
+                if document_cache is not None and doc_key in document_cache:
+                    return document_cache[doc_key]
                 document = block["primaryDocument"][index]
                 url = ARCHIVE_URL.format(cik=cik, accession=accession, document=document)
                 body = _fetch_bytes_via_gateway(
@@ -238,7 +249,10 @@ def _latest_filing_for_forms(
                     url,
                     key=FetchKey("sec", "archive", f"filing:{cik:010d}:{accession}:{document}", ACCESSION_AS_OF),
                 )
-                return FilingDocument(cik, accession, form, filing_date, document, url, body)
+                doc = FilingDocument(cik, accession, form, filing_date, document, url, body)
+                if document_cache is not None:
+                    document_cache[doc_key] = doc
+                return doc
         return None
 
     filings = fetch_json(SUBMISSIONS_URL.format(cik=cik), submissions_key(cik)).get("filings") or {}
@@ -253,21 +267,51 @@ def _latest_filing_for_forms(
                     continue
             except ValueError:
                 pass
-        if found := scan(fetch_json(SUBMISSIONS_OVERFLOW_URL.format(name=name), submissions_key(cik, overflow=name))):
+        if found := scan(
+            fetch_json(SUBMISSIONS_OVERFLOW_URL.format(name=name), submissions_key(cik, overflow=name), name)
+        ):
             return found
     return None
 
 
 def latest_annual_filing(
-    cik: int, *, http: Any, gateway: SourceGateway | None = None, cutoff: datetime
+    cik: int,
+    *,
+    http: Any,
+    gateway: SourceGateway | None = None,
+    cutoff: datetime,
+    submissions_cache: dict[tuple[int, str | None], dict[str, Any]] | None = None,
+    document_cache: dict[tuple[int, str], FilingDocument] | None = None,
 ) -> FilingDocument | None:
-    return _latest_filing_for_forms(cik, http=http, gateway=gateway, cutoff=cutoff, allowed_forms=ANNUAL_FORMS)
+    return _latest_filing_for_forms(
+        cik,
+        http=http,
+        gateway=gateway,
+        cutoff=cutoff,
+        allowed_forms=ANNUAL_FORMS,
+        submissions_cache=submissions_cache,
+        document_cache=document_cache,
+    )
 
 
 def latest_periodic_filing(
-    cik: int, *, http: Any, gateway: SourceGateway | None = None, cutoff: datetime
+    cik: int,
+    *,
+    http: Any,
+    gateway: SourceGateway | None = None,
+    cutoff: datetime,
+    submissions_cache: dict[tuple[int, str | None], dict[str, Any]] | None = None,
+    document_cache: dict[tuple[int, str], FilingDocument] | None = None,
 ) -> FilingDocument | None:
-    return _latest_filing_for_forms(cik, http=http, gateway=gateway, cutoff=cutoff, allowed_forms=STATEMENT_FORMS)
+    return _latest_filing_for_forms(
+        cik,
+        http=http,
+        gateway=gateway,
+        cutoff=cutoff,
+        allowed_forms=STATEMENT_FORMS,
+        submissions_cache=submissions_cache,
+        document_cache=document_cache,
+    )
 
 
 def format_accession(accession: str) -> str:

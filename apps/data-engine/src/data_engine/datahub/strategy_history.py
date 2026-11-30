@@ -3,6 +3,8 @@ from __future__ import annotations
 import calendar
 import json
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -29,6 +31,7 @@ from data_engine.datahub.capture_core.issuer_registry import UNAVAILABLE_PAYLOAD
 from data_engine.datahub.capture_core.parser_identity import PARSER_VERSION
 from data_engine.datahub.capture_core.sec_financial_adapter import (
     HeadcountExtractor,
+    IndexedFacts,
     ListingRatioReader,
     SecFinancialFactAdapter,
     SecTarget,
@@ -38,7 +41,7 @@ from data_engine.datahub.capture_core.sec_financial_adapter import (
 )
 from data_engine.datahub.capture_core.source_registrations import last_settled_accession_date
 from data_engine.datahub.input_cells import InputCell, financial_input_rows, vintage_knowable_at
-from data_engine.datahub.price_series import load_daily_series, split_events_by_symbol
+from data_engine.datahub.price_series import load_daily_close_index, load_daily_series, split_events_by_symbol
 from data_engine.datahub.primary_listing import choose_primary_listings
 from data_engine.datahub.resolve_coordinates import alias_of, is_uuid, parse_alias
 from data_engine.datahub.share_basis import (
@@ -189,6 +192,16 @@ def _twelve_data_bar_confidence(symbol: str) -> Decimal:
         lineage="twelve-data",
         evidence_id=f"history-close:{safe_symbol}",
     )
+
+
+def in_memory_last_close(connection: psycopg.Connection[Any], symbols: Sequence[str]) -> PriceReader:
+    index = load_daily_close_index(connection, symbols, adjust=UNADJUSTED_BARS)
+
+    def last_close(symbol: str, cutoff_at: datetime) -> LastClose | None:
+        found = index.lookup(symbol, cutoff_at)
+        return None if found is None else LastClose(found[0], _twelve_data_bar_confidence(symbol), found[1])
+
+    return last_close
 
 
 def postgres_last_close(connection: psycopg.Connection[Any]) -> PriceReader:
@@ -385,7 +398,13 @@ def project_issuer_rows(
 
     def fetcher(cik: int, as_of: date, branch: OperatingBranch) -> Any:
         if cik not in documents:
-            documents[cik] = load_facts(cik)
+            loaded = load_facts(cik)
+            if loaded is None:
+                documents[cik] = None
+            else:
+                raw_bytes, payload_dict = loaded
+                indexed = payload_dict if isinstance(payload_dict, IndexedFacts) else IndexedFacts(payload_dict)
+                documents[cik] = (raw_bytes, indexed)
         if (stored := documents[cik]) is None:
             return None
         return build_bundle(stored[1], as_of, branch, raw_bytes=stored[0], ruleset=ruleset)
@@ -538,36 +557,108 @@ def run_strategy_history(
     schedule: QuarterlyCutoffSchedule | None = None,
     listing_ratio_reader: ListingRatioReader | None = None,
 ) -> HistorySummary:
+    tickers = [issuer.ticker for issuer in issuers]
     cutoffs = history_cutoffs(tick, months, schedule or load_strategy_definition().schedule)
     extractor = headcount_extractor or PostgresHeadcountExtractor(connection)
-    reader = last_close or postgres_last_close(connection)
-    splits = split_events or postgres_split_events(connection, [issuer.ticker for issuer in issuers])
+    reader = last_close or in_memory_last_close(connection, tickers)
+    splits = split_events or postgres_split_events(connection, tickers)
     rules = ruleset or resolve_ruleset(connection)
-    ratio_reader = listing_ratio_reader or CoverRatioReader()
+    ratio_cm = nullcontext(listing_ratio_reader) if listing_ratio_reader is not None else CoverRatioReader()
     inserted = already_present = no_outcome = undated = split_adj = cover = stmt = unrec = 0
-    for issuer in issuers:
-        proj = project_issuer_rows(
-            issuer,
-            cutoffs,
-            load_facts=load_facts,
-            headcount_extractor=extractor,
-            last_close=reader,
-            split_events=splits,
-            ruleset=rules,
-            listing_ratio_reader=ratio_reader,
-        )
-        skipped = _write_new_rows(connection, issuer, proj.rows)
-        already_present += skipped
-        inserted += len(proj.rows) - skipped
-        no_outcome += proj.no_outcome
-        undated += proj.undated
-        split_adj += proj.split_adjusted
-        cover += proj.share_basis_cover
-        stmt += proj.share_basis_statement
-        unrec += proj.share_basis_unrecognised
+    with ratio_cm as ratio_reader:
+        for issuer in issuers:
+            proj = project_issuer_rows(
+                issuer,
+                cutoffs,
+                load_facts=load_facts,
+                headcount_extractor=extractor,
+                last_close=reader,
+                split_events=splits,
+                ruleset=rules,
+                listing_ratio_reader=ratio_reader,
+            )
+            skipped = _write_new_rows(connection, issuer, proj.rows)
+            already_present += skipped
+            inserted += len(proj.rows) - skipped
+            no_outcome += proj.no_outcome
+            undated += proj.undated
+            split_adj += proj.split_adjusted
+            cover += proj.share_basis_cover
+            stmt += proj.share_basis_statement
+            unrec += proj.share_basis_unrecognised
     return HistorySummary(
         len(issuers), len(cutoffs), inserted, already_present, no_outcome, undated, (), 0, split_adj, cover, stmt, unrec
     )
+
+
+_FACT_REFS_SQL = (
+    "select distinct on (v.source_record_id) "
+    "v.source_record_id, f.object_uri, f.payload_sha256, f.byte_length, f.content_type "
+    "from raw.capture_source_vintages v "
+    "join raw.fetches f on f.id = v.raw_fetch_id "
+    "where v.source_record_id = any(%s) "
+    "order by v.source_record_id, v.created_at desc, v.source_vintage_id desc"
+)
+
+
+class _ChunkedFactsLoader:
+    """Prefetch immutable S3 company-facts payloads in bounded windows to overlap network latency."""
+
+    def __init__(
+        self,
+        connection: psycopg.Connection[Any],
+        issuers: Sequence[HistoryIssuer],
+        *,
+        store: Any | None = None,
+        chunk_size: int = 32,
+        max_workers: int = 8,
+    ) -> None:
+        self._store = store or raw_store.object_store()
+        self._chunk_size = chunk_size
+        self._max_workers = max_workers
+        record_ids = sorted(
+            {company_facts_record_id(c) for iss in issuers for c in (iss.cik, iss.predecessor_cik) if c is not None}
+        )
+        rows = connection.execute(_FACT_REFS_SQL, (record_ids,)).fetchall() if record_ids else []
+        self._refs_by_cik: dict[int, tuple[str, str, int | None, str | None]] = {}
+        for rec_id, uri, sha, blen, ctype in rows:
+            digits = str(rec_id).removeprefix(_COMPANY_FACTS_PREFIX)
+            if digits.isdigit():
+                self._refs_by_cik[int(digits)] = (str(uri), str(sha), blen, ctype)
+        self._issuer_ciks: list[tuple[int, ...]] = [
+            tuple(c for c in (iss.cik, iss.predecessor_cik) if c is not None) for iss in issuers
+        ]
+        self._cik_pos: dict[int, int] = {}
+        for idx, ciks in enumerate(self._issuer_ciks):
+            for cik in ciks:
+                self._cik_pos.setdefault(cik, idx)
+        self._cache: dict[int, tuple[bytes, IndexedFacts] | None] = {}
+        self._loaded_until = -1
+
+    def _fetch_one(self, cik: int) -> tuple[int, tuple[bytes, IndexedFacts] | None]:
+        ref = self._refs_by_cik.get(cik)
+        if ref is None:
+            return cik, None
+        body = raw_store.get_uri_payload(*ref, store=self._store)
+        return cik, (body, IndexedFacts(json.loads(body)))
+
+    def __call__(self, cik: int) -> tuple[bytes, dict[str, Any]] | None:
+        if cik not in self._cache:
+            pos = self._cik_pos.get(cik, self._loaded_until + 1)
+            start = max(self._loaded_until + 1, pos)
+            end = min(len(self._issuer_ciks), start + self._chunk_size)
+            batch_ciks = sorted(
+                {c for ciks in self._issuer_ciks[start:end] for c in ciks if c not in self._cache} | {cik}
+            )
+            if start > 0:
+                keep_ciks = {c for ciks in self._issuer_ciks[pos:] for c in ciks}
+                for stale in [k for k in self._cache if k not in keep_ciks]:
+                    del self._cache[stale]
+            with ThreadPoolExecutor(max_workers=min(self._max_workers, len(batch_ciks))) as pool:
+                for loaded_cik, loaded_val in pool.map(self._fetch_one, batch_ciks):
+                    self._cache[loaded_cik] = loaded_val
+            self._loaded_until = max(self._loaded_until, end - 1)
+        return self._cache.get(cik)
 
 
 def project_deployed_history(
@@ -582,12 +673,13 @@ def project_deployed_history(
         raise RuntimeError(
             f"no issuer to project: {len(issuer_ids)} issuers hold strategy inputs, none resolves from stored lineage"
         )
+    loader = _ChunkedFactsLoader(connection, canonical.issuers, store=store)
     summary = run_strategy_history(
         connection,
         tick=tick,
         issuers=list(canonical.issuers),
         months=months,
-        load_facts=lambda cik: load_stored_company_facts(connection, cik, store=store),
+        load_facts=loader,
     )
     if summary.inserted + summary.already_present == 0:
         raise RuntimeError(
