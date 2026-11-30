@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import uuid
+import json
 from typing import Any
 
 import psycopg
@@ -87,33 +87,29 @@ def test_get_fund_valuations_deduplicates_decisions_across_served_heads() -> Non
     from truealpha_runtime.mart_refresh import refresh_mart_materialized_views
     from truealpha_runtime.testing import isolated_test_database
 
-    fund_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, "fund.dedup.qqq")
-    issuer_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, "issuer.dedup.goog")
-    consol_run_id = "capture-run:fund_consolidation:" + "c" * 64
-    topt_run_id = "capture-run:" + "1" * 64
-    qqq_run_id = "capture-run:" + "2" * 64
-    sp500_run_id = "capture-run:" + "3" * 64
-
     with isolated_test_database("holdings_dedup") as db:
         db_url = str(db)
         with psycopg.connect(db_url) as conn:
-            # Seed fund + issuer entities and aliases so materialized holdings views resolve ticker & CIK.
-            conn.execute(
-                "insert into staging.entities (entity_id, kind, mint_rule, minted_by, birth_scheme, birth_value) "
-                "values (%s, 'etf', 'uuidv5:v1', 'test-dedup', 'cik', '0009990001'), "
-                "(%s, 'issuer', 'uuidv5:v1', 'test-dedup', 'cik', '0001652044') "
-                "on conflict (entity_id) do nothing",
-                (fund_uuid, issuer_uuid),
-            )
+            # Mint fund + issuer entities via DB helper so birth alias validation passes cleanly.
+            fund_row = conn.execute(
+                "select staging.entity_mint('fund', 'sec-series', 'S000999001', 'test-dedup')"
+            ).fetchone()
+            issuer_row = conn.execute(
+                "select staging.entity_mint('issuer', 'cik', '0001652044', 'test-dedup')"
+            ).fetchone()
+            assert fund_row is not None and issuer_row is not None
+            fund_uuid, issuer_uuid = fund_row[0], issuer_row[0]
+
             conn.execute(
                 "insert into staging.entity_aliases "
                 "(entity_id, scheme, value, valid_from, transaction_time, source, raw_ref, method, confidence, mapping_version) "
                 "values "
+                "(%s, 'sec-series', 'S000999001', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'ref0', 'asserted', 1, 'v1'), "
                 "(%s, 'name', 'Invesco QQQ', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'ref1', 'asserted', 1, 'v1'), "
-                "(%s, 'mic-ticker', 'XNAS:GOOG', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'ref2', 'asserted', 1, 'v1'), "
-                "(%s, 'cik', '0001652044', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'ref3', 'asserted', 1, 'v1'), "
-                "(%s, 'isin', 'US02079K1079', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'ref4', 'asserted', 1, 'v1')",
-                (fund_uuid, issuer_uuid, issuer_uuid, issuer_uuid),
+                "(%s, 'cik', '0001652044', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'ref2', 'asserted', 1, 'v1'), "
+                "(%s, 'ticker', 'GOOG', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'ref3', 'asserted', 1, 'v1'), "
+                "(%s, 'name', 'Alphabet Inc', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'ref4', 'asserted', 1, 'v1')",
+                (fund_uuid, fund_uuid, issuer_uuid, issuer_uuid, issuer_uuid),
             )
             conn.execute(
                 "insert into staging.fund_holding_facts "
@@ -124,14 +120,31 @@ def test_get_fund_valuations_deduplicates_decisions_across_served_heads() -> Non
                 (fund_uuid, issuer_uuid),
             )
 
-            # Seed capture campaign & schedule prerequisites for strategy_run_capture_bindings.
-            camp_id = f"capture-campaign:{'d' * 64}"
+            camp_payload = {
+                "campaign_policy_id": "test.policy:v1",
+                "environment": "local_test",
+                "cutoff": "2026-09-30T00:00:00Z",
+                "universe_refs": [
+                    {
+                        "content_sha256": "d" * 64,
+                        "universe_id": "universe:qqq-us-2026-09-30",
+                        "universe_version": "2026-09-30",
+                    }
+                ],
+            }
+            camp_row = conn.execute(
+                "select 'capture-campaign:' || raw.canonical_sha256(jsonb_build_object('kind', 'capture-campaign', 'identity', %s::jsonb)), "
+                "raw.canonical_sha256(%s::jsonb)",
+                (json.dumps(camp_payload), json.dumps(camp_payload)),
+            ).fetchone()
+            assert camp_row is not None
+            camp_id, camp_sha = camp_row
             sp_id = f"schedule-policy:{'e' * 64}"
             scope_id = f"capture-scope:{'f' * 64}"
             conn.execute(
                 "insert into raw.capture_campaigns (campaign_id, content_sha256, policy_id, environment, cutoff, cutoff_canonical, universe_refs) "
-                "values (%s, %s, 'test.policy:v1', 'local_test', '2026-09-30T00:00:00Z', '2026-09-30T00:00:00Z', '[]'::jsonb)",
-                (camp_id, "d" * 64),
+                "values (%s, %s, 'test.policy:v1', 'local_test', '2026-09-30T00:00:00Z', '2026-09-30T00:00:00Z', %s::jsonb)",
+                (camp_id, camp_sha, json.dumps(camp_payload["universe_refs"])),
             )
             conn.execute(
                 "insert into raw.capture_schedule_policies "
@@ -140,55 +153,54 @@ def test_get_fund_valuations_deduplicates_decisions_across_served_heads() -> Non
                 (sp_id, "e" * 64),
             )
 
-            # Seed 3 active non-canary served heads + 1 fund_consolidation head, each with strategy decisions for GOOG.
+            # Seed 3 active non-canary served heads (qqq is the fund_consolidation head -> join_run_id).
             runs = [
                 (
-                    "universe:fund_consolidation-us-2026-09-30",
-                    consol_run_id,
-                    "c",
+                    "universe:qqq-us-2026-09-30",
+                    "1",
                     "1 hour",
-                    "strategy-run:" + "c" * 64,
-                    "c" * 64,
+                    "strategy-run:" + "1" * 64,
+                    "1" * 64,
                     "0.42",
                     "2026-09-30T00:00:00Z",
                 ),
                 (
                     "universe:topt-us-2026-09-30",
-                    topt_run_id,
-                    "1",
+                    "2",
                     "4 hours",
-                    "strategy-run:" + "1" * 64,
-                    "1" * 64,
+                    "strategy-run:" + "2" * 64,
+                    "2" * 64,
                     "0.11",
                     "2026-09-28T00:00:00Z",
                 ),
                 (
-                    "universe:qqq-us-2026-09-30",
-                    qqq_run_id,
-                    "2",
-                    "2 hours",
-                    "strategy-run:" + "2" * 64,
-                    "2" * 64,
-                    "0.33",
-                    "2026-09-29T00:00:00Z",
-                ),
-                (
                     "universe:sp500-us-2026-09-30",
-                    sp500_run_id,
                     "3",
-                    "3 hours",
+                    "2 hours",
                     "strategy-run:" + "3" * 64,
                     "3" * 64,
                     "0.22",
                     "2026-09-29T00:00:00Z",
                 ),
             ]
-            for seq, (uid, cid, digit, age, srun, ssha, gap, cut) in enumerate(runs, start=1):
-                csha = digit * 64
+            for seq, (uid, digit, age, srun, ssha, gap, cut) in enumerate(runs, start=1):
+                run_payload = {
+                    "campaign_id": camp_id,
+                    "run_sequence": seq,
+                    "schedule_policy_id": sp_id,
+                    "capture_scope_id": scope_id,
+                }
+                cap_row = conn.execute(
+                    "select 'capture-run:' || raw.canonical_sha256(jsonb_build_object('kind', 'capture-run', 'identity', %s::jsonb)), "
+                    "raw.canonical_sha256(%s::jsonb)",
+                    (json.dumps(run_payload), json.dumps(run_payload)),
+                ).fetchone()
+                assert cap_row is not None
+                cid, csha = cap_row
                 conn.execute(
                     "insert into staging.evidence_nodes (node_id, kind, content_sha256, valid_from, transaction_time, recorded_at) "
                     "values (%s, 'capture_run', %s, '2026-09-30', now(), now())",
-                    (cid, csha),
+                    (cid, cid.split(":", 1)[1]),
                 )
                 conn.execute(
                     "insert into raw.capture_runs (run_id, campaign_id, run_sequence, schedule_policy_id, capture_scope_id, content_sha256) "
@@ -200,7 +212,7 @@ def test_get_fund_valuations_deduplicates_decisions_across_served_heads() -> Non
                     "universe_version, factor_id, target_run_id, sequence, previous_run_id, advanced_at) "
                     "values (%s, %s, (select environment from mart.environment_identity), %s, 'v1', 'f', %s, 0, null, "
                     "now() - %s::interval)",
-                    (f"current-pointer:{digit * 64}", csha, uid, cid, age),
+                    (f"current-pointer:{digit * 64}", digit * 64, uid, cid, age),
                 )
                 conn.execute(
                     "insert into mart.strategy_runs (strategy_run_id, content_sha256, strategy_key, strategy_version, "
@@ -229,5 +241,5 @@ def test_get_fund_valuations_deduplicates_decisions_across_served_heads() -> Non
     assert len(holdings) == 1, f"Expected 1 deduplicated holding row, got {len(holdings)}: {holdings}"
     assert holdings[0].holding_name == "Alphabet Inc"
     assert holdings[0].ticker == "GOOG"
-    # The consolidation run matches scope.capture_run_id = join_run_id (priority_rank = 0), so 0.42 wins cleanly.
+    # The QQQ fund_consolidation run matches scope.capture_run_id = join_run_id (priority_rank = 0), so 0.42 wins cleanly.
     assert holdings[0].valuation_gap == "0.42"
