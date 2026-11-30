@@ -90,6 +90,7 @@ def run_output_invariants(context: dg.OpExecutionContext) -> str:
                 [
                     "--database-url",
                     settings.database_url,
+                    "--require-coverage",
                     "--persist",
                     "--dagster-run-id",
                     context.run_id,

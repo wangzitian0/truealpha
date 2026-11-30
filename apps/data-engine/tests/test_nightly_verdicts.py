@@ -242,7 +242,8 @@ def test_the_nightly_job_records_both_verdicts_green_at_its_tick(monkeypatch, wr
     _surfaces(monkeypatch, mismatched=False)
     result = quality.output_invariants_job.execute_in_process(tags={nightly_verdicts.TICK_TAG: TICK})
     assert result.success
-    assert seen_argv and "--persist" in seen_argv[0] and "--dagster-run-id" in seen_argv[0]
+    assert seen_argv and "--require-coverage" in seen_argv[0]
+    assert "--persist" in seen_argv[0] and "--dagster-run-id" in seen_argv[0]
     by_name = {row["check"]: row for row in written}
     assert set(by_name) == {"output_invariants", "report_surface_proof"}
     assert all(row["ok"] for row in written)
@@ -268,6 +269,67 @@ def test_a_violated_invariant_is_a_red_verdict_without_failing_the_dagster_run(m
     assert (
         by_name["report_surface_proof"]["summary"] == "failed: 1/2 surfaces serve the governed head; mismatched: themes"
     )
+
+
+def test_output_invariants_requires_coverage_on_empty_population(monkeypatch, written) -> None:
+    """#1949: scheduled output_invariants passes --require-coverage so 0-row critical invariants record red."""
+    from truealpha_tools import output_invariants
+
+    empty_critical = output_invariants.Invariant(
+        id="empty-critical",
+        kind="critical",
+        claim="must examine real rows",
+        violations="select 1 where false",
+        population="select 0",
+    )
+
+    class _EmptyCur:
+        def __init__(self) -> None:
+            self._sql = ""
+
+        def execute(self, sql: str, _params: Any = None) -> None:
+            self._sql = sql
+
+        def fetchall(self) -> list[tuple]:
+            if "select 0" in self._sql:
+                return [(0,)]
+            return []
+
+        def __enter__(self) -> _EmptyCur:
+            return self
+
+        def __exit__(self, *_exc: object) -> bool:
+            return False
+
+    class _EmptyConn:
+        def cursor(self) -> _EmptyCur:
+            return _EmptyCur()
+
+        def commit(self) -> None:
+            return None
+
+        def __enter__(self) -> _EmptyConn:
+            return self
+
+        def __exit__(self, *_exc: object) -> bool:
+            return False
+
+    orig_check = output_invariants.check
+    monkeypatch.setattr(
+        output_invariants,
+        "check",
+        lambda db_url, **kw: orig_check(
+            db_url,
+            **{**kw, "invariants": (empty_critical,), "connect": lambda *_a, **_k: _EmptyConn()},
+        ),
+    )
+    _surfaces(monkeypatch, mismatched=False)
+    result = quality.output_invariants_job.execute_in_process(tags={nightly_verdicts.TICK_TAG: TICK})
+    assert result.success
+    by_name = {row["check"]: row for row in written}
+    assert by_name["output_invariants"]["ok"] is False
+    assert "empty-critical" in by_name["output_invariants"]["summary"]
+    assert "1 empty" in by_name["output_invariants"]["summary"]
 
 
 def test_the_nightly_schedule_stamps_its_tick_on_the_run() -> None:

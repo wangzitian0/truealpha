@@ -105,7 +105,16 @@ def test_the_sign_invariant_is_generated_from_the_forest() -> None:
         assert f"'{column}' as published_column" in sign.violations
         assert str(PANEL_METRICS[node_key].node_id) in sign.violations
     assert sign.signals is not None and "'sign-is-signal' as policy" in sign.signals
-    assert _module.GOVERNED_HEAD in sign.violations and _module.GOVERNED_HEAD in sign.signals
+    assert _module.GOVERNED_HEADS in sign.violations and _module.GOVERNED_HEADS in sign.signals
+    assert _module.GOVERNED_HEADS in sign.population
+    assert "limit 1" not in _module.GOVERNED_HEADS.lower()
+    assert "limit 1" not in _module.LATEST_STRATEGY_RUNS.lower()
+    by_id = {inv.id: inv for inv in _module.INVARIANTS}
+    for inv_id in ("available-means-a-value",):
+        assert _module.GOVERNED_HEADS in by_id[inv_id].violations
+        assert _module.GOVERNED_HEADS in by_id[inv_id].population
+    assert _module.LATEST_STRATEGY_RUNS in by_id["selected-weights-close"].violations
+    assert _module.LATEST_STRATEGY_RUNS in by_id["selected-weights-close"].population
 
 
 def test_a_holding_invariant_passes_and_reports_what_it_examined(
