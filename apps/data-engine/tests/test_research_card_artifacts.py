@@ -9,7 +9,7 @@ from typing import Any
 from data_engine.datahub import research_card_artifacts as mod
 from truealpha_contracts.execution import AvailabilityStatus
 from truealpha_runtime.research_cards import CardKind, CardSubject, ClaimClass
-from truealpha_runtime.research_report import ReportSectionKind
+from truealpha_runtime.research_report import ReportSectionKind, ResearchReportKind
 
 
 def test_materialize_head_research_cards_enriches_paginates_ranking_and_includes_etf(monkeypatch: Any) -> None:
@@ -102,7 +102,7 @@ def test_materialize_head_research_cards_enriches_paginates_ranking_and_includes
         max_entities=2,
     )
 
-    assert counts == {"written": 4, "model_glm": 4, "failed": 0}
+    assert counts == {"written": 4, "model_glm": 4, "failed": 0, "skipped_existing": 0}
     # 1 ranking + 2 companies + 1 ETF = 4 requests, all with explicit section_kinds and strategy_id
     assert len(seen_requests) == 4
     assert seen_requests[0].section_kinds == (
@@ -128,3 +128,166 @@ def test_materialize_head_research_cards_enriches_paginates_ranking_and_includes
     assert ranking_card.series_index == 1
     assert persisted[3][0] == "etf:qqq"
     assert persisted[3][1].card_kind == CardKind.ETF
+
+
+def test_materialize_head_research_cards_falls_back_to_governed_etf_head_and_records_red_verdict(
+    monkeypatch: Any,
+) -> None:
+    import dagster as dg
+    from data_engine.lanes import standards
+    from data_engine.quality import nightly_verdicts
+
+    equity_run = "capture-run:" + "b" * 64
+    etf_run = "capture-run:" + "e" * 64
+    cutoff = datetime(2026, 11, 30, 4, 26, tzinfo=UTC)
+    etf_cutoff = datetime(2026, 11, 30, 1, 5, tzinfo=UTC)
+    persisted_runs: list[tuple[str, str]] = []
+
+    class _FakeReport:
+        def __init__(self, kind: str, subject_ids: list[str], cut: datetime) -> None:
+            self.report_id = f"report:{kind}"
+            self.cutoff_at = cut
+            self.subjects = [SimpleNamespace(subject_id=sid) for sid in subject_ids]
+            self.sections = ()
+
+    def _fake_build_report(req: Any, _repo: Any, *, context: Any = None) -> _FakeReport:
+        if req.report_kind == ResearchReportKind.THEME_RANKING:
+            return _FakeReport("ranking", ["company:1"], cutoff)
+        if req.report_kind == ResearchReportKind.ETF:
+            assert req.cutoff_at == etf_cutoff
+            return _FakeReport("etf", ["etf:qqq"], etf_cutoff)
+        return _FakeReport("company", list(req.target_entity_ids), cutoff)
+
+    def _make_subject(sid: str) -> CardSubject:
+        return CardSubject(
+            subject_id=sid,
+            display_name=sid,
+            ticker=sid.upper(),
+            availability=AvailabilityStatus.AVAILABLE,
+            claim_class=ClaimClass.RESEARCH_HYPOTHESIS,
+            metrics=(),
+        )
+
+    def _fake_build_card(report: _FakeReport, card_kind: CardKind) -> mod.ResearchCard:
+        return mod.ResearchCard(
+            card_kind=card_kind,
+            title=f"Title {card_kind.value}",
+            cutoff_at=report.cutoff_at,
+            generated_from_report_id=report.report_id,
+            research_risk_note="Research output only.",
+            source_attribution="fixture",
+            subjects=tuple(_make_subject(s.subject_id) for s in report.subjects),
+        )
+
+    class _FakeResult:
+        def __init__(self, *, fetchone_val: Any = None, fetchall_val: Any = None) -> None:
+            self._one = fetchone_val
+            self._all = fetchall_val or []
+
+        def fetchone(self) -> Any:
+            return self._one
+
+        def fetchall(self) -> list[Any]:
+            return self._all
+
+    class _FakeConn:
+        def execute(self, sql: str, params: Any = None) -> _FakeResult:
+            if "join mart.served_head" in sql and "from mart.fund_virtual_company" in sql:
+                return _FakeResult(fetchone_val=(etf_run,))
+            if "from mart.fund_virtual_company" in sql:
+                if params and params[0] == etf_run:
+                    return _FakeResult(fetchall_val=[("fund-uuid-1", etf_cutoff)])
+                return _FakeResult(fetchall_val=[])
+            return _FakeResult()
+
+    monkeypatch.setattr(mod, "MartResearchReadRepository", lambda **_k: object())
+    monkeypatch.setattr(mod, "build_research_report", _fake_build_report)
+    monkeypatch.setattr(mod, "build_card", _fake_build_card)
+    monkeypatch.setattr(mod, "build_strategy_context_from_report", lambda _r, **_k: None)
+    monkeypatch.setattr(mod, "enrich_card_metadata", lambda card, _r, **_k: card)
+    monkeypatch.setattr(
+        mod,
+        "generate_xhs_card_html",
+        lambda *_a, **_k: SimpleNamespace(
+            html="<html></html>",
+            render_mode="model_glm",
+            model="glm-5.3-flash",
+            invocation_id="inv:2",
+            prompt_sha256="b" * 64,
+        ),
+    )
+    monkeypatch.setattr(
+        mod,
+        "persist_card_artifact",
+        lambda _conn, **kw: persisted_runs.append((kw["run_id"], kw["subject_key"])),
+    )
+
+    counts = mod.materialize_head_research_cards(
+        _FakeConn(),
+        run_id=equity_run,
+        cutoff=cutoff,
+        universe="topt",
+        max_entities=1,
+    )
+    assert counts == {"written": 3, "model_glm": 3, "failed": 0, "skipped_existing": 0}
+    assert persisted_runs == [
+        (equity_run, "theme:large_model_value"),
+        (equity_run, "company:1"),
+        (etf_run, "fund-uuid-1"),
+    ]
+
+    # Verify standards.run_question_coverage records a red research_card_materialization verdict when written=0 & failed>0.
+    from data_engine.datahub import confidence_report, oracle_outcomes, question_coverage
+
+    recorded: list[tuple[str, bool | None, str]] = []
+    monkeypatch.setattr(nightly_verdicts, "is_registered", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        nightly_verdicts,
+        "record",
+        lambda name, *, ran_at, ok, summary, run_id: recorded.append((name, ok, summary)),
+    )
+    monkeypatch.setattr(
+        question_coverage,
+        "compile_report",
+        lambda *_a, **_k: {
+            "universe_id": "universe:topt-us-2026-03-31",
+            "run_id": equity_run,
+            "cutoff": cutoff.isoformat(),
+            "denominator": 20,
+            "questions": {"q1": {"answered": 20, "denominator": 20, "missing": 0, "unavailable": {}}},
+        },
+    )
+    monkeypatch.setattr(question_coverage, "persist", lambda *_a, **_k: "report:1")
+    monkeypatch.setattr(question_coverage, "coverage_verdict_failure", lambda *_a, **_k: None)
+    monkeypatch.setattr(confidence_report, "compile_report", lambda *_a, **_k: None)
+    monkeypatch.setattr(oracle_outcomes, "record_oracle_outcomes_safely", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        mod,
+        "materialize_head_research_cards",
+        lambda *_a, **_k: {"written": 0, "model_glm": 0, "failed": 4, "skipped_existing": 0},
+    )
+
+    class _DummyDbConn:
+        def __enter__(self) -> _DummyDbConn:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def transaction(self) -> _DummyDbConn:
+            return self
+
+        def commit(self) -> None:
+            return None
+
+    monkeypatch.setattr(standards.db, "connect", lambda *_a, **_k: _DummyDbConn())
+    ctx = dg.build_op_context()
+    cfg = standards.StandardBackfillConfig(executed_at="2026-11-30T05:51:00+00:00", universe="topt")
+    standards.run_question_coverage(ctx, cfg, "{}")
+
+    assert len(recorded) == 1
+    name, ok, summary = recorded[0]
+    assert name == "question_coverage@topt"
+    assert ok is False
+    assert "research_card_materialization written=0" in summary
+    assert "failed=4" in summary

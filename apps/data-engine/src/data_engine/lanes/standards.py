@@ -673,14 +673,24 @@ def run_question_coverage(context: dg.OpExecutionContext, config: StandardBackfi
                 context.log.warning("%s for %s: %s", label, config.universe, exc)
                 return None
 
-        def _cards() -> None:
-            counts = materialize_head_research_cards(
-                connection,
-                run_id=str(report["run_id"]),
-                cutoff=datetime.fromisoformat(str(report["cutoff"])),
-                universe=config.universe,
-            )
-            context.log.info("research_card_artifacts materialized for %s: %s", config.universe, counts)
+        card_error: str | None = None
+
+        def _cards() -> dict[str, int] | None:
+            nonlocal card_error
+            try:
+                with connection.transaction():
+                    counts = materialize_head_research_cards(
+                        connection,
+                        run_id=str(report["run_id"]),
+                        cutoff=datetime.fromisoformat(str(report["cutoff"])),
+                        universe=config.universe,
+                    )
+                    context.log.info("research_card_artifacts materialized for %s: %s", config.universe, counts)
+                    return counts
+            except Exception as exc:  # noqa: BLE001
+                card_error = f"{type(exc).__name__}: {exc}"
+                context.log.warning("research_card_artifacts materialization skipped for %s: %s", config.universe, exc)
+                return None
 
         def _conf() -> dict[str, Any] | None:
             compiled = _confidence_report.compile_report(connection, universe=config.universe, executed_at=executed_at)
@@ -688,7 +698,7 @@ def run_question_coverage(context: dg.OpExecutionContext, config: StandardBackfi
                 _confidence_report.persist(connection, compiled)
             return compiled
 
-        _try("research_card_artifacts materialization skipped", _cards)
+        card_counts = _cards()
         conf_report = _try("confidence_report refresh skipped", _conf)
         connection.commit()
         if conf_report is not None:
@@ -705,12 +715,24 @@ def run_question_coverage(context: dg.OpExecutionContext, config: StandardBackfi
                 "context_window_exceeded", 0
             )
         )
+        card_note = ""
+        if card_counts is None:
+            outcome.failed = True
+            card_note = f"; research_card_materialization aborted ({card_error})"
+        else:
+            w = int(card_counts.get("written", 0))
+            m = int(card_counts.get("model_glm", 0))
+            s = int(card_counts.get("skipped_existing", 0))
+            f = int(card_counts.get("failed", 0))
+            if f > 0 and w == 0:
+                outcome.failed = True
+                card_note = f"; research_card_materialization written=0, model_glm={m}, skipped={s}, failed={f}"
         suffix = (
             f" ({zero_failure})"
             if zero_failure is not None
             else (f" ({exceeded_q3} filing(s) exceeded 1M context window)" if exceeded_q3 > 0 else "")
         )
-        outcome.summary = f"report persisted for {report['universe_id']}{suffix}"
+        outcome.summary = f"report persisted for {report['universe_id']}{suffix}{card_note}"
     summary_text = summary_line(report)
     context.log.info("question coverage %s: %s", report_id, summary_text)
     q_items = report["questions"].items()

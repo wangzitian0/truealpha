@@ -119,7 +119,7 @@ def materialize_head_research_cards(
     now = datetime.now(UTC)
     context = _service_access_context(now)
 
-    cards_to_generate: list[tuple[str, ResearchCard]] = []
+    cards_to_generate: list[tuple[str, str, ResearchCard]] = []
     strategy_id = "large_model_value_v0"
 
     ranking_req = ResearchReportRequest(
@@ -136,7 +136,7 @@ def materialize_head_research_cards(
     ranking_pages = paginate_card_series(ranking_card)
     if ranking_pages:
         ranking_card = ranking_pages[0]
-    cards_to_generate.append(("theme:large_model_value", ranking_card))
+    cards_to_generate.append((run_id, "theme:large_model_value", ranking_card))
 
     top_subject_ids = [s.subject_id for s in ranking_report.subjects[:max_entities] if s.subject_id]
     for subject_id in top_subject_ids:
@@ -154,11 +154,12 @@ def materialize_head_research_cards(
         company_report = build_research_report(company_req, repository, context=context)
         company_card = build_card(company_report, CardKind.COMPANY)
         company_card = enrich_card_metadata(company_card, company_report)
-        cards_to_generate.append((subject_id, company_card))
+        cards_to_generate.append((run_id, subject_id, company_card))
 
+    etf_run_id = run_id
     etf_rows = connection.execute(
         """
-        select distinct fund_id
+        select distinct fund_id, cutoff
         from mart.fund_virtual_company
         where run_id = %s
         order by fund_id
@@ -166,33 +167,73 @@ def materialize_head_research_cards(
         """,
         (run_id, max_entities),
     ).fetchall()
+    if not etf_rows:
+        governed_etf = connection.execute(
+            """
+            select f.run_id
+            from mart.fund_virtual_company f
+            join mart.served_head h on h.run_id = f.run_id
+            where h.run_id is not null and not starts_with(h.universe_id, 'universe:canary-')
+            order by f.cutoff desc nulls last, h.advanced_at desc nulls last, h.sequence desc nulls last, f.run_id desc
+            limit 1
+            """
+        ).fetchone()
+        if governed_etf is not None:
+            etf_run_id = str(governed_etf[0] if isinstance(governed_etf, tuple) else governed_etf["run_id"])
+            etf_rows = connection.execute(
+                """
+                select distinct fund_id, cutoff
+                from mart.fund_virtual_company
+                where run_id = %s
+                order by fund_id
+                limit %s
+                """,
+                (etf_run_id, max_entities),
+            ).fetchall()
+
     for row in etf_rows:
-        fund_id = str(row[0] if isinstance(row, tuple) else row["fund_id"])
+        if isinstance(row, tuple):
+            fund_id = str(row[0])
+            row_cutoff = row[1] if len(row) > 1 and row[1] is not None else cutoff
+        else:
+            fund_id = str(row["fund_id"])
+            row_cutoff = row.get("cutoff") or cutoff
         etf_req = ResearchReportRequest(
             report_kind=ResearchReportKind.ETF,
             target_entity_ids=(fund_id,),
-            cutoff_at=cutoff,
+            cutoff_at=row_cutoff,
             section_kinds=(ReportSectionKind.ETF_VIRTUAL_COMPANY, ReportSectionKind.VALUATION),
             strategy_id=strategy_id,
         )
         etf_report = build_research_report(etf_req, repository, context=context)
         etf_card = build_card(etf_report, CardKind.ETF)
         etf_card = enrich_card_metadata(etf_card, etf_report)
-        cards_to_generate.append((fund_id, etf_card))
+        cards_to_generate.append((etf_run_id, fund_id, etf_card))
 
     written = 0
     model_rendered = 0
     failed_count = 0
+    skipped_existing = 0
 
-    for subject_key, card in cards_to_generate:
-        existing = connection.execute(
-            """
-            select 1 from mart.research_card_artifacts
-            where run_id = %s and card_kind = %s and subject_key = %s and convention = %s and universe = %s
-            """,
-            (run_id, card.card_kind.value, subject_key, convention, universe),
-        ).fetchone()
+    for card_run_id, subject_key, card in cards_to_generate:
+        if card.card_kind is CardKind.ETF:
+            existing = connection.execute(
+                """
+                select 1 from mart.research_card_artifacts
+                where run_id = %s and card_kind = %s and subject_key = %s and convention = %s
+                """,
+                (card_run_id, card.card_kind.value, subject_key, convention),
+            ).fetchone()
+        else:
+            existing = connection.execute(
+                """
+                select 1 from mart.research_card_artifacts
+                where run_id = %s and card_kind = %s and subject_key = %s and convention = %s and universe = %s
+                """,
+                (card_run_id, card.card_kind.value, subject_key, convention, universe),
+            ).fetchone()
         if existing is not None:
+            skipped_existing += 1
             continue
         try:
             outcome = generate_xhs_card_html(
@@ -212,7 +253,7 @@ def materialize_head_research_cards(
             continue
         persist_card_artifact(
             connection,
-            run_id=run_id,
+            run_id=card_run_id,
             card=card,
             subject_key=subject_key,
             convention=convention,
@@ -231,4 +272,5 @@ def materialize_head_research_cards(
         "written": written,
         "model_glm": model_rendered,
         "failed": failed_count,
+        "skipped_existing": skipped_existing,
     }
