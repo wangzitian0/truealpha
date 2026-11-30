@@ -6,11 +6,14 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
+from data_engine.datahub.capture_core.concept_mapping import DEFAULT_RULESET
 from data_engine.datahub.capture_core.headcount import InMemoryHeadcountExtractor
-from data_engine.datahub.capture_core.sec_financial_adapter import IndexedFacts, build_bundle
+from data_engine.datahub.capture_core.sec_financial_adapter import IndexedFacts, build_bundle, prune_company_facts
 from data_engine.datahub.price_series import DailyCloseIndex
+from data_engine.datahub.share_basis import COVER, share_count_as_of, share_count_concepts
 from data_engine.datahub.standards import filing_extraction as fe
 from data_engine.datahub.standards import listing_unit_ratio as lur
+from data_engine.datahub.strategy_history import HistoryIssuer, Projection, _project_issuers_concurrent
 from data_engine.lanes.standards import history_run_config
 from data_engine.run_launcher import UNIVERSE_TAG, launch_tags
 from factors.snapshot_inputs import OperatingBranch
@@ -279,3 +282,119 @@ def test_in_memory_headcount_extractor_matches_priority_pit_and_eligibility() ->
     assert fact_2024 is not None and fact_2024.value == Decimal("1100")
     assert extractor(100, date(2023, 12, 31)) is None
     assert extractor(999, date(2025, 3, 1)) is None
+
+
+def test_prune_company_facts_preserves_bundle_and_share_basis() -> None:
+    payload: dict[str, Any] = {
+        "cik": 100000,
+        "entityName": "Acme Corp",
+        "facts": {
+            "us-gaap": {
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            {
+                                "val": 1000,
+                                "filed": "2024-02-10",
+                                "start": "2023-01-01",
+                                "end": "2023-12-31",
+                                "accn": "0001-24-000001",
+                                "form": "10-K",
+                            }
+                        ]
+                    }
+                },
+                "UnusedNoiseConcept": {"units": {"USD": [{"val": 999, "filed": "2024-02-10", "end": "2023-12-31"}]}},
+            },
+            "dei": {
+                "EntityCommonStockSharesOutstanding": {
+                    "units": {
+                        "shares": [
+                            {
+                                "val": 500,
+                                "filed": "2024-02-10",
+                                "end": "2024-01-31",
+                                "accn": "0001-24-000001",
+                                "form": "10-K",
+                            }
+                        ]
+                    }
+                },
+                "EntityNumberOfEmployees": {
+                    "units": {"pure": [{"val": 42, "filed": "2024-02-10", "end": "2023-12-31"}]}
+                },
+            },
+        },
+    }
+    pruned = prune_company_facts(payload, DEFAULT_RULESET)
+    assert "UnusedNoiseConcept" not in pruned["facts"]["us-gaap"]
+    assert "EntityNumberOfEmployees" in pruned["facts"]["dei"]
+    cutoff = date(2024, 3, 1)
+    assert build_bundle(IndexedFacts(pruned), cutoff, OperatingBranch.NON_FINANCIAL, raw_bytes=b"") == build_bundle(
+        payload, cutoff, OperatingBranch.NON_FINANCIAL, raw_bytes=b""
+    )
+    cover_concepts, statement_concepts = share_count_concepts(DEFAULT_RULESET)
+    basis = share_count_as_of(
+        {"filed": "2024-02-10", "accession": "0001-24-000001", "period_end": "2024-01-31"},
+        Decimal("500"),
+        [IndexedFacts(pruned)],
+        cover_concepts=cover_concepts,
+        statement_concepts=statement_concepts,
+        filed_fallback=date(2024, 2, 10),
+    )
+    assert basis.kind == COVER
+
+
+def test_project_issuers_concurrent_preserves_order_and_propagates_errors(monkeypatch: Any) -> None:
+    import time
+
+    import pytest
+    from data_engine.datahub import strategy_history as sh
+
+    issuers = [
+        HistoryIssuer(
+            f"iss:{i}", f"inst:{i}", f"list:{i}", f"T{i}", 100 + i, None, False, OperatingBranch.NON_FINANCIAL
+        )
+        for i in range(6)
+    ]
+
+    def _fake_project(issuer: HistoryIssuer, *_a: Any, **_kw: Any) -> Projection:
+        if issuer.ticker == "T0":
+            time.sleep(0.03)
+        return Projection((), int(issuer.cik), 0, 0, 0, 0, 0)
+
+    monkeypatch.setattr(sh, "project_issuer_rows", _fake_project)
+    out = list(
+        _project_issuers_concurrent(
+            issuers,
+            (),
+            load_facts=lambda _c: None,
+            headcount_extractor=lambda _c, _d: None,
+            last_close=lambda _t, _d: None,
+            split_events=lambda _t: (),
+            ruleset=DEFAULT_RULESET,
+            max_workers=3,
+        )
+    )
+    assert [iss.ticker for iss, _ in out] == [f"T{i}" for i in range(6)]
+    assert [proj.no_outcome for _, proj in out] == [100 + i for i in range(6)]
+
+    def _failing_project(issuer: HistoryIssuer, *_a: Any, **_kw: Any) -> Projection:
+        if issuer.ticker == "T2":
+            raise RuntimeError("boom")
+        return Projection((), 0, 0, 0, 0, 0, 0)
+
+    monkeypatch.setattr(sh, "project_issuer_rows", _failing_project)
+    with pytest.raises(RuntimeError, match="boom"):
+        list(
+            _project_issuers_concurrent(
+                issuers,
+                (),
+                load_facts=lambda _c: None,
+                headcount_extractor=lambda _c, _d: None,
+                last_close=lambda _t, _d: None,
+                split_events=lambda _t: (),
+                ruleset=DEFAULT_RULESET,
+                max_workers=3,
+            )
+        )
