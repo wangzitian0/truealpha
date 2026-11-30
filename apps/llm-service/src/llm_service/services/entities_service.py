@@ -798,7 +798,9 @@ def get_themes_overview(*, database_url: str | None = None) -> ThemesResponse:
 
 def get_fund_valuations(*, database_url: str | None = None) -> FundValuationsResponse:
     lines_sql = """
-      with vintage as materialized (
+      with params as (
+        select %s::text as join_run_id
+      ), vintage as materialized (
         select v.fund_id, coalesce(v.fund_name, v.fund_id) as fund_name,
                to_char(v.report_period, 'YYYY-MM-DD') as report_period,
                v.holding_name, v.ticker, v.percent_of_net_assets, v.listing_id,
@@ -808,6 +810,22 @@ def get_fund_valuations(*, database_url: str | None = None) -> FundValuationsRes
                ) as issuer_cik
         from mart.fund_holdings_valuation v
         left join mart.entity_identity ei_v on ei_v.entity_id::text = v.issuer_entity
+      ), served_runs as materialized (
+        select sh.run_id,
+               max(sh.advanced_at) as advanced_at
+        from mart.served_head sh
+        where sh.run_id is not null
+          and not starts_with(sh.universe_id, 'universe:canary-')
+        group by sh.run_id
+      ), target_runs as materialized (
+        select sr.run_id, sr.advanced_at,
+               case when sr.run_id = p.join_run_id then 0 else 1 end as priority_rank
+        from served_runs sr
+        cross join params p
+        union all
+        select p.join_run_id as run_id, null::timestamptz as advanced_at, 0 as priority_rank
+        from params p
+        where not exists (select 1 from served_runs sr where sr.run_id = p.join_run_id)
       ), decisions as materialized (
         select coalesce(ei.listing_id, d.issuer_id) as listing_id,
                coalesce(
@@ -819,25 +837,30 @@ def get_fund_valuations(*, database_url: str | None = None) -> FundValuationsRes
                d.current_price_to_gross_profit as current_pgp,
                d.target_price_to_gross_profit as target_pgp_midpoint,
                d.valuation_gap, d.tier, d.outcome as availability,
-               case when scope.capture_run_id = %s then 0 else 1 end as priority_rank,
-               coalesce(sh.advanced_at, d.cutoff_at) as sort_at,
+               tr.priority_rank,
+               coalesce(tr.advanced_at, d.cutoff_at) as sort_at,
                d.cutoff_at,
                d.strategy_run_id
-        from mart.strategy_decisions d
-        left join mart.strategy_run_capture scope on scope.strategy_run_id = d.strategy_run_id
+        from target_runs tr
+        join mart.strategy_run_capture scope on scope.capture_run_id = tr.run_id
+        join mart.strategy_decisions d on d.strategy_run_id = scope.strategy_run_id
         left join mart.entity_identity ei on ei.entity_id::text = d.issuer_id
-        left join lateral (
-          select 1 as is_served, sh.advanced_at
-          from mart.served_head sh
-          where sh.run_id = scope.capture_run_id
-            and not starts_with(sh.universe_id, 'universe:canary-')
-          order by sh.advanced_at desc nulls last, sh.sequence desc nulls last
-          limit 1
-        ) sh on true
-        where (
-            scope.capture_run_id = %s
-            or sh.is_served = 1
-        )
+      ), by_listing as materialized (
+        select distinct on (listing_id)
+               listing_id, current_ps, target_ps_midpoint, current_pgp, target_pgp_midpoint,
+               valuation_gap, tier, availability,
+               priority_rank, sort_at, cutoff_at, strategy_run_id
+        from decisions
+        where listing_id is not null
+        order by listing_id, priority_rank asc, sort_at desc nulls last, cutoff_at desc nulls last, strategy_run_id desc
+      ), by_cik as materialized (
+        select distinct on (issuer_cik)
+               issuer_cik, current_ps, target_ps_midpoint, current_pgp, target_pgp_midpoint,
+               valuation_gap, tier, availability,
+               priority_rank, sort_at, cutoff_at, strategy_run_id
+        from decisions
+        where issuer_cik is not null
+        order by issuer_cik, priority_rank asc, sort_at desc nulls last, cutoff_at desc nulls last, strategy_run_id desc
       )
       select v.fund_id, v.fund_name, v.report_period, v.holding_name, v.ticker,
              v.percent_of_net_assets::text as weight_pct,
@@ -845,25 +868,24 @@ def get_fund_valuations(*, database_url: str | None = None) -> FundValuationsRes
              r.current_pgp::text, r.target_pgp_midpoint::text,
              r.valuation_gap::text, r.tier, r.availability
       from vintage v
-      left join lateral (
-        select r.current_ps, r.target_ps_midpoint,
-               r.current_pgp, r.target_pgp_midpoint,
-               r.valuation_gap, r.tier, r.availability
-        from decisions r
-        where (
-          (r.listing_id is not null and v.listing_id is not null and r.listing_id = v.listing_id)
-          or (r.issuer_cik is not null and r.issuer_cik = v.issuer_cik)
-        )
-        order by r.priority_rank asc,
-                 case
-                   when r.listing_id is not null and v.listing_id is not null and r.listing_id = v.listing_id then 0
-                   else 1
-                 end asc,
-                 r.sort_at desc nulls last,
-                 r.cutoff_at desc nulls last,
-                 r.strategy_run_id desc
-        limit 1
-      ) r on true
+      left join by_listing rl on v.listing_id is not null and rl.listing_id = v.listing_id
+      left join by_cik rc on v.issuer_cik is not null and rc.issuer_cik = v.issuer_cik
+      cross join lateral (
+        select
+          case when pick.use_rl then rl.current_ps else rc.current_ps end as current_ps,
+          case when pick.use_rl then rl.target_ps_midpoint else rc.target_ps_midpoint end as target_ps_midpoint,
+          case when pick.use_rl then rl.current_pgp else rc.current_pgp end as current_pgp,
+          case when pick.use_rl then rl.target_pgp_midpoint else rc.target_pgp_midpoint end as target_pgp_midpoint,
+          case when pick.use_rl then rl.valuation_gap else rc.valuation_gap end as valuation_gap,
+          case when pick.use_rl then rl.tier else rc.tier end as tier,
+          case when pick.use_rl then rl.availability else rc.availability end as availability
+        from (
+          select (
+            rl.strategy_run_id is not null
+            and (rc.strategy_run_id is null or rl.priority_rank <= rc.priority_rank)
+          ) as use_rl
+        ) pick
+      ) r
       order by v.fund_id, v.percent_of_net_assets desc nulls last, v.holding_name
     """
     consolidation_sql = f"""
@@ -880,7 +902,7 @@ def get_fund_valuations(*, database_url: str | None = None) -> FundValuationsRes
     def _q(cur: Any) -> FundValuationsResponse:
         run_id, _ = resolve_governed_head_run_id(cur, _id_prefix_like("fund_consolidation"))
         join_run_id = run_id or "capture-run:none"
-        cur.execute(lines_sql, (join_run_id, join_run_id))
+        cur.execute(lines_sql, (join_run_id,))
         line_rows = cur.fetchall()
         cur.execute(consolidation_sql, (join_run_id,))
         consol = {str(r["fund_id"]): dict(r) for r in cur.fetchall()}
