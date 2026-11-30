@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -264,14 +264,14 @@ def names_a_depositary_security(titles: Sequence[str]) -> bool:
     return any(_DEPOSITARY_WORD.search(text) and not is_preferred_depositary_share(text) for text in texts)
 
 
-def cover_securities(body: bytes) -> tuple[CoverSecurity, ...]:
-    from data_engine.datahub.standards.inline_xbrl import InlineXbrl
-
+def _pair_cover_securities(facts: Iterable[Any]) -> tuple[CoverSecurity, ...]:
     titles: dict[str, list[str]] = {}
     symbols: dict[str, list[str]] = {}
-    for fact in InlineXbrl(body).text_facts((TITLE_CONCEPT, SYMBOL_CONCEPT), limit=_TITLE_LIMIT):
-        target = titles if fact.concept == TITLE_CONCEPT else symbols
-        target.setdefault(fact.context_id, []).append(fact.text)
+    for fact in facts:
+        if fact.concept == TITLE_CONCEPT:
+            titles.setdefault(fact.context_id, []).append(fact.text)
+        elif fact.concept == SYMBOL_CONCEPT:
+            symbols.setdefault(fact.context_id, []).append(fact.text)
     paired: list[CoverSecurity] = []
     for context, ctx_titles in titles.items():
         ctx_symbols = symbols.get(context, [])
@@ -282,6 +282,22 @@ def cover_securities(body: bytes) -> tuple[CoverSecurity, ...]:
         if len(set(candidates)) == 1:
             paired.append(CoverSecurity(symbol=ctx_symbols[0], title=candidates[0]))
     return tuple(paired)
+
+
+def cover_securities(body: bytes) -> tuple[CoverSecurity, ...]:
+    from data_engine.datahub.standards.inline_xbrl import InlineXbrl
+
+    return _pair_cover_securities(InlineXbrl(body).text_facts((TITLE_CONCEPT, SYMBOL_CONCEPT), limit=_TITLE_LIMIT))
+
+
+def parse_cover_document(body: bytes) -> tuple[tuple[CoverSecurity, ...], tuple[str, ...], tuple[str, ...]]:
+    """Extract cover securities, titles, and registrants in one InlineXbrl pass."""
+    from data_engine.datahub.standards.inline_xbrl import InlineXbrl
+
+    facts = InlineXbrl(body).text_facts((TITLE_CONCEPT, SYMBOL_CONCEPT, REGISTRANT_CONCEPT), limit=_TITLE_LIMIT)
+    titles = tuple(fact.text for fact in facts if fact.concept == TITLE_CONCEPT)
+    registrants = tuple(fact.text for fact in facts if fact.concept == REGISTRANT_CONCEPT)
+    return _pair_cover_securities(facts), titles, registrants
 
 
 def _symbol_key(symbol: str) -> str:
@@ -363,11 +379,14 @@ def latest_annual_filing_over_http(cik: int, cutoff: datetime) -> FilingDocument
 
 
 class CoverRatioReader:
+    _MAX_SUBMISSION_CIKS = 4
+
     def __init__(self, find_filing: FilingFinder | None = None) -> None:
         self._custom_find_filing = find_filing
         self._find_filing = find_filing or latest_annual_filing_over_http
         self._covers: dict[tuple[int, date], _Cover | ListingUnitRatio] = {}
         self._submissions_cache: dict[tuple[int, str | None], dict[str, Any]] = {}
+        self._submissions_ciks: list[int] = []
         self._document_cache: dict[tuple[int, str], FilingDocument] = {}
         self._parsed_by_accession: dict[tuple[int, str], _Cover] = {}
         self._http_cm: Any = None
@@ -396,11 +415,21 @@ class CoverRatioReader:
             self._http = self._http_cm.__enter__()
         return self._http
 
+    def _bound_submissions_cache(self, cik: int) -> None:
+        if cik in self._submissions_ciks:
+            return
+        self._submissions_ciks.append(cik)
+        while len(self._submissions_ciks) > self._MAX_SUBMISSION_CIKS:
+            evicted = self._submissions_ciks.pop(0)
+            for key in [k for k in self._submissions_cache if k[0] == evicted]:
+                del self._submissions_cache[key]
+
     def _fetch_document(self, cik: int, cutoff_at: datetime) -> FilingDocument | None:
         if self._custom_find_filing is not None:
             return self._custom_find_filing(cik, cutoff_at)
         from data_engine.datahub.standards.filing_extraction import latest_annual_filing
 
+        self._bound_submissions_cache(cik)
         return latest_annual_filing(
             cik,
             http=self._shared_http(),
@@ -442,15 +471,18 @@ class CoverRatioReader:
             parsed_key = (cik, document.accession)
             parsed = self._parsed_by_accession.get(parsed_key)
             if parsed is None:
+                securities, titles, registrants = parse_cover_document(document.body)
                 parsed = _Cover(
                     accession=format_accession(document.accession),
                     form=document.form,
                     filed=document.filing_date,
-                    securities=cover_securities(document.body),
-                    titles=cover_titles(document.body),
-                    registrants=cover_registrants(document.body),
+                    securities=securities,
+                    titles=titles,
+                    registrants=registrants,
                 )
                 self._parsed_by_accession[parsed_key] = parsed
+            if parsed_key in self._document_cache and self._document_cache[parsed_key].body:
+                self._document_cache[parsed_key] = replace(self._document_cache[parsed_key], body=b"")
             return parsed
         except Exception as error:  # noqa: BLE001
             self._failed_in_a_row = self._failed_in_a_row + 1 if _may_repeat(error) else 0
