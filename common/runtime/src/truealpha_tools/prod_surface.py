@@ -50,7 +50,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _fetch_one(url: str, timeout: float) -> tuple[int, str, str]:
-    """Send one GET and follow no redirect. Return (status, Location header, body)."""
+    """Send one GET and follow no redirect. Return (status, redirect target header, body).
+
+    The target is the `Location` header, else the `URI` header, as in urllib.request.
+    """
     req = urllib.request.Request(
         url,
         method="GET",
@@ -60,7 +63,8 @@ def _fetch_one(url: str, timeout: float) -> tuple[int, str, str]:
         with urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout) as resp:
             return int(resp.status), "", resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
-        return int(exc.code), exc.headers.get("Location") or "", exc.read().decode("utf-8", errors="replace")
+        target_header = "Location" if "Location" in exc.headers else "URI"
+        return int(exc.code), exc.headers.get(target_header) or "", exc.read().decode("utf-8", errors="replace")
 
 
 def default_http_get(
@@ -94,7 +98,11 @@ def default_http_get(
                 return 0, str(exc) or type(exc).__name__
             if status not in _REDIRECT_STATUSES or not location:
                 break
-            # urllib.request quotes a redirect target in the same way before it follows it.
+            # urllib.request normalizes and quotes a redirect target in this way before it
+            # follows it: an empty path becomes "/", so both forms count as one target.
+            parts = urllib.parse.urlparse(location)
+            if not parts.path and parts.netloc:
+                location = urllib.parse.urlunparse(parts._replace(path="/"))
             location = urllib.parse.quote(location, encoding="iso-8859-1", safe=string.punctuation)
             target = urllib.parse.urljoin(url, location)
             if urllib.parse.urlparse(target).scheme not in _HTTP_SCHEMES:

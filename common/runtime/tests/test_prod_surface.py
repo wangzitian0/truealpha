@@ -466,3 +466,42 @@ def test_prod_surface_getter_does_not_request_a_redirect_target_of_another_schem
     monkeypatch.setattr(prod_surface, "_fetch_one", _fetch)
     assert default_http_get()("https://app.invalid/") == (307, "")
     assert requested == ["https://app.invalid/"]
+
+
+def test_prod_surface_getter_counts_both_slash_forms_of_a_target_as_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """urllib.request turns an empty path into "/", so the repeat limit counts both forms together (#1980)."""
+    requested: list[str] = []
+
+    def _fetch(url: str, _timeout: float) -> tuple[int, str, str]:
+        requested.append(url)
+        if len(requested) > 8:
+            return 200, "", "late"
+        return 307, "http://app.invalid" if len(requested) % 2 else "http://app.invalid/", ""
+
+    monkeypatch.setattr(prod_surface, "_fetch_one", _fetch)
+    assert prod_surface.default_http_get()("http://app.invalid/start") == (307, "")
+    assert requested == ["http://app.invalid/start"] + ["http://app.invalid/"] * 4
+
+
+def test_prod_surface_fetch_reads_the_uri_header_when_there_is_no_location() -> None:
+    """urllib.request falls back to the URI header of a redirect (#1980)."""
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args: object) -> None:
+            return None
+
+        def do_GET(self) -> None:
+            self.send_response(302)
+            self.send_header("URI", "/login")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert prod_surface._fetch_one(f"http://127.0.0.1:{server.server_address[1]}/", 5.0) == (302, "/login", "")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
