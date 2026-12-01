@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from bisect import bisect_right
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -331,6 +332,14 @@ class IndexedFacts(dict[str, Any]):
     def __init__(self, payload: Mapping[str, Any]) -> None:
         super().__init__(payload)
         self._entry_cache: dict[tuple[str, str, str, bool, bool], tuple[_Datum, ...]] = {}
+        self._snapshot_cache: dict[
+            tuple[str, str, str, bool, bool], tuple[tuple[date, ...], tuple[dict[date, _Datum], ...]]
+        ] = {}
+        self._stmt_ends_cache: dict[str, tuple[tuple[date, ...], tuple[tuple[date | None, date | None], ...]]] = {}
+        self._headcount_cache: tuple[tuple[date, ...], tuple[tuple[Decimal, dict[str, Any], datetime], ...]] | None = (
+            None
+        )
+        self._headcount_loaded: bool = False
 
     def parsed_entries(
         self, taxonomy: str, concept: str, unit: str, *, allow_duration: bool, segmented_only: bool
@@ -352,21 +361,167 @@ class IndexedFacts(dict[str, Any]):
         self._entry_cache[cache_key] = result
         return result
 
+    def values_by_period_end(
+        self, taxonomy: str, concept: str, unit: str, cutoff: date, *, allow_duration: bool, segmented_only: bool
+    ) -> dict[date, _Datum]:
+        cache_key = (taxonomy, concept, unit, allow_duration, segmented_only)
+        cached = self._snapshot_cache.get(cache_key)
+        if cached is None:
+            entries = self.parsed_entries(
+                taxonomy, concept, unit, allow_duration=allow_duration, segmented_only=segmented_only
+            )
+            if not entries:
+                cached = ((), ())
+            else:
+                sorted_entries = sorted(entries, key=lambda datum: datum.filed)
+                filed_dates: list[date] = []
+                snapshots: list[dict[date, _Datum]] = []
+                working: dict[date, _Datum] = {}
+                idx = 0
+                total = len(sorted_entries)
+                while idx < total:
+                    filed_at = sorted_entries[idx].filed
+                    while idx < total and sorted_entries[idx].filed == filed_at:
+                        datum = sorted_entries[idx]
+                        _record_better_datum(working, datum.period_end, datum)
+                        idx += 1
+                    filed_dates.append(filed_at)
+                    snapshots.append(dict(working))
+                cached = (tuple(filed_dates), tuple(snapshots))
+            self._snapshot_cache[cache_key] = cached
+        filed_dates_t, snapshots_t = cached
+        if not filed_dates_t:
+            return {}
+        pos = bisect_right(filed_dates_t, cutoff) - 1
+        return {} if pos < 0 else snapshots_t[pos]
+
+    def statement_period_ends(self, ruleset: ConceptMappingRuleset, cutoff: date) -> tuple[date | None, date | None]:
+        cache_key = ruleset.content_sha256
+        cached = self._stmt_ends_cache.get(cache_key)
+        if cached is None:
+            records: list[tuple[date, date, bool]] = []
+            for item in _declared_concepts(ruleset, "total_assets"):
+                body = self.get("facts", {}).get(item.taxonomy, {}).get(item.concept, {})
+                for entries in body.get("units", {}).values():
+                    for entry in entries:
+                        form, filed_raw, end_raw = entry.get("form"), entry.get("filed"), entry.get("end")
+                        if (
+                            form not in STATEMENT_FORMS
+                            or entry.get("start") is not None
+                            or not filed_raw
+                            or not end_raw
+                        ):
+                            continue
+                        try:
+                            filed, end = date.fromisoformat(filed_raw), date.fromisoformat(end_raw)
+                        except ValueError:
+                            continue
+                        records.append((filed, end, form in ANNUAL_STATEMENT_FORMS))
+            if not records:
+                cached = ((), ())
+            else:
+                records.sort(key=lambda rec: rec[0])
+                filed_dates: list[date] = []
+                ends_prefix: list[tuple[date | None, date | None]] = []
+                latest: date | None = None
+                latest_annual: date | None = None
+                idx = 0
+                total = len(records)
+                while idx < total:
+                    filed_at = records[idx][0]
+                    while idx < total and records[idx][0] == filed_at:
+                        _, end, is_annual = records[idx]
+                        latest = end if latest is None else max(latest, end)
+                        if is_annual:
+                            latest_annual = end if latest_annual is None else max(latest_annual, end)
+                        idx += 1
+                    filed_dates.append(filed_at)
+                    ends_prefix.append((latest, latest_annual))
+                cached = (tuple(filed_dates), tuple(ends_prefix))
+            self._stmt_ends_cache[cache_key] = cached
+        filed_dates_t, ends_t = cached
+        if not filed_dates_t:
+            return None, None
+        pos = bisect_right(filed_dates_t, cutoff) - 1
+        return (None, None) if pos < 0 else ends_t[pos]
+
+    def companyfacts_headcount(self, cutoff: date) -> tuple[Decimal, dict[str, Any], datetime] | None:
+        if not self._headcount_loaded:
+            units = self.get("facts", {}).get("dei", {}).get("EntityNumberOfEmployees", {}).get("units", {})
+            records: list[tuple[date, date, str, str, Decimal]] = []
+            if isinstance(units, Mapping):
+                for unit_key in ("pure", "employees", "persons", "person"):
+                    entries = units.get(unit_key)
+                    if not isinstance(entries, Sequence):
+                        continue
+                    for entry in entries:
+                        if not isinstance(entry, Mapping):
+                            continue
+                        raw_val, raw_end, raw_filed = entry.get("val"), entry.get("end"), entry.get("filed")
+                        acc = str(entry.get("accn") or "").strip()
+                        form = str(entry.get("form") or "").strip()
+                        if raw_val is None or not raw_end or not raw_filed or not acc:
+                            continue
+                        try:
+                            end_dt = date.fromisoformat(str(raw_end)[:10])
+                            filed_dt = date.fromisoformat(str(raw_filed)[:10])
+                            val_dec = Decimal(str(raw_val))
+                        except (TypeError, ValueError):
+                            continue
+                        if val_dec <= 0 or val_dec != val_dec.to_integral_value():
+                            continue
+                        records.append((end_dt, filed_dt, acc, form, val_dec))
+            if records:
+                records.sort(key=lambda cand: cand[1])
+                filed_dates: list[date] = []
+                prefix: list[tuple[Decimal, dict[str, Any], datetime]] = []
+                best: tuple[date, date, str, str, Decimal] | None = None
+                idx = 0
+                total = len(records)
+                while idx < total:
+                    filed_at = records[idx][1]
+                    while idx < total and records[idx][1] == filed_at:
+                        cand = records[idx]
+                        if best is None or (cand[0], cand[1]) > (best[0], best[1]):
+                            best = cand
+                        idx += 1
+                    assert best is not None
+                    end_dt, best_filed, acc, form, val_dec = best
+                    filed_dates.append(filed_at)
+                    prefix.append(
+                        (
+                            val_dec,
+                            {
+                                "accession": acc,
+                                "form": form or "10-K",
+                                "filed": best_filed.isoformat(),
+                                "period_end": end_dt.isoformat(),
+                                "raw": f"companyfacts:dei:EntityNumberOfEmployees={int(val_dec)}",
+                            },
+                            knowable_instant(AsOfAxis.ACCESSION, best_filed),
+                        )
+                    )
+                self._headcount_cache = (tuple(filed_dates), tuple(prefix))
+            else:
+                self._headcount_cache = None
+            self._headcount_loaded = True
+        if self._headcount_cache is None:
+            return None
+        filed_dates_t, prefix_t = self._headcount_cache
+        pos = bisect_right(filed_dates_t, cutoff) - 1
+        return None if pos < 0 else prefix_t[pos]
+
 
 def annual_values_by_period_end(
     facts: dict[str, Any], taxonomy: str, concept: str, unit: str, cutoff: date
 ) -> dict[date, _Datum]:
     """Annual or instant values of one XBRL concept knowable at `cutoff`, keyed by period end."""
     if isinstance(facts, IndexedFacts):
-        values: dict[date, _Datum] = {}
-        for datum in facts.parsed_entries(taxonomy, concept, unit, allow_duration=True, segmented_only=False):
-            if datum.filed <= cutoff:
-                _record_better_datum(values, datum.period_end, datum)
-        return values
+        return facts.values_by_period_end(taxonomy, concept, unit, cutoff, allow_duration=True, segmented_only=False)
     entries = facts.get("facts", {}).get(taxonomy, {}).get(concept, {}).get("units", {}).get(unit)
     if not entries:
         return {}
-    values = {}
+    values: dict[date, _Datum] = {}
     for entry in entries:
         if _segment_key(entry, unit) is not None:
             continue
@@ -466,6 +621,8 @@ def _combined_cogs_and_services(facts: dict[str, Any], cutoff: date) -> dict[dat
 
 
 def _companyfacts_headcount(facts: dict[str, Any], cutoff: date) -> tuple[Decimal, dict[str, Any], datetime] | None:
+    if isinstance(facts, IndexedFacts):
+        return facts.companyfacts_headcount(cutoff)
     units = facts.get("facts", {}).get("dei", {}).get("EntityNumberOfEmployees", {}).get("units", {})
     if not isinstance(units, Mapping):
         return None
@@ -647,11 +804,10 @@ def _segmented_shares_datum(facts: dict[str, Any], ruleset: ConceptMappingRulese
     candidates: dict[date, _Datum] = {}
     for item in mapping.concepts:
         if isinstance(facts, IndexedFacts):
-            for datum in facts.parsed_entries(
-                item.taxonomy, item.concept, mapping.unit, allow_duration=False, segmented_only=True
-            ):
-                if datum.filed <= cutoff:
-                    _record_better_datum(candidates, datum.period_end, datum)
+            for end, datum in facts.values_by_period_end(
+                item.taxonomy, item.concept, mapping.unit, cutoff, allow_duration=False, segmented_only=True
+            ).items():
+                _record_better_datum(candidates, end, datum)
             continue
         entries = facts.get("facts", {}).get(item.taxonomy, {}).get(item.concept, {}).get("units", {}).get(mapping.unit)
         for entry in entries or ():
@@ -818,6 +974,8 @@ def _statement_period_ends(
     facts: Mapping[str, Any], ruleset: ConceptMappingRuleset, cutoff: date
 ) -> tuple[date | None, date | None]:
     """Newest balance-sheet date filed in any periodic statement and in an annual statement."""
+    if isinstance(facts, IndexedFacts):
+        return facts.statement_period_ends(ruleset, cutoff)
     latest: date | None = None
     latest_annual: date | None = None
     for item in _declared_concepts(ruleset, "total_assets"):
