@@ -180,31 +180,13 @@ def test_browser_check_uses_headless_shell_and_each_cell_fits_its_budget() -> No
 
 
 def test_prod_surface_manifest_timeout_outlasts_its_retry_window() -> None:
-    """The hook runner stops a check at its manifest timeout; prod_surface must end by itself first (#1973)."""
-    import inspect
-
+    """The hook runner stops a check at its manifest timeout; prod_surface must end by itself first (#1973, #1977)."""
     from truealpha_tools import prod_surface
 
-    late_requests: list[str] = []
-
-    def _never_ok(url: str) -> tuple[int, str]:
-        late_requests.append(url)
-        return 0, "timed out"
-
-    # With no retry window left, each request that the check still makes can use one full HTTP timeout.
-    problems = prod_surface.verify_prod_surface(
-        "https://app.invalid",
-        version_ref="v0.0.0",
-        http_get=_never_ok,
-        retry_timeout_seconds=0.0,
-        sleep_fn=lambda _seconds: None,
-        now_fn=lambda: 0.0,
-    )
-    assert problems and late_requests
-    http_timeout = inspect.signature(prod_surface.default_http_get).parameters["timeout"].default
-    slowest_run = prod_surface.DEFAULT_RETRY_TIMEOUT_SECONDS + len(late_requests) * http_timeout
+    # The check starts no request after its hard end: the retry window plus the margin that the code names.
+    hard_end = prod_surface.hard_end_seconds(prod_surface.DEFAULT_RETRY_TIMEOUT_SECONDS)
     check = next(row for row in _load_hooks().checks if row.id == "prod_surface")
-    assert check.timeout_seconds >= slowest_run, (check.timeout_seconds, slowest_run)
+    assert check.timeout_seconds >= hard_end, (check.timeout_seconds, hard_end)
 
 
 def test_checks_without_uv_sync_bootstrap_never_invoke_cold_uv_run() -> None:

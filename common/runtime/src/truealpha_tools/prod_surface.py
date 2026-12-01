@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import string
 import sys
 import time
 import urllib.error
@@ -18,33 +19,100 @@ HttpGet = Callable[[str], tuple[int, str]]
 # The data engine publishes its new git sha 50 to 85 s after the deploy command returns
 # (2026-11-30, PROD v3.2.81: the gate gave up after 48.7 s with the old sha; the new sha was
 # served within 35 s after that). The window must cover that with margin.
-# The hook runner stops this check at its `timeout_seconds` in runtime-hooks.manifest.json.
-# The window plus one HTTP timeout for each probed URL must fit in that timeout. Then the
-# check ends by itself and prints its mismatch message (#1973).
 DEFAULT_RETRY_TIMEOUT_SECONDS = 150.0
+# One HTTP request gets this timeout at most. A redirect hop is one request.
+HTTP_TIMEOUT_SECONDS = 15.0
+WEB_ROUTES = ("/", "/login")
+# After the retry window, /api/health and each web route can use one more HTTP timeout.
+HARD_END_MARGIN_SECONDS = (1 + len(WEB_ROUTES)) * HTTP_TIMEOUT_SECONDS
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_HTTP_SCHEMES = ("http", "https")
 
 
-def default_http_get(*, timeout: float = 15.0) -> HttpGet:
-    """Return a stdlib GET helper that follows redirects and returns (status, body)."""
+def hard_end_seconds(retry_timeout_seconds: float) -> float:
+    """Return the time from the start of the check to its hard end.
+
+    The default getter starts no request at or after the hard end. The socket timeout of
+    each request does not go past the hard end. A socket timeout limits the connect and
+    each read. It does not limit a slow name lookup or a response that comes in slow
+    parts, so the hard end is not a limit for the full run.
+    The hook runner stops this check at its `timeout_seconds` in
+    runtime-hooks.manifest.json. The hard end must fit in that timeout (#1973, #1977).
+    """
+    return max(0.0, retry_timeout_seconds) + HARD_END_MARGIN_SECONDS
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Report a redirect as a response. The getter follows it inside the time that is left."""
+
+    def redirect_request(self, *_args: object, **_kwargs: object) -> None:
+        return None
+
+
+def _fetch_one(url: str, timeout: float) -> tuple[int, str, str]:
+    """Send one GET and follow no redirect. Return (status, Location header, body)."""
+    req = urllib.request.Request(
+        url,
+        method="GET",
+        headers={"Accept": "application/json, text/html", "User-Agent": "truealpha-ops-audit/1.0"},
+    )
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout) as resp:
+            return int(resp.status), "", resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        return int(exc.code), exc.headers.get("Location") or "", exc.read().decode("utf-8", errors="replace")
+
+
+def default_http_get(
+    *,
+    timeout: float = HTTP_TIMEOUT_SECONDS,
+    hard_end: float | None = None,
+    now_fn: Callable[[], float] = time.monotonic,
+) -> HttpGet:
+    """Return a stdlib GET helper that follows redirects and returns (status, body).
+
+    Each request, a redirect hop included, gets a socket timeout of `timeout` at most and
+    of the time left to `hard_end` at most. `hard_end` is a time of `now_fn`. No request
+    starts at or after `hard_end`. A socket timeout limits the connect and each read, not
+    the full request. A transport error returns (0, reason).
+    """
 
     def _get(url: str) -> tuple[int, str]:
-        parsed = urllib.parse.urlparse(url)
-        if parsed.scheme not in ("http", "https"):
-            raise ValueError(f"unsupported URL scheme: {parsed.scheme!r}")
-        req = urllib.request.Request(
-            url,
-            method="GET",
-            headers={"Accept": "application/json, text/html", "User-Agent": "truealpha-ops-audit/1.0"},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-                return int(resp.status), resp.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as exc:
-            return int(exc.code), exc.read().decode("utf-8", errors="replace")
-        except urllib.error.URLError as exc:
-            return 0, str(exc.reason)
+        scheme = urllib.parse.urlparse(url).scheme
+        if scheme not in _HTTP_SCHEMES:
+            raise ValueError(f"unsupported URL scheme: {scheme!r}")
+        visits: dict[str, int] = {}
+        while True:
+            left = timeout if hard_end is None else min(timeout, hard_end - now_fn())
+            if left <= 0:
+                return 0, "no time left before the hard end of the check"
+            try:
+                status, location, body = _fetch_one(url, left)
+            except urllib.error.URLError as exc:
+                return 0, str(exc.reason)
+            except OSError as exc:  # A response timeout or a closed connection is not a URLError.
+                return 0, str(exc) or type(exc).__name__
+            if status not in _REDIRECT_STATUSES or not location:
+                break
+            # urllib.request quotes a redirect target in the same way before it follows it.
+            location = urllib.parse.quote(location, encoding="iso-8859-1", safe=string.punctuation)
+            target = urllib.parse.urljoin(url, location)
+            if urllib.parse.urlparse(target).scheme not in _HTTP_SCHEMES:
+                break
+            # The loop rule of urllib.request: it does not request one target more than
+            # `max_repeats` times, or more than `max_redirections` different targets.
+            if visits.get(target, 0) >= _NoRedirect.max_repeats or len(visits) >= _NoRedirect.max_redirections:
+                break
+            visits[target] = visits.get(target, 0) + 1
+            url = target
+        return status, body
 
     return _get
+
+
+def _http_problem(url: str, status: int, body: str) -> str:
+    """Name the URL. Status 0 means that no HTTP response came, so add the reason."""
+    return f"{url} returned HTTP {status}" + (f" ({body})" if status == 0 and body else "")
 
 
 def _matches_version_ref(actual: str, expected: str) -> bool:
@@ -59,7 +127,7 @@ def _probe_health_once(health_url: str, expected: str, getter: HttpGet) -> list[
     problems: list[str] = []
     status, body = getter(health_url)
     if status != 200:
-        return [f"{health_url} returned HTTP {status}"]
+        return [_http_problem(health_url, status, body)]
     try:
         payload = json.loads(body)
     except json.JSONDecodeError as exc:
@@ -93,8 +161,8 @@ def _probe_health_once(health_url: str, expected: str, getter: HttpGet) -> list[
 
 
 def _probe_web_route_once(url: str, getter: HttpGet) -> list[str]:
-    page_status, _ = getter(url)
-    return [] if page_status == 200 else [f"{url} returned HTTP {page_status}"]
+    status, body = getter(url)
+    return [] if status == 200 else [_http_problem(url, status, body)]
 
 
 def _poll_until_clear(
@@ -125,13 +193,19 @@ def verify_prod_surface(
     sleep_fn: Callable[[float], None] = time.sleep,
     now_fn: Callable[[], float] = time.monotonic,
 ) -> list[str]:
-    """Verify /api/health metadata and Next.js SSR / and /login endpoints."""
+    """Verify /api/health metadata and Next.js SSR / and /login endpoints.
+
+    The poll ends with the retry window. The default getter starts no request at or after
+    the hard end (`hard_end_seconds`), and the socket timeout of each request does not go
+    past it. An injected `http_get` controls its own time.
+    """
     base = app_url.strip().rstrip("/")
     if not base:
         return ["APP_URL is required"]
-    getter = http_get or default_http_get()
     expected = version_ref.strip()
-    deadline = now_fn() + max(0.0, retry_timeout_seconds)
+    start = now_fn()
+    deadline = start + max(0.0, retry_timeout_seconds)
+    getter = http_get or default_http_get(hard_end=start + hard_end_seconds(retry_timeout_seconds), now_fn=now_fn)
 
     problems = _poll_until_clear(
         partial(_probe_health_once, f"{base}/api/health", expected, getter),
@@ -141,7 +215,7 @@ def verify_prod_surface(
         sleep_fn=sleep_fn,
     )
 
-    for path in ("/", "/login"):
+    for path in WEB_ROUTES:
         url = f"{base}{path}"
         problems.extend(
             _poll_until_clear(

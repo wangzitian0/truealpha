@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import json
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import urllib.request
+from collections.abc import Callable
+from functools import partial
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 
 import pytest
-from truealpha_tools.prod_surface import main, verify_prod_surface
+from truealpha_tools import prod_surface
+from truealpha_tools.prod_surface import default_http_get, main, verify_prod_surface
 
 pytestmark = pytest.mark.gate
 
@@ -160,8 +164,10 @@ def test_prod_surface_default_urllib_follows_root_redirect_to_login() -> None:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        rc = main(["--app-url", f"http://127.0.0.1:{server.server_port}", "--version-ref", "v0.3.8"])
-        assert rc == 0
+        base = f"http://127.0.0.1:{server.server_port}"
+        assert main(["--app-url", base, "--version-ref", "v0.3.8"]) == 0
+        # The getter follows the redirect itself: one request reports it and stops (#1977).
+        assert prod_surface._fetch_one(f"{base}/", 5.0) == (307, "/login", "")
     finally:
         server.shutdown()
         server.server_close()
@@ -309,3 +315,154 @@ def test_prod_surface_cli_default_uses_the_shared_retry_window(monkeypatch: pyte
     monkeypatch.setattr(prod_surface, "verify_prod_surface", _verify)
     assert prod_surface.main(["--app-url", "https://truealpha.club"]) == 0
     assert seen["timeout"] == prod_surface.DEFAULT_RETRY_TIMEOUT_SECONDS
+
+
+def test_prod_surface_ends_by_its_hard_end_when_redirect_hops_answer_slowly(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each hop answers 0.25 s inside the HTTP timeout and `/` redirects twice (#1977).
+
+    With a 15 s HTTP timeout, a 150 s window and no hard end, the run takes 215.75 s.
+    On this fake clock a request ends at its socket timeout at the latest.
+    """
+    base = "https://app.invalid"
+    hop_seconds = prod_surface.HTTP_TIMEOUT_SECONDS - 0.25
+    clock = [0.0]
+    requests: list[tuple[float, float, str]] = []
+    routes = {
+        f"{base}/api/health": (200, "", _healthy_payload(data_engine_git_sha="v0.3.7")),
+        f"{base}/": (307, "/en", ""),
+        f"{base}/en": (307, "/en/login", ""),
+        f"{base}/en/login": (503, "", "starting"),
+        f"{base}/login": (503, "", "starting"),
+    }
+
+    def _slow_hop(url: str, timeout: float) -> tuple[int, str, str]:
+        requests.append((clock[0], timeout, url))
+        if timeout < hop_seconds:
+            clock[0] += timeout
+            raise TimeoutError("timed out")
+        clock[0] += hop_seconds
+        return routes[url]
+
+    def _sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    monkeypatch.setattr(prod_surface, "_fetch_one", _slow_hop)
+    monkeypatch.setattr(
+        prod_surface,
+        "verify_prod_surface",
+        partial(verify_prod_surface, sleep_fn=_sleep, now_fn=lambda: clock[0]),
+    )
+    rc = main(["--app-url", base, "--version-ref", "v0.3.8"])
+
+    hard_end = prod_surface.hard_end_seconds(prod_surface.DEFAULT_RETRY_TIMEOUT_SECONDS)
+    assert rc == 1
+    assert clock[0] <= hard_end, (clock[0], hard_end)
+    assert f"{base}/en/login" in [url for _, _, url in requests], requests
+    assert all(start < hard_end and timeout <= hard_end - start for start, timeout, _ in requests), requests
+    err = capsys.readouterr().err
+    for path in ("/api/health", "/", "/login"):
+        assert f"prod_surface check failed: {base}{path} " in err, err
+
+
+def test_prod_surface_response_timeout_is_a_failed_probe_that_the_poll_retries() -> None:
+    """A response timeout raises TimeoutError, not URLError. It must not end the check with a traceback (#1977)."""
+    release = threading.Event()
+    hang_next_health = [True]
+    health_requests: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_: object) -> None:
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            body = b"<html>ok</html>"
+            if self.path == "/api/health":
+                health_requests.append(self.path)
+                if hang_next_health[0]:
+                    hang_next_health[0] = False
+                    release.wait(5.0)  # No response comes inside the getter timeout.
+                    return
+                body = _healthy_payload().encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    getter = default_http_get(timeout=0.3)
+    try:
+        problems = verify_prod_surface(base, version_ref="v0.3.8", http_get=getter)
+        assert len(problems) == 1, problems
+        assert problems[0].startswith(f"{base}/api/health returned HTTP 0 (") and "timed out" in problems[0], problems
+
+        hang_next_health[0] = True
+        problems = verify_prod_surface(
+            base,
+            version_ref="v0.3.8",
+            http_get=getter,
+            retry_timeout_seconds=5.0,
+            retry_interval_seconds=0.0,
+        )
+        assert problems == []
+        assert len(health_requests) == 3
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize(
+    ("location_of", "permitted_requests"),
+    [
+        # One target redirects to itself: urllib.request stops before the 5th redirect to it.
+        (lambda _count: "/same", urllib.request.HTTPRedirectHandler.max_repeats + 1),
+        # Each response names a new target: urllib.request stops before the 11th target.
+        (lambda count: f"/hop{count}", urllib.request.HTTPRedirectHandler.max_redirections + 1),
+    ],
+)
+def test_prod_surface_getter_stops_a_redirect_loop_by_the_urllib_rule(
+    monkeypatch: pytest.MonkeyPatch, location_of: Callable[[int], str], permitted_requests: int
+) -> None:
+    """A server that answers 200 one redirect after the urllib.request limit gets the redirect status (#1977)."""
+    requested: list[str] = []
+
+    def _fetch(url: str, _timeout: float) -> tuple[int, str, str]:
+        requested.append(url)
+        if len(requested) > permitted_requests:
+            return 200, "", "late"
+        return 307, location_of(len(requested)), ""
+
+    monkeypatch.setattr(prod_surface, "_fetch_one", _fetch)
+    assert default_http_get()("https://app.invalid/same") == (307, "")
+    assert len(requested) == permitted_requests
+
+
+@pytest.mark.parametrize(
+    ("status", "followed"), [(301, True), (302, True), (303, True), (307, True), (308, True), (300, False)]
+)
+def test_prod_surface_getter_follows_the_redirect_statuses_that_urllib_follows(
+    monkeypatch: pytest.MonkeyPatch, status: int, followed: bool
+) -> None:
+    base = "https://app.invalid"
+    routes = {f"{base}/": (status, "/login", ""), f"{base}/login": (200, "", "ok")}
+    monkeypatch.setattr(prod_surface, "_fetch_one", lambda url, _timeout: routes[url])
+    assert default_http_get()(f"{base}/") == ((200, "ok") if followed else (status, ""))
+
+
+def test_prod_surface_getter_does_not_request_a_redirect_target_of_another_scheme(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requested: list[str] = []
+
+    def _fetch(url: str, _timeout: float) -> tuple[int, str, str]:
+        requested.append(url)
+        return 307, "ftp://files.invalid/x", ""
+
+    monkeypatch.setattr(prod_surface, "_fetch_one", _fetch)
+    assert default_http_get()("https://app.invalid/") == (307, "")
+    assert requested == ["https://app.invalid/"]
