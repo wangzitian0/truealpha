@@ -76,6 +76,7 @@ jobs:
               - '.github/workflows/ci-python.yml'
               - '.github/workflows/ci-required.yml'
               - '.github/actions/**'
+              - 'scripts/**'
               # dagster_liveness below must stay a SUBSET of this list: otherwise a docker-compose-only change can set
               # dagster_liveness true while ci-python.yml — and the liveness job
               # inside it — never runs at all, since `python` below gates the call.
@@ -114,6 +115,7 @@ jobs:
               - '.github/workflows/ci-python.yml'
               - '.github/workflows/ci-required.yml'
               - '.github/actions/**'
+              - 'scripts/**'
               - 'docker-compose.yml'
               - 'tools/**'
             web:
@@ -125,6 +127,7 @@ jobs:
               - 'common/runtime/**'
               - 'db/**'
               - '.github/actions/**'
+              - 'scripts/**'
               - '.github/workflows/ci-web.yml'
               - '.github/workflows/ci-required.yml'
             # Positive build-infrastructure inputs without `!` entries (#1412, #1647): app source,

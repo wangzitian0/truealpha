@@ -38,7 +38,7 @@ jobs:
       - uses: ./.github/actions/setup-uv
         with:
           enable-cache: true
-      - run: uv sync --all-packages --frozen
+      - run: scripts/ci_retry_uv.sh --all-packages --frozen
       - run: make lint
       - run: make typecheck-python
       - run: make contract-conformance
@@ -71,7 +71,7 @@ jobs:
       - uses: ./.github/actions/setup-uv
         with:
           enable-cache: true
-      - run: uv sync --all-packages --frozen
+      - run: scripts/ci_retry_uv.sh --all-packages --frozen
       # The compose `s3` service is the one pin of the local and CI S3 engine (RustFS, the
       # engine of the infra2 platform service). `--wait` blocks on its healthcheck.
       - name: Start S3
@@ -140,7 +140,7 @@ jobs:
       - uses: ./.github/actions/setup-uv
         with:
           enable-cache: true
-      - run: uv sync --all-packages --frozen
+      - run: scripts/ci_retry_uv.sh --all-packages --frozen
       - name: Apply the migration chain
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/truealpha
@@ -228,7 +228,7 @@ jobs:
       - uses: ./.github/actions/setup-uv
         with:
           enable-cache: true
-      - run: uv sync --package truealpha-data-engine --frozen
+      - run: scripts/ci_retry_uv.sh --package truealpha-data-engine --frozen
       - name: Apply the migration chain
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/truealpha

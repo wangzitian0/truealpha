@@ -78,7 +78,7 @@ jobs:
       - uses: ./.github/actions/setup-uv
         with:
           enable-cache: true
-      - run: uv sync --package truealpha-llm-service --frozen
+      - run: scripts/ci_retry_uv.sh --package truealpha-llm-service --frozen
         working-directory: .
       - uses: oven-sh/setup-bun@v2
       - name: Cache bun install
