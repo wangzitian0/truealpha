@@ -267,3 +267,45 @@ def test_prod_surface_fails_closed_after_retry_timeout_on_persistent_mismatch() 
     )
     assert any("data_engine_git_sha='v0.3.26'" in p for p in problems), problems
     assert sleeps == [3.0, 2.0]
+
+
+def test_prod_surface_default_retry_window_covers_measured_data_engine_convergence() -> None:
+    """PROD v3.2.81 (2026-11-30): the data engine served the new sha 50 to 85 s after deploy."""
+    from truealpha_tools.prod_surface import DEFAULT_RETRY_TIMEOUT_SECONDS
+
+    base = "https://truealpha.club"
+    clock = [0.0]
+
+    def _sleep(sec: float) -> None:
+        clock[0] += sec
+
+    def _get(url: str) -> tuple[int, str]:
+        if url == f"{base}/api/health":
+            de_sha = "v0.3.32" if clock[0] >= 85.0 else "v0.3.28"
+            return 200, _healthy_payload(version="v0.3.32", git_sha="v0.3.32", data_engine_git_sha=de_sha)
+        return 200, "<html></html>"
+
+    assert DEFAULT_RETRY_TIMEOUT_SECONDS >= 120.0
+    problems = verify_prod_surface(
+        base,
+        version_ref="v0.3.32",
+        http_get=_get,
+        retry_timeout_seconds=DEFAULT_RETRY_TIMEOUT_SECONDS,
+        sleep_fn=_sleep,
+        now_fn=lambda: clock[0],
+    )
+    assert problems == []
+
+
+def test_prod_surface_cli_default_uses_the_shared_retry_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    from truealpha_tools import prod_surface
+
+    seen: dict[str, float] = {}
+
+    def _verify(app_url: str, **kwargs: object) -> list[str]:
+        seen["timeout"] = float(kwargs["retry_timeout_seconds"])  # type: ignore[arg-type]
+        return []
+
+    monkeypatch.setattr(prod_surface, "verify_prod_surface", _verify)
+    assert prod_surface.main(["--app-url", "https://truealpha.club"]) == 0
+    assert seen["timeout"] == prod_surface.DEFAULT_RETRY_TIMEOUT_SECONDS
