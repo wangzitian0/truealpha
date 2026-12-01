@@ -97,13 +97,10 @@ jobs:
           set -eu
           # #580: a second database, migrated identically and left empty, so
           # the browser suite can walk the absent-state branch of every surface.
-          # The loop is over DATABASES; the chain itself is applied by the one
-          # applier every call site shares (#984).
-          createdb -h localhost -U postgres truealpha_empty
-          for db in truealpha truealpha_empty; do
-            echo "== $db"
-            DATABASE_URL="postgresql://postgres:postgres@localhost:5432/$db" sh db/apply_migrations.sh
-          done
+          # Migrate once via db/apply_migrations.sh (#984), then clone the empty template
+          # before seeding truealpha (#1982).
+          DATABASE_URL="postgresql://postgres:postgres@localhost:5432/truealpha" sh db/apply_migrations.sh
+          psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE truealpha_empty TEMPLATE truealpha;"
       - run: bun run build
 
       # #494 criterion 1: the frozen route tree, walked in a real browser, on
@@ -123,14 +120,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('apps/app-web/bun.lock', 'apps/app-web/bun.lockb', 'apps/app-web/package.json') }}
+          key: playwright-chromium-shell-${{ runner.os }}-${{ hashFiles('apps/app-web/bun.lock', 'apps/app-web/bun.lockb', 'apps/app-web/package.json') }}
       # No --with-deps (#1843): the ubuntu-24.04 image holds every library of
       # the headless shell; apt only added fonts and upgraded mesa. The staging
       # hook installs the same way, so a cache miss and a cache hit walk on the
       # same OS packages.
       - name: Install chromium for the walk-tree suite
         if: steps.chromium_cache.outputs.cache-hit != 'true'
-        run: bunx playwright install chromium
+        run: bunx playwright install --only-shell chromium
       # The seed is about what the walk COVERS, not about whether it passes —
       # measured, not assumed. On a migrated database with principals but no
       # mart rows the suite is green (11/11), because every research surface
@@ -176,7 +173,6 @@ jobs:
       # branch from the summary without opening a log.
       - name: Walk the live route tree in a browser (populated and empty)
         env:
-          APP_URL: http://127.0.0.1:3000
           TA_EMAIL: admin@e2e.invalid
           # #371: the member pass. Both principals are seeded with the same
           # throwaway password, so one TA_PASSWORD covers both identities.
@@ -184,60 +180,76 @@ jobs:
         run: |
           set -euo pipefail
           cp -r .next/static .next/standalone/.next/static
-          # Set once, updated per iteration: with `set -e`, a failure between
-          # starting a server and the explicit kill — the readiness curl below is
-          # the reachable one — would otherwise leave it holding port 3000, and
-          # the NEXT iteration would fail to bind for a reason unrelated to what
-          # it walks. The trap the single-state version had was lost in the
-          # conversion to a loop (review).
-          server_pid=""
-          backend_pid=""
+          pids=""
           cleanup() {
-            if [ -n "${server_pid:-}" ]; then kill -TERM -"${server_pid}" "${server_pid}" 2>/dev/null || true; fi
-            if [ -n "${backend_pid:-}" ]; then kill -TERM -"${backend_pid}" "${backend_pid}" 2>/dev/null || true; fi
+            for pid in $pids; do
+              kill -TERM -"$pid" "$pid" 2>/dev/null || true
+            done
+            pkill -TERM -f "llm_service.main:app|.next/standalone/server.js" 2>/dev/null || true
           }
           trap cleanup EXIT
           SESSION_SECRET="$(openssl rand -hex 32)"
-          for state in populated empty; do
-            database=truealpha
-            [ "$state" = empty ] && database=truealpha_empty
-            echo "::group::walk against the ${state} database"
+
+          for pair in "truealpha:8000" "truealpha_empty:8001"; do
+            IFS=: read -r database api_port <<<"$pair"
             (
               cd "${GITHUB_WORKSPACE}" && \
               ENVIRONMENT=ci SECRET_KEY="$SESSION_SECRET" DATABASE_URL="postgresql://postgres:postgres@localhost:5432/${database}" \
-                exec setsid uv run --package truealpha-llm-service uvicorn llm_service.main:app --host 127.0.0.1 --port 8000
+                exec setsid uv run --package truealpha-llm-service uvicorn llm_service.main:app --host 127.0.0.1 --port "$api_port"
             ) &
-            backend_pid=$!
-            for _ in $(seq 1 30); do
-              curl -fsS -o /dev/null "http://127.0.0.1:8000/health" && break
-              sleep 1
-            done
-            curl -fsS -o /dev/null "http://127.0.0.1:8000/health"
-            setsid env LLM_SERVICE_URL="http://127.0.0.1:8000" NODE_ENV=production \
-              NEXT_TELEMETRY_DISABLED=1 HOSTNAME=127.0.0.1 PORT=3000 \
-              node .next/standalone/server.js &
-            server_pid=$!
-            for _ in $(seq 1 60); do
-              curl -fsS -o /dev/null "$APP_URL/login" && break
-              sleep 1
-            done
-            curl -fsS -o /dev/null "$APP_URL/login"
-            if ! TA_PASSWORD="$E2E_PASSWORD" TA_DATA_STATE="$state" node e2e/walk-tree.mjs; then
-              echo "::error::the walk failed against the ${state} database."
-              cleanup
-              exit 1
-            fi
-            cleanup
-            wait "$server_pid" "$backend_pid" 2>/dev/null || true
-            for _ in $(seq 1 15); do
-              if ! curl -fsS -o /dev/null "http://127.0.0.1:8000/health" && ! curl -fsS -o /dev/null "$APP_URL/login"; then
-                break
-              fi
-              sleep 1
-            done
-            ! curl -fsS -o /dev/null "http://127.0.0.1:8000/health"
-            ! curl -fsS -o /dev/null "$APP_URL/login"
-            server_pid=""
-            backend_pid=""
-            echo "::endgroup::"
+            pids="$pids $!"
           done
+
+          for api_port in 8000 8001; do
+            for _ in $(seq 1 30); do
+              curl -fsS -o /dev/null "http://127.0.0.1:${api_port}/health" && break
+              sleep 1
+            done
+            curl -fsS -o /dev/null "http://127.0.0.1:${api_port}/health"
+          done
+
+          for pair in "8000:3000" "8001:3001"; do
+            IFS=: read -r api_port web_port <<<"$pair"
+            setsid env LLM_SERVICE_URL="http://127.0.0.1:${api_port}" NODE_ENV=production \
+              NEXT_TELEMETRY_DISABLED=1 HOSTNAME=127.0.0.1 PORT="$web_port" \
+              node .next/standalone/server.js &
+            pids="$pids $!"
+          done
+
+          for web_port in 3000 3001; do
+            for _ in $(seq 1 60); do
+              curl -fsS -o /dev/null "http://127.0.0.1:${web_port}/login" && break
+              sleep 1
+            done
+            curl -fsS -o /dev/null "http://127.0.0.1:${web_port}/login"
+          done
+
+          pop_log="$(mktemp)"
+          emp_log="$(mktemp)"
+          APP_URL="http://127.0.0.1:3000" TA_PASSWORD="$E2E_PASSWORD" TA_DATA_STATE=populated \
+            node e2e/walk-tree.mjs >"$pop_log" 2>&1 &
+          pop_walk=$!
+          APP_URL="http://127.0.0.1:3001" TA_PASSWORD="$E2E_PASSWORD" TA_DATA_STATE=empty \
+            node e2e/walk-tree.mjs >"$emp_log" 2>&1 &
+          emp_walk=$!
+
+          pop_rc=0
+          wait "$pop_walk" || pop_rc=$?
+          emp_rc=0
+          wait "$emp_walk" || emp_rc=$?
+
+          echo "::group::walk against the populated database"
+          cat "$pop_log"
+          echo "::endgroup::"
+          echo "::group::walk against the empty database"
+          cat "$emp_log"
+          echo "::endgroup::"
+          rm -f "$pop_log" "$emp_log"
+
+          if [ "$pop_rc" -ne 0 ]; then
+            echo "::error::the walk failed against the populated database."
+          fi
+          if [ "$emp_rc" -ne 0 ]; then
+            echo "::error::the walk failed against the empty database."
+          fi
+          [ "$pop_rc" -eq 0 ] && [ "$emp_rc" -eq 0 ]

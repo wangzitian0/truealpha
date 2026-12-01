@@ -79,11 +79,11 @@ def test_ci_python_shards_cover_all_tests_and_isolate_s3() -> None:
 
 EXPECTED_CELL_CHECKS = {
     "preview.operation": ["smoke"],
-    "preview.post": ["health", "walk_tree"],
+    "preview.post": ["walk_tree"],
     "staging.operation": ["smoke"],
-    "staging.post": ["health", "walk_tree"],
+    "staging.post": ["walk_tree"],
     "prod.operation": ["smoke"],
-    "prod.post": ["health", "prod_surface"],
+    "prod.post": ["prod_surface"],
     "scheduled_audit": ["nightly_verdicts"],
 }
 
@@ -197,17 +197,18 @@ def test_checks_without_uv_sync_bootstrap_never_invoke_cold_uv_run() -> None:
         if "uv sync" not in (check.bootstrap or ""):
             assert "uv run" not in cmd, f"{check.id} invokes `uv run` without `uv sync` bootstrap: {cmd}"
 
-    prod_surface = next(row for row in hooks.checks if row.id == "prod_surface")
-    res = subprocess.run(
-        ["sh", "-c", f"{prod_surface.argv[-1]} --help"],
-        cwd=REPO_ROOT,
-        env={"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin", "PYTHONSAFEPATH": "1"},
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert res.returncode == 0, res.stderr
-    assert "prod_surface" in res.stdout
+    for check_id in ("prod_surface", "nightly_verdicts"):
+        row = next(r for r in hooks.checks if r.id == check_id)
+        res = subprocess.run(
+            ["sh", "-c", f"{row.argv[-1]} --help"],
+            cwd=REPO_ROOT,
+            env={"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin", "PYTHONSAFEPATH": "1"},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert res.returncode == 0, res.stderr
+        assert check_id in res.stdout
 
 
 def test_tag_and_main_runs_of_one_commit_do_not_cancel_each_other() -> None:
@@ -253,16 +254,21 @@ def test_a_tag_push_promotes_and_never_builds_and_push_builds_once() -> None:
     assert "inputs.promote" in images["promote"]["if"]
 
     build_steps = images["build"]["steps"]
-    candidate_build = next(s for s in build_steps if s.get("name", "").startswith("Build and push candidate"))
+    local_build_idx = next(i for i, s in enumerate(build_steps) if s.get("name") == "Build ${{ matrix.image }}")
+    candidate_build_idx = next(
+        i for i, s in enumerate(build_steps) if s.get("name", "").startswith("Build and push candidate")
+    )
+    assert local_build_idx < candidate_build_idx
+    pr_build = build_steps[local_build_idx]
+    assert pr_build["with"]["push"] is False
+    assert pr_build["with"]["load"] is True
+    candidate_build = build_steps[candidate_build_idx]
     assert candidate_build["with"]["push"] is True
     assert candidate_build["with"]["provenance"] == "mode=max"
     assert candidate_build["with"]["sbom"] is True
-    pr_build = next(s for s in build_steps if s.get("name") == "Build ${{ matrix.image }}")
-    assert pr_build["with"]["push"] is False
-    assert pr_build["with"]["load"] is True
     build_runs = "\n".join(str(s.get("run", "")) for s in build_steps)
     assert ":ci-sha-" in build_runs
-    assert "docker pull" in build_runs
+    assert "docker pull" not in build_runs
 
     publish_steps = images["publish"]["steps"]
     assert not [s for s in publish_steps if "build-push-action" in str(s.get("uses", ""))]
@@ -323,6 +329,13 @@ def test_pr_image_filters_are_scoped_and_ci_web_and_python_use_speedups() -> Non
     ci_python = yaml.safe_load((WORKFLOWS / "ci-python.yml").read_text(encoding="utf-8"))
     shard_run = "\n".join(str(s.get("run", "")) for s in ci_python["jobs"]["test-deps-smoke"]["steps"])
     assert "os.path.getsize" in shard_run
+    assert "max(0.25" in shard_run
+
+    ci_web_browser_steps = ci_web["jobs"]["browser"]["steps"]
+    ci_web_runs = "\n".join(str(s.get("run", "")) for s in ci_web_browser_steps)
+    assert "--only-shell" in ci_web_runs
+    assert "TEMPLATE truealpha" in ci_web_runs
+    assert "8001" in ci_web_runs and "3001" in ci_web_runs
 
 
 def test_python_test_durations_seed_and_lpt_sharding() -> None:
@@ -381,7 +394,9 @@ def test_python_test_durations_seed_and_lpt_sharding() -> None:
         assert set(flattened) == expected_files
         assert not (set(flattened) & s3_declared)
 
-        weights = {p: float(durations.get(p, (REPO_ROOT / p).stat().st_size / 1000.0)) for p in expected_files}
+        weights = {
+            p: max(0.25, float(durations.get(p, (REPO_ROOT / p).stat().st_size / 1000.0))) for p in expected_files
+        }
         shard_loads = [sum(weights[p] for p in shard) for shard in shards]
         assert max(shard_loads) - min(shard_loads) <= max(weights.values()) + 1e-9
 

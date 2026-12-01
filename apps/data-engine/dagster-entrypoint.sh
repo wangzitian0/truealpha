@@ -25,4 +25,23 @@ export DAGSTER_POSTGRES_URL="${DATABASE_URL}?options=-csearch_path%3Ddagster"
 # A failure exits non-zero here, so "set -e" stops the script before "exec".
 python -c "from infra2_sdk.config import assert_env; assert_env('apps/data-engine/required-env.generated.json', require_injected=True)"
 
+# Persist boot identity immediately so /api/health sees the new data-engine SHA without waiting
+# 50-85s for a Dagster sensor tick (#1982). Fail soft if DB is unreachable or not migrated yet.
+python -c "
+import os, sys
+git_sha = (os.environ.get('GIT_COMMIT_SHA') or '').strip()
+db_url = (os.environ.get('DATABASE_URL') or '').strip()
+if git_sha and db_url:
+    image_digest = (os.environ.get('IMAGE_DIGEST') or '').strip()
+    try:
+        import psycopg
+        with psycopg.connect(db_url, connect_timeout=3, autocommit=True) as conn:
+            conn.execute(
+                'insert into ops.data_engine_boot_heartbeats (git_sha, image_digest) values (%s, %s)',
+                (git_sha, image_digest),
+            )
+    except Exception as exc:
+        print(f'warning: could not record data-engine boot heartbeat: {type(exc).__name__}', file=sys.stderr)
+" || true
+
 exec "$@"
