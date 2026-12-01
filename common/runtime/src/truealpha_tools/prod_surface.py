@@ -18,7 +18,10 @@ HttpGet = Callable[[str], tuple[int, str]]
 # The data engine publishes its new git sha 50 to 85 s after the deploy command returns
 # (2026-11-30, PROD v3.2.81: the gate gave up after 48.7 s with the old sha; the new sha was
 # served within 35 s after that). The window must cover that with margin.
-DEFAULT_RETRY_TIMEOUT_SECONDS = 180.0
+# The hook runner stops this check at its `timeout_seconds` in runtime-hooks.manifest.json.
+# The window plus one HTTP timeout for each probed URL must fit in that timeout. Then the
+# check ends by itself and prints its mismatch message (#1973).
+DEFAULT_RETRY_TIMEOUT_SECONDS = 150.0
 
 
 def default_http_get(*, timeout: float = 15.0) -> HttpGet:

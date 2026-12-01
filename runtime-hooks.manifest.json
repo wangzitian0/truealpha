@@ -116,7 +116,7 @@
       ],
       "writes": false,
       "accepts_scale": false,
-      "timeout_seconds": 60,
+      "timeout_seconds": 210,
       "cells": {
         "remove": {
           "preview.post": {
