@@ -317,6 +317,174 @@ def test_prod_surface_cli_default_uses_the_shared_retry_window(monkeypatch: pyte
     assert seen["timeout"] == prod_surface.DEFAULT_RETRY_TIMEOUT_SECONDS
 
 
+def test_prod_surface_accepts_boot_persisted_sha_immediately_without_sleeping() -> None:
+    """When boot heartbeat already persisted the SHA, the first poll passes with zero wait (#1982)."""
+    base = "https://truealpha.club"
+    sleeps: list[float] = []
+    getter = _fake_http(
+        {
+            f"{base}/api/health": (
+                200,
+                _healthy_payload(version="abc1234", git_sha="abc1234567", data_engine_git_sha="abc1234567"),
+            ),
+            f"{base}/": (200, "<html></html>"),
+            f"{base}/login": (200, "<html></html>"),
+        }
+    )
+    problems = verify_prod_surface(
+        base,
+        version_ref="abc1234",
+        http_get=getter,
+        retry_timeout_seconds=150.0,
+        sleep_fn=sleeps.append,
+    )
+    assert problems == []
+    assert sleeps == []
+
+
+def test_prod_surface_check_auth_mcp_requires_credentials() -> None:
+    base = "https://truealpha.club"
+    getter = _fake_http(
+        {
+            f"{base}/api/health": (200, _healthy_payload()),
+            f"{base}/": (200, "<html></html>"),
+            f"{base}/login": (200, "<html></html>"),
+        }
+    )
+    problems = verify_prod_surface(base, version_ref="v0.3.8", http_get=getter, check_auth_mcp=True)
+    assert any("TA_EMAIL and TA_PASSWORD are required" in p for p in problems), problems
+
+
+def test_prod_surface_verifies_api_login_and_mcp_initialize_via_http(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen_auth_bodies: list[dict[str, object]] = []
+    seen_mcp_headers: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_: object) -> None:
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/api/health":
+                body = _healthy_payload().encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/api/v1/auth/session":
+                authed = "truealpha_session=tok123" in (self.headers.get("Cookie") or "")
+                body = json.dumps({"authenticated": authed}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            body = b"<html>ok</html>"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            if self.path == "/api/v1/auth/login":
+                payload = json.loads(raw.decode("utf-8"))
+                seen_auth_bodies.append(payload)
+                if payload.get("email") == "ops@example.com" and payload.get("password") == "secret-pw":
+                    body = json.dumps(
+                        {
+                            "ok": True,
+                            "principal_id": "principal:ops",
+                            "tenant_id": "t1",
+                            "principal_kind": "administrator",
+                        }
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Set-Cookie", "truealpha_session=tok123; HttpOnly; Path=/")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(401)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self.path == "/api/mcp/":
+                authz = self.headers.get("Authorization", "")
+                seen_mcp_headers.append(authz)
+                if authz != "Bearer mcp-secret-123":
+                    body = json.dumps({"error": "invalid_token"}).encode("utf-8")
+                    self.send_response(401)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}).encode(
+                    "utf-8"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("mcp-session-id", "sess-1")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setenv("TA_EMAIL", "ops@example.com")
+        monkeypatch.setenv("TA_PASSWORD", "secret-pw")
+        monkeypatch.setenv("MCP_BEARER_TOKEN", "mcp-secret-123")
+        assert main(["--app-url", base, "--version-ref", "v0.3.8"]) == 0
+        assert seen_auth_bodies == [{"email": "ops@example.com", "password": "secret-pw"}]
+        assert seen_mcp_headers == ["", "Bearer mcp-secret-123"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_prod_surface_fails_closed_when_mcp_open_or_login_rejected(capsys: pytest.CaptureFixture[str]) -> None:
+    base = "https://truealpha.club"
+    getter = _fake_http(
+        {
+            f"{base}/api/health": (200, _healthy_payload()),
+            f"{base}/": (200, "<html></html>"),
+            f"{base}/login": (200, "<html></html>"),
+        }
+    )
+
+    def _bad_requester(
+        method: str, url: str, headers: dict[str, str], _body: bytes | None
+    ) -> tuple[int, dict[str, str], str]:
+        if url.endswith("/api/v1/auth/login"):
+            return 401, {}, '{"detail":"invalid_credentials"}'
+        if url.endswith("/api/mcp/"):
+            return 200, {}, '{"result":{"protocolVersion":"2025-06-18"}}'
+        raise AssertionError(f"unexpected request {method} {url} {headers}")
+
+    problems = verify_prod_surface(
+        base,
+        version_ref="v0.3.8",
+        http_get=getter,
+        auth_email="ops@example.com",
+        auth_password="super-secret-password",
+        http_request=_bad_requester,
+    )
+    assert any("/api/v1/auth/login returned HTTP 401" in p for p in problems), problems
+    assert any("unauthenticated initialize returned HTTP 200" in p for p in problems), problems
+    assert all("super-secret-password" not in p for p in problems), problems
+    assert capsys.readouterr().err == ""
+
+
 def test_prod_surface_ends_by_its_hard_end_when_redirect_hops_answer_slowly(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

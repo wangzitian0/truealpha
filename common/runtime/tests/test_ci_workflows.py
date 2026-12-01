@@ -325,8 +325,14 @@ def test_pr_image_filters_are_scoped_and_ci_web_and_python_use_speedups() -> Non
     for job_name in ("check", "browser"):
         steps = ci_web["jobs"][job_name]["steps"]
         assert any("~/.bun/install/cache" in str(s.get("with", {}).get("path", "")) for s in steps), job_name
+    web_browser_runs = "\n".join(str(s.get("run", "")) for s in ci_web["jobs"]["browser"]["steps"])
+    assert "scripts/ci_retry_uv.sh" in web_browser_runs
 
     ci_python = yaml.safe_load((WORKFLOWS / "ci-python.yml").read_text(encoding="utf-8"))
+    for job_name, job in ci_python["jobs"].items():
+        job_runs = "\n".join(str(s.get("run", "")) for s in job["steps"])
+        assert "scripts/ci_retry_uv.sh" in job_runs, job_name
+        assert "uv sync" not in job_runs, job_name
     shard_run = "\n".join(str(s.get("run", "")) for s in ci_python["jobs"]["test-deps-smoke"]["steps"])
     assert "os.path.getsize" in shard_run
     assert "max(0.25" in shard_run
@@ -498,3 +504,88 @@ def test_main_health_tracks_and_requires_all_failed_lanes(tmp_path: Path) -> Non
         encoding="utf-8",
     )
     subprocess.run([sys.executable, "-c", resolve_py], cwd=tmp_path, check=True)
+
+
+def test_ci_retry_uv_retries_transient_zip_header_and_fails_fast_on_lock_error(tmp_path: Path) -> None:
+    script = REPO_ROOT / "scripts" / "ci_retry_uv.sh"
+    assert os.access(script, os.X_OK), "scripts/ci_retry_uv.sh must be executable"
+
+    count_file = tmp_path / "count.txt"
+    log_file = tmp_path / "uv_calls.log"
+    fake_uv = tmp_path / "uv"
+    fake_uv.write_text(
+        """#!/usr/bin/env python3
+import os, pathlib, sys
+log = pathlib.Path(os.environ["UV_LOG"])
+with log.open("a", encoding="utf-8") as fh:
+    fh.write(" ".join(sys.argv[1:]) + "\\n")
+mode = os.environ["UV_MODE"]
+if sys.argv[1:3] == ["cache", "clean"]:
+    sys.exit(0)
+cnt_path = pathlib.Path(os.environ["UV_COUNT"])
+n = int(cnt_path.read_text()) + 1 if cnt_path.exists() else 1
+cnt_path.write_text(str(n))
+if mode == "transient_then_ok":
+    if n < 3:
+        sys.stderr.write("error: Failed to download and build `infra2-sdk`\\n  Caused by: Encountered an unexpected header\\n")
+        sys.exit(2)
+    sys.exit(0)
+if mode == "permanent":
+    sys.stderr.write("error: The lockfile at `uv.lock` needs to be updated\\n")
+    sys.exit(2)
+sys.stderr.write("Invalid zip archive\\n")
+sys.exit(2)
+""",
+        encoding="utf-8",
+    )
+    fake_uv.chmod(0o755)
+    base_env = {
+        **os.environ,
+        "UV_BIN": str(fake_uv),
+        "UV_LOG": str(log_file),
+        "UV_COUNT": str(count_file),
+        "CI_RETRY_UV_SLEEP_SECONDS": "0",
+        "CI_RETRY_UV_MAX_RETRIES": "3",
+    }
+
+    res_ok = subprocess.run(
+        [str(script), "--all-packages", "--frozen"],
+        env={**base_env, "UV_MODE": "transient_then_ok"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_ok.returncode == 0, res_ok.stderr
+    calls = log_file.read_text(encoding="utf-8").splitlines()
+    assert calls == [
+        "sync --all-packages --frozen",
+        "cache clean infra2-sdk",
+        "sync --all-packages --frozen",
+        "cache clean infra2-sdk",
+        "sync --all-packages --frozen",
+    ]
+
+    count_file.unlink()
+    log_file.unlink()
+    res_perm = subprocess.run(
+        [str(script), "--frozen"],
+        env={**base_env, "UV_MODE": "permanent"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_perm.returncode == 2
+    assert log_file.read_text(encoding="utf-8").splitlines() == ["sync --frozen"]
+
+    count_file.unlink()
+    log_file.unlink()
+    res_exhausted = subprocess.run(
+        [str(script), "--frozen"],
+        env={**base_env, "UV_MODE": "always_transient"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_exhausted.returncode == 2
+    sync_calls = [line for line in log_file.read_text(encoding="utf-8").splitlines() if line.startswith("sync ")]
+    assert len(sync_calls) == 4  # 1 initial + 3 retries
