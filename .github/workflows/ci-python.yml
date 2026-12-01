@@ -159,7 +159,7 @@ jobs:
               roots.append("apps/data-engine/tests")
           s3_files = {pathlib.Path(p) for p in (os.environ.get("S3_CORE_TEST_FILES", "") + " " + os.environ.get("S3_DATA_ENGINE_TEST_FILES", "")).split()}
           def weight(p):
-              return float(durations.get(str(p), os.path.getsize(p) / 1000.0))
+              return max(0.25, float(durations.get(str(p), os.path.getsize(p) / 1000.0)))
           files = sorted(
               {p for r in roots for pat in ("test_*.py", "*_test.py") for p in pathlib.Path(r).rglob(pat)} - s3_files,
               key=lambda p: (-weight(p), str(p)),

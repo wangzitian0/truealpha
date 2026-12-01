@@ -114,6 +114,7 @@ begin
         'ops.pipeline_trigger_requests',
         'ops.head_rollback_requests',
         'ops.data_engine_identity',
+        'ops.data_engine_boot_heartbeats',
         'ops.capture_status',
         'ops.capture_meta_info'
     ] loop
@@ -130,6 +131,13 @@ begin
     end if;
     if not has_table_privilege('app_runtime', 'ops.head_rollback_requests', 'INSERT') then
         raise exception 'app_runtime must have INSERT on ops.head_rollback_requests';
+    end if;
+    if has_table_privilege('app_runtime', 'ops.data_engine_boot_heartbeats', 'SELECT')
+       or has_table_privilege('app_runtime', 'ops.data_engine_boot_heartbeats', 'INSERT') then
+        raise exception 'app_runtime must not access ops.data_engine_boot_heartbeats';
+    end if;
+    if not has_table_privilege('data_engine_runtime', 'ops.data_engine_boot_heartbeats', 'INSERT') then
+        raise exception 'data_engine_runtime must have INSERT on ops.data_engine_boot_heartbeats';
     end if;
 
     foreach restricted_tbl in array array[

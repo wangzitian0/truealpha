@@ -162,3 +162,18 @@ def test_entrypoint_reads_the_manifest_at_the_path_the_image_ships(tmp_path):
 def test_entrypoint_keeps_the_vault_mount_as_default():
     # A deployment never sets SECRETS_ENV_FILE, so the default must stay the Vault mount.
     assert "${SECRETS_ENV_FILE:-/secrets/.env}" in ENTRYPOINT.read_text(encoding="utf-8")
+
+
+def test_entrypoint_boot_heartbeat_fails_soft_without_leaking_secrets(tmp_path):
+    values = {
+        **SECRET_VALUES,
+        "DATABASE_URL": "postgresql://fake-user:fake-db-secret@127.0.0.1:1/truealpha",
+        "GIT_COMMIT_SHA": "abc1234",
+        "IMAGE_DIGEST": "sha256:deadbeef",
+    }
+    result, target_log = _run_entrypoint(tmp_path, declared=list(SECRET_VALUES), values=values)
+
+    assert result.returncode == 0, result.stderr
+    assert target_log.exists(), "exec did not run after boot heartbeat failed soft"
+    assert "warning: could not record data-engine boot heartbeat:" in result.stderr
+    assert "fake-db-secret" not in result.stdout + result.stderr

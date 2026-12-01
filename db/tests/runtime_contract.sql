@@ -306,6 +306,16 @@ begin
     if not reconsume_rejected then
         raise exception 'ops.head_rollback_requests accepted second consume update';
     end if;
+
+    insert into ops.data_engine_boot_heartbeats (git_sha, image_digest)
+    values ('contract-boot-sha', 'sha256:contractboot');
+    if not exists (
+        select 1
+        from ops.data_engine_identity
+        where git_sha = 'contract-boot-sha' and image_digest = 'sha256:contractboot'
+    ) then
+        raise exception 'ops.data_engine_identity did not expose boot heartbeat row';
+    end if;
 end;
 $$;
 
