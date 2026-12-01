@@ -454,6 +454,33 @@ def latest_annual_filing_over_http(cik: int, cutoff: datetime) -> FilingDocument
         return latest_annual_filing(cik, http=http, cutoff=cutoff)
 
 
+def _trim_submissions_to_annual(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep overflow metadata and only `ANNUAL_FORMS` rows from `filings.recent`."""
+    from data_engine.datahub.standards.filing_extraction import ANNUAL_FORMS
+
+    trimmed = dict(payload)
+    filings = payload.get("filings")
+    if not isinstance(filings, Mapping):
+        return trimmed
+    new_filings = dict(filings)
+    recent = filings.get("recent")
+    if isinstance(recent, Mapping):
+        forms = recent.get("form") or ()
+        dates = recent.get("filingDate") or ()
+        accessions = recent.get("accessionNumber") or ()
+        docs = recent.get("primaryDocument") or ()
+        limit = min(len(forms), len(dates), len(accessions), len(docs))
+        indices = [idx for idx in range(limit) if forms[idx] in ANNUAL_FORMS]
+        new_filings["recent"] = {
+            "form": [forms[idx] for idx in indices],
+            "filingDate": [dates[idx] for idx in indices],
+            "accessionNumber": [accessions[idx] for idx in indices],
+            "primaryDocument": [docs[idx] for idx in indices],
+        }
+    trimmed["filings"] = new_filings
+    return trimmed
+
+
 class CoverRatioReader:
     _MAX_SUBMISSION_CIKS = 4
 
@@ -463,12 +490,14 @@ class CoverRatioReader:
         *,
         connection: Any | None = None,
         preload_ciks: Sequence[int] = (),
+        submissions_loader: Callable[[int], Mapping[str, Any] | None] | None = None,
     ) -> None:
         from data_engine.datahub._helpers import has_table
 
         self._custom_find_filing = find_filing
         self._find_filing = find_filing or latest_annual_filing_over_http
         self._connection = connection
+        self._submissions_loader = submissions_loader
         self._cover_cache_available = bool(
             connection is not None and find_filing is None and has_table(connection, "staging.sec_filing_covers")
         )
@@ -522,13 +551,22 @@ class CoverRatioReader:
         from data_engine.datahub.standards.filing_extraction import latest_annual_filing
 
         self._bound_submissions_cache(cik)
-        return latest_annual_filing(
+        cache_key = (cik, None)
+        if cache_key not in self._submissions_cache and self._submissions_loader is not None:
+            loaded = self._submissions_loader(cik)
+            if loaded is not None:
+                self._submissions_cache[cache_key] = _trim_submissions_to_annual(loaded)
+        was_cached = cache_key in self._submissions_cache
+        doc = latest_annual_filing(
             cik,
             http=self._shared_http(),
             cutoff=cutoff_at,
             submissions_cache=self._submissions_cache,
             document_cache=self._document_cache,
         )
+        if not was_cached and cache_key in self._submissions_cache:
+            self._submissions_cache[cache_key] = _trim_submissions_to_annual(self._submissions_cache[cache_key])
+        return doc
 
     def __call__(self, cik: int, cutoff: date, ticker: str) -> ListingUnitRatio:
         if not ticker.strip():
