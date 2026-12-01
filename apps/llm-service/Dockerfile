@@ -29,10 +29,13 @@ COPY apps/llm-service ./apps/llm-service
 # self-contained and survives being copied into the runtime stage.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable --package truealpha-llm-service
-# /venv-overlay gets each venv entry that is new, or that differs from the `deps` venv in type,
-# mode, modification time or content. Each overlay directory gets the mode and the times of the
-# same directory in the full venv. The build fails when the second sync deleted an entry or
-# changed a directory or a symlink: the overlay COPY of the runtime stage cannot do that.
+# /venv-overlay gets each venv entry that is new, and each regular file that differs from the
+# `deps` venv in mode, size, modification time or content. A directory or a symlink that is in
+# both venvs is compared by type, mode and link target only: a change of its modification time or
+# of its owner alone is not copied. Each overlay directory gets the mode and the times of the
+# same directory in the full venv. The build fails when the second sync deleted an entry, or
+# changed the type, the mode or the link target of a directory or a symlink: the overlay COPY of
+# the runtime stage cannot express that.
 RUN --mount=type=bind,from=deps,source=/app/.venv,target=/deps-venv \
     python3 - /deps-venv /app/.venv /venv-overlay <<'PY'
 import filecmp, os, shutil, stat, sys, time
