@@ -15,6 +15,11 @@ from functools import partial
 
 HttpGet = Callable[[str], tuple[int, str]]
 
+# The data engine publishes its new git sha 50 to 85 s after the deploy command returns
+# (2026-11-30, PROD v3.2.81: the gate gave up after 48.7 s with the old sha; the new sha was
+# served within 35 s after that). The window must cover that with margin.
+DEFAULT_RETRY_TIMEOUT_SECONDS = 180.0
+
 
 def default_http_get(*, timeout: float = 15.0) -> HttpGet:
     """Return a stdlib GET helper that follows redirects and returns (status, body)."""
@@ -152,7 +157,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app-url", default=os.environ.get("APP_URL", ""))
     parser.add_argument("--version-ref", default=os.environ.get("APP_VERSION_REF", ""))
-    parser.add_argument("--retry-timeout", type=float, default=45.0)
+    parser.add_argument("--retry-timeout", type=float, default=DEFAULT_RETRY_TIMEOUT_SECONDS)
     args = parser.parse_args(list(argv) if argv is not None else None)
     problems = verify_prod_surface(
         args.app_url,
