@@ -9,7 +9,7 @@
 #   dagster-daemon    run -m data_engine.dagster_defs   (sole recurring-run authority, #27)
 # Both roles load the same digest-pinned image and the same `data_engine.dagster_defs`
 # Definitions, so a schedule the daemon launches is the exact code the webserver renders.
-FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS build
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS deps
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 COPY pyproject.toml uv.lock ./
@@ -22,6 +22,10 @@ COPY apps/llm-service/pyproject.toml ./apps/llm-service/pyproject.toml
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-workspace --package truealpha-data-engine
 
+# The workspace packages go into the same venv in a second stage. The runtime stage takes the
+# third-party venv of `deps` as one layer and /venv-overlay of this stage as a second layer.
+# A source edit then changes the second layer only (#1975).
+FROM deps AS build
 COPY common/contracts ./common/contracts
 COPY common/factors ./common/factors
 COPY common/runtime ./common/runtime
@@ -30,6 +34,64 @@ COPY apps/data-engine ./apps/data-engine
 # self-contained and survives being copied into the runtime stage.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable --package truealpha-data-engine
+# /venv-overlay gets each venv entry that is new, or that differs from the `deps` venv in type,
+# mode, modification time or content. Each overlay directory gets the mode and the times of the
+# same directory in the full venv. The build fails when the second sync deleted an entry or
+# changed a directory or a symlink: the overlay COPY of the runtime stage cannot do that.
+RUN --mount=type=bind,from=deps,source=/app/.venv,target=/deps-venv \
+    python3 - /deps-venv /app/.venv /venv-overlay <<'PY'
+import filecmp, os, shutil, stat, sys, time
+
+deps, full, out = sys.argv[1:]
+start, entries, size = time.monotonic(), 0, 0
+
+
+def shape(path):
+    st = os.lstat(path)
+    return stat.S_IFMT(st.st_mode), stat.S_IMODE(st.st_mode), os.readlink(path) if stat.S_ISLNK(st.st_mode) else ""
+
+
+def same_file(a, b):
+    sa, sb = os.lstat(a), os.lstat(b)
+    same_stat = (sa.st_mode, sa.st_size, sa.st_mtime_ns) == (sb.st_mode, sb.st_size, sb.st_mtime_ns)
+    return same_stat and filecmp.cmp(a, b, shallow=False)
+
+
+for root, dirs, files in os.walk(deps):
+    for name in dirs + files:
+        rel = os.path.relpath(os.path.join(root, name), deps)
+        if not os.path.lexists(os.path.join(full, rel)):
+            sys.exit(f"venv overlay: {rel} is only in the deps venv; a COPY cannot delete it")
+
+os.makedirs(out)
+for root, dirs, files in os.walk(full):
+    for name in dirs + files:
+        src = os.path.join(root, name)
+        rel = os.path.relpath(src, full)
+        old, new = os.path.join(deps, rel), os.path.join(out, rel)
+        mode = os.lstat(src).st_mode
+        if os.path.lexists(old):
+            if stat.S_ISREG(mode) and stat.S_ISREG(os.lstat(old).st_mode):
+                if same_file(src, old):
+                    continue
+            elif shape(src) == shape(old):
+                continue
+            else:
+                sys.exit(f"venv overlay: {rel} changed its type, mode or link target; a COPY cannot express it")
+        if stat.S_ISDIR(mode):
+            os.makedirs(new, exist_ok=True)
+        elif stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+            os.makedirs(os.path.dirname(new), exist_ok=True)
+            shutil.copy2(src, new, follow_symlinks=False)
+            size += os.lstat(new).st_size
+        else:
+            sys.exit(f"venv overlay: {rel} is not a file, a directory or a symlink")
+        entries += 1
+
+for root, _dirs, _files in os.walk(out):
+    shutil.copystat(os.path.join(full, os.path.relpath(root, out)), root)
+print(f"venv overlay: {entries} entries, {size / 1e6:.2f} MB, compared in {time.monotonic() - start:.1f} s")
+PY
 
 FROM python:3.12-slim-bookworm AS runtime
 WORKDIR /app
@@ -38,7 +100,11 @@ WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends postgresql-client \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /app/.venv /app/.venv
+# Two layers make /app/.venv: the third-party packages, then the workspace packages. The first
+# layer keeps its digest while the build cache holds the `deps` stage, so a deployment host
+# does not pull it again at each release (#1975).
+COPY --from=deps /app/.venv /app/.venv
+COPY --from=build /venv-overlay/ /app/.venv/
 ENV PATH="/app/.venv/bin:$PATH"
 
 # Dagster run/event/schedule metadata lives in the environment's Postgres
