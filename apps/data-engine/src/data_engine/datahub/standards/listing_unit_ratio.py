@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -368,6 +369,81 @@ class _Cover:
 
 FilingFinder = Callable[[int, datetime], "FilingDocument | None"]
 COVER_OUTAGE_AFTER = 3
+COVER_PARSER_VERSION = "cover-v1"
+
+
+_SELECT_CACHED_COVERS_SQL = (
+    "select cik, accession, form, filing_date, primary_document, securities_json, titles_json, registrants_json "
+    "from staging.sec_filing_covers "
+    "where parser_version = %s and cik = any(%s)"
+)
+_UPSERT_CACHED_COVER_SQL = (
+    "insert into staging.sec_filing_covers "
+    "(cik, accession, parser_version, form, filing_date, primary_document, securities_json, titles_json, registrants_json) "
+    "values (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb) "
+    "on conflict (cik, accession, parser_version) do nothing"
+)
+
+
+def load_cached_covers(connection: Any, ciks: Sequence[int]) -> dict[tuple[int, str], tuple[FilingDocument, _Cover]]:
+    """Bulk-load immutable parsed cover metadata for `ciks` when `staging.sec_filing_covers` exists."""
+    from data_engine.datahub._helpers import has_table, safe_fetchall
+    from data_engine.datahub.standards.filing_extraction import ARCHIVE_URL, FilingDocument, format_accession
+
+    unique_ciks = sorted({int(cik) for cik in ciks})
+    if not unique_ciks or not has_table(connection, "staging.sec_filing_covers"):
+        return {}
+    rows = safe_fetchall(connection, _SELECT_CACHED_COVERS_SQL, (COVER_PARSER_VERSION, unique_ciks))
+    cached: dict[tuple[int, str], tuple[FilingDocument, _Cover]] = {}
+    for cik_val, acc, form, filing_date, primary_document, securities_json, titles_json, registrants_json in rows:
+        cik_int = int(cik_val)
+        acc_str = str(acc)
+        doc_name = str(primary_document)
+        filing_dt = filing_date if isinstance(filing_date, date) else date.fromisoformat(str(filing_date))
+        doc = FilingDocument(
+            cik=cik_int,
+            accession=acc_str,
+            form=str(form),
+            filing_date=filing_dt,
+            primary_document=doc_name,
+            url=ARCHIVE_URL.format(cik=cik_int, accession=acc_str, document=doc_name),
+            body=b"",
+        )
+        cover = _Cover(
+            accession=format_accession(acc_str),
+            form=str(form),
+            filed=filing_dt,
+            securities=tuple(
+                CoverSecurity(symbol=str(item["symbol"]), title=str(item["title"])) for item in (securities_json or ())
+            ),
+            titles=tuple(str(title) for title in (titles_json or ())),
+            registrants=tuple(str(reg) for reg in (registrants_json or ())),
+        )
+        cached[(cik_int, acc_str)] = (doc, cover)
+    return cached
+
+
+def save_cached_cover(connection: Any, document: FilingDocument, cover: _Cover) -> None:
+    """Persist one parsed SEC annual-filing cover row without failing on concurrent inserts."""
+    from data_engine.datahub._helpers import safe_call
+
+    safe_call(
+        connection,
+        lambda: connection.execute(
+            _UPSERT_CACHED_COVER_SQL,
+            (
+                document.cik,
+                document.accession,
+                COVER_PARSER_VERSION,
+                cover.form,
+                cover.filed,
+                document.primary_document,
+                json.dumps([{"symbol": sec.symbol, "title": sec.title} for sec in cover.securities]),
+                json.dumps(list(cover.titles)),
+                json.dumps(list(cover.registrants)),
+            ),
+        ),
+    )
 
 
 def latest_annual_filing_over_http(cik: int, cutoff: datetime) -> FilingDocument | None:
@@ -381,14 +457,30 @@ def latest_annual_filing_over_http(cik: int, cutoff: datetime) -> FilingDocument
 class CoverRatioReader:
     _MAX_SUBMISSION_CIKS = 4
 
-    def __init__(self, find_filing: FilingFinder | None = None) -> None:
+    def __init__(
+        self,
+        find_filing: FilingFinder | None = None,
+        *,
+        connection: Any | None = None,
+        preload_ciks: Sequence[int] = (),
+    ) -> None:
+        from data_engine.datahub._helpers import has_table
+
         self._custom_find_filing = find_filing
         self._find_filing = find_filing or latest_annual_filing_over_http
+        self._connection = connection
+        self._cover_cache_available = bool(
+            connection is not None and find_filing is None and has_table(connection, "staging.sec_filing_covers")
+        )
         self._covers: dict[tuple[int, date], _Cover | ListingUnitRatio] = {}
         self._submissions_cache: dict[tuple[int, str | None], dict[str, Any]] = {}
         self._submissions_ciks: list[int] = []
         self._document_cache: dict[tuple[int, str], FilingDocument] = {}
         self._parsed_by_accession: dict[tuple[int, str], _Cover] = {}
+        if self._cover_cache_available and connection is not None and preload_ciks:
+            for key, (doc, cover) in load_cached_covers(connection, preload_ciks).items():
+                self._document_cache[key] = doc
+                self._parsed_by_accession[key] = cover
         self._http_cm: Any = None
         self._http: Any = None
         self._failed_in_a_row = 0
@@ -481,6 +573,8 @@ class CoverRatioReader:
                     registrants=registrants,
                 )
                 self._parsed_by_accession[parsed_key] = parsed
+                if self._cover_cache_available and self._connection is not None:
+                    save_cached_cover(self._connection, document, parsed)
             if parsed_key in self._document_cache and self._document_cache[parsed_key].body:
                 self._document_cache[parsed_key] = replace(self._document_cache[parsed_key], body=b"")
             return parsed

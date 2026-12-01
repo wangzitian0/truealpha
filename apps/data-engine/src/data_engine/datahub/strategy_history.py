@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import calendar
+import concurrent.futures
 import json
-import queue
-import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -59,7 +58,6 @@ from data_engine.datahub.share_basis import (
 )
 from data_engine.datahub.standards.listing_unit_ratio import CoverRatioReader
 from data_engine.datahub.strategy_bridge import load_strategy_definition
-from data_engine.sources import gateway
 
 DEFAULT_MONTHS = 36
 UNADJUSTED_BARS = "none"
@@ -546,79 +544,6 @@ def _write_new_rows(connection: psycopg.Connection[Any], issuer: HistoryIssuer, 
     return len(rows) - len(fresh)
 
 
-def _project_issuers_concurrent(
-    issuers: Sequence[HistoryIssuer],
-    cutoffs: Sequence[datetime],
-    *,
-    load_facts: FactsLoader,
-    headcount_extractor: HeadcountExtractor,
-    last_close: PriceReader,
-    split_events: SplitReader,
-    ruleset: ConceptMappingRuleset,
-    max_workers: int = 4,
-) -> Iterator[tuple[HistoryIssuer, Projection]]:
-    """Project issuers concurrently across bounded workers and yield results in deterministic issuer order."""
-    worker_count = max(1, min(max_workers, len(issuers)))
-    work_q: queue.Queue[tuple[int, HistoryIssuer] | None] = queue.Queue()
-    results_q: queue.Queue[tuple[int, Projection | BaseException]] = queue.Queue()
-    stop_event = threading.Event()
-    for idx, issuer in enumerate(issuers):
-        work_q.put((idx, issuer))
-    for _ in range(worker_count):
-        work_q.put(None)
-
-    def _worker() -> None:
-        try:
-            with CoverRatioReader() as ratio_reader:
-                while not stop_event.is_set():
-                    try:
-                        item = work_q.get(timeout=0.1)
-                    except queue.Empty:
-                        continue
-                    if item is None:
-                        return
-                    idx, issuer = item
-                    try:
-                        proj = project_issuer_rows(
-                            issuer,
-                            cutoffs,
-                            load_facts=load_facts,
-                            headcount_extractor=headcount_extractor,
-                            last_close=last_close,
-                            split_events=split_events,
-                            ruleset=ruleset,
-                            listing_ratio_reader=ratio_reader,
-                        )
-                        results_q.put((idx, proj))
-                    except BaseException as exc:  # noqa: BLE001
-                        stop_event.set()
-                        results_q.put((idx, exc))
-                        return
-        finally:
-            gateway._pg_reset()
-
-    threads = [threading.Thread(target=_worker, daemon=True) for _ in range(worker_count)]
-    for thread in threads:
-        thread.start()
-
-    ready: dict[int, Projection] = {}
-    next_idx = 0
-    try:
-        while next_idx < len(issuers):
-            idx, payload = results_q.get()
-            if isinstance(payload, BaseException):
-                stop_event.set()
-                raise payload
-            ready[idx] = payload
-            while next_idx in ready:
-                yield issuers[next_idx], ready.pop(next_idx)
-                next_idx += 1
-    finally:
-        stop_event.set()
-        for thread in threads:
-            thread.join()
-
-
 def run_strategy_history(
     connection: psycopg.Connection[Any],
     *,
@@ -641,52 +566,35 @@ def run_strategy_history(
     splits = split_events or postgres_split_events(connection, tickers)
     rules = ruleset or resolve_ruleset(connection)
 
-    def _iter_projections() -> Iterator[tuple[HistoryIssuer, Projection]]:
-        if (
-            headcount_extractor is None
-            and last_close is None
-            and split_events is None
-            and listing_ratio_reader is None
-            and len(issuers) > 1
-        ):
-            yield from _project_issuers_concurrent(
-                issuers,
+    ratio_cm = (
+        nullcontext(listing_ratio_reader)
+        if listing_ratio_reader is not None
+        else CoverRatioReader(connection=connection, preload_ciks=ciks)
+    )
+    prefetch_cm = load_facts.prefetch(issuers) if isinstance(load_facts, _ChunkedFactsLoader) else nullcontext()
+
+    inserted = already_present = no_outcome = undated = split_adj = cover = stmt = unrec = 0
+    with prefetch_cm, ratio_cm as ratio_reader:
+        for issuer in issuers:
+            proj = project_issuer_rows(
+                issuer,
                 cutoffs,
                 load_facts=load_facts,
                 headcount_extractor=extractor,
                 last_close=reader,
                 split_events=splits,
                 ruleset=rules,
+                listing_ratio_reader=ratio_reader,
             )
-            return
-        ratio_cm = nullcontext(listing_ratio_reader) if listing_ratio_reader is not None else CoverRatioReader()
-        with ratio_cm as ratio_reader:
-            for issuer in issuers:
-                yield (
-                    issuer,
-                    project_issuer_rows(
-                        issuer,
-                        cutoffs,
-                        load_facts=load_facts,
-                        headcount_extractor=extractor,
-                        last_close=reader,
-                        split_events=splits,
-                        ruleset=rules,
-                        listing_ratio_reader=ratio_reader,
-                    ),
-                )
-
-    inserted = already_present = no_outcome = undated = split_adj = cover = stmt = unrec = 0
-    for issuer, proj in _iter_projections():
-        skipped = _write_new_rows(connection, issuer, proj.rows)
-        already_present += skipped
-        inserted += len(proj.rows) - skipped
-        no_outcome += proj.no_outcome
-        undated += proj.undated
-        split_adj += proj.split_adjusted
-        cover += proj.share_basis_cover
-        stmt += proj.share_basis_statement
-        unrec += proj.share_basis_unrecognised
+            skipped = _write_new_rows(connection, issuer, proj.rows)
+            already_present += skipped
+            inserted += len(proj.rows) - skipped
+            no_outcome += proj.no_outcome
+            undated += proj.undated
+            split_adj += proj.split_adjusted
+            cover += proj.share_basis_cover
+            stmt += proj.share_basis_statement
+            unrec += proj.share_basis_unrecognised
     return HistorySummary(
         len(issuers), len(cutoffs), inserted, already_present, no_outcome, undated, (), 0, split_adj, cover, stmt, unrec
     )
@@ -703,7 +611,7 @@ _FACT_REFS_SQL = (
 
 
 class _ChunkedFactsLoader:
-    """Thread-safe S3 company-facts loader that prunes unused concepts before indexing."""
+    """S3 company-facts loader that prefetches raw bytes concurrently and prunes unused concepts."""
 
     def __init__(
         self,
@@ -713,12 +621,14 @@ class _ChunkedFactsLoader:
         store: Any | None = None,
         ruleset: ConceptMappingRuleset | None = None,
         chunk_size: int = 16,
-        max_workers: int = 8,
+        max_workers: int = 4,
+        prefetch_ahead: int = 8,
     ) -> None:
         self._store = store or raw_store.object_store()
         self._ruleset = ruleset or DEFAULT_RULESET
         self._chunk_size = chunk_size
-        self._max_workers = max_workers
+        self._max_workers = max(1, max_workers)
+        self._prefetch_ahead = max(1, prefetch_ahead)
         record_ids = sorted(
             {company_facts_record_id(c) for iss in issuers for c in (iss.cik, iss.predecessor_cik) if c is not None}
         )
@@ -728,12 +638,52 @@ class _ChunkedFactsLoader:
             digits = str(rec_id).removeprefix(_COMPANY_FACTS_PREFIX)
             if digits.isdigit():
                 self._refs_by_cik[int(digits)] = (str(uri), str(sha), blen, ctype)
+        self._executor: concurrent.futures.ThreadPoolExecutor | None = None
+        self._futures: dict[int, concurrent.futures.Future[bytes]] = {}
+        self._pending_ciks: Iterator[int] = iter(())
+
+    def _fill_prefetch_window(self) -> None:
+        if self._executor is None:
+            return
+        while len(self._futures) < self._prefetch_ahead:
+            nxt = next(self._pending_ciks, None)
+            if nxt is None:
+                break
+            if nxt in self._futures or (ref := self._refs_by_cik.get(nxt)) is None:
+                continue
+            self._futures[nxt] = self._executor.submit(raw_store.get_uri_payload, *ref, store=self._store)
+
+    @contextmanager
+    def prefetch(self, issuers: Sequence[HistoryIssuer]) -> Iterator[None]:
+        seen: set[int] = set()
+        ordered: list[int] = []
+        for iss in issuers:
+            if iss.cik in self._refs_by_cik and iss.cik not in seen:
+                seen.add(iss.cik)
+                ordered.append(iss.cik)
+        self._pending_ciks = iter(ordered)
+        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=self._max_workers)
+        self._fill_prefetch_window()
+        try:
+            yield
+        finally:
+            executor = self._executor
+            self._executor = None
+            self._futures.clear()
+            self._pending_ciks = iter(())
+            if executor is not None:
+                executor.shutdown(wait=True, cancel_futures=True)
 
     def _fetch_one(self, cik: int) -> tuple[int, tuple[bytes, IndexedFacts] | None]:
         ref = self._refs_by_cik.get(cik)
         if ref is None:
             return cik, None
-        body = raw_store.get_uri_payload(*ref, store=self._store)
+        future = self._futures.pop(cik, None)
+        if future is not None:
+            self._fill_prefetch_window()
+            body = future.result()
+        else:
+            body = raw_store.get_uri_payload(*ref, store=self._store)
         pruned = prune_company_facts(json.loads(body), self._ruleset)
         return cik, (b"", IndexedFacts(pruned))
 

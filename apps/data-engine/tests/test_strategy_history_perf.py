@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
+from data_engine.datahub import _helpers
 from data_engine.datahub.capture_core.concept_mapping import DEFAULT_RULESET
 from data_engine.datahub.capture_core.headcount import InMemoryHeadcountExtractor
 from data_engine.datahub.capture_core.sec_financial_adapter import IndexedFacts, build_bundle, prune_company_facts
@@ -13,7 +14,7 @@ from data_engine.datahub.price_series import DailyCloseIndex
 from data_engine.datahub.share_basis import COVER, share_count_as_of, share_count_concepts
 from data_engine.datahub.standards import filing_extraction as fe
 from data_engine.datahub.standards import listing_unit_ratio as lur
-from data_engine.datahub.strategy_history import HistoryIssuer, Projection, _project_issuers_concurrent
+from data_engine.datahub.strategy_history import HistoryIssuer, _ChunkedFactsLoader
 from data_engine.lanes.standards import history_run_config
 from data_engine.run_launcher import UNIVERSE_TAG, launch_tags
 from factors.snapshot_inputs import OperatingBranch
@@ -345,56 +346,326 @@ def test_prune_company_facts_preserves_bundle_and_share_basis() -> None:
     assert basis.kind == COVER
 
 
-def test_project_issuers_concurrent_preserves_order_and_propagates_errors(monkeypatch: Any) -> None:
-    import time
-
+def test_single_origin_confidence_cache_matches_uncached_and_preserves_validation() -> None:
     import pytest
-    from data_engine.datahub import strategy_history as sh
+    from pydantic import ValidationError
+
+    _helpers._SINGLE_ORIGIN_CONFIDENCE_CACHE.clear()
+    c1 = _helpers.single_origin_confidence(
+        case_id="cell:revenue:A",
+        provider_id="origin:sec-company-facts:v1",
+        lineage="sec-company-facts",
+        evidence_id="obs:revenue",
+        extra_reason_codes=("reason:single_origin",),
+    )
+    c2 = _helpers.single_origin_confidence(
+        case_id="cell:revenue:B",
+        provider_id="origin:sec-company-facts:v1",
+        lineage="sec-company-facts",
+        evidence_id="obs:revenue:2",
+        extra_reason_codes=("reason:single_origin",),
+    )
+    assert c1 == c2
+
+    # Different sample_conformance or provider must produce uncached/distinct confidence where applicable.
+    c3 = _helpers.single_origin_confidence(
+        case_id="cell:close:A",
+        provider_id="origin:twelve-data:v1",
+        lineage="twelve-data",
+        evidence_id="obs:close",
+        sample_conformance=Decimal("0.90"),
+    )
+    assert c3 != c1
+
+    with pytest.raises(ValidationError):
+        _helpers.single_origin_confidence(
+            case_id="cell:bad",
+            provider_id="origin:sec-company-facts:v1",
+            lineage="sec-company-facts",
+            evidence_id="obs:bad",
+            freshness=Decimal("1.5"),
+        )
+
+
+def test_indexed_facts_prefix_snapshots_match_raw_dict_across_restatements_and_headcount() -> None:
+    payload: dict[str, Any] = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            {
+                                "val": 1000,
+                                "filed": "2024-02-10",
+                                "start": "2023-01-01",
+                                "end": "2023-12-31",
+                                "accn": "0001-24-000001",
+                                "form": "10-K",
+                                "fy": 2023,
+                                "fp": "FY",
+                            },
+                            {
+                                "val": 1050,
+                                "filed": "2024-08-01",
+                                "start": "2023-01-01",
+                                "end": "2023-12-31",
+                                "accn": "0001-24-000002",
+                                "form": "10-K/A",
+                                "fy": 2023,
+                                "fp": "FY",
+                            },
+                            {
+                                "val": 1250,
+                                "filed": "2025-02-12",
+                                "start": "2024-01-01",
+                                "end": "2024-12-31",
+                                "accn": "0001-25-000001",
+                                "form": "10-K",
+                                "fy": 2024,
+                                "fp": "FY",
+                            },
+                        ]
+                    }
+                },
+                "Assets": {
+                    "units": {
+                        "USD": [
+                            {
+                                "val": 2000,
+                                "filed": "2024-02-10",
+                                "end": "2023-12-31",
+                                "accn": "0001-24-000001",
+                                "form": "10-K",
+                            },
+                            {
+                                "val": 2100,
+                                "filed": "2024-05-01",
+                                "end": "2024-03-31",
+                                "accn": "0001-24-000003",
+                                "form": "10-Q",
+                            },
+                            {
+                                "val": 2400,
+                                "filed": "2025-02-12",
+                                "end": "2024-12-31",
+                                "accn": "0001-25-000001",
+                                "form": "10-K",
+                            },
+                        ]
+                    }
+                },
+            },
+            "dei": {
+                "EntityCommonStockSharesOutstanding": {
+                    "units": {
+                        "shares": [
+                            {
+                                "val": 300,
+                                "filed": "2024-05-01",
+                                "end": "2024-03-31",
+                                "accn": "0001-24-000003",
+                                "form": "10-Q",
+                                "segment": {"axis": "ClassA"},
+                            },
+                            {
+                                "val": 500,
+                                "filed": "2025-02-12",
+                                "end": "2025-01-31",
+                                "accn": "0001-25-000001",
+                                "form": "10-K",
+                            },
+                        ]
+                    }
+                },
+                "EntityNumberOfEmployees": {
+                    "units": {
+                        "pure": [
+                            {
+                                "val": 120,
+                                "filed": "2024-02-10",
+                                "end": "2023-12-31",
+                                "accn": "0001-24-000001",
+                                "form": "10-K",
+                            },
+                            {
+                                "val": 145,
+                                "filed": "2025-02-12",
+                                "end": "2024-12-31",
+                                "accn": "0001-25-000001",
+                                "form": "10-K",
+                            },
+                        ]
+                    }
+                },
+            },
+        }
+    }
+    indexed = IndexedFacts(payload)
+    for cutoff in (
+        date(2024, 1, 1),
+        date(2024, 3, 1),
+        date(2024, 6, 1),
+        date(2024, 9, 1),
+        date(2025, 3, 1),
+    ):
+        assert build_bundle(indexed, cutoff, OperatingBranch.NON_FINANCIAL, raw_bytes=b"{}") == build_bundle(
+            payload, cutoff, OperatingBranch.NON_FINANCIAL, raw_bytes=b"{}"
+        )
+
+
+def test_cover_ratio_reader_persistent_cache_skips_archive_download_and_degrades_without_table(
+    monkeypatch: Any,
+) -> None:
+    stored_rows: dict[tuple[int, str, str], tuple[Any, ...]] = {}
+
+    class _FakeCursor:
+        def __init__(self, result: list[tuple[Any, ...]]) -> None:
+            self._result = result
+
+        def fetchone(self) -> tuple[Any, ...] | None:
+            return self._result[0] if self._result else None
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            return self._result
+
+    class _FakeTx:
+        def __enter__(self) -> None:
+            return None
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+    class _FakeConnection:
+        def __init__(self, *, with_table: bool) -> None:
+            self.with_table = with_table
+
+        def transaction(self) -> _FakeTx:
+            return _FakeTx()
+
+        def cursor(self) -> Any:
+            return _FakeTx()
+
+        def execute(self, sql: str, params: tuple[Any, ...] = ()) -> _FakeCursor:
+            normalized = " ".join(sql.lower().split())
+            if "to_regclass('staging.sec_filing_covers')" in normalized:
+                return _FakeCursor([(self.with_table,)])
+            if "from staging.sec_filing_covers" in normalized:
+                parser_version, ciks = params
+                return _FakeCursor(
+                    [row for (cik, _acc, pv), row in stored_rows.items() if pv == parser_version and cik in ciks]
+                )
+            if "insert into staging.sec_filing_covers" in normalized:
+                import json as _json
+
+                cik, acc, pv, form, fdate, pdoc, sec_j, tit_j, reg_j = params
+                stored_rows.setdefault(
+                    (int(cik), str(acc), str(pv)),
+                    (
+                        int(cik),
+                        str(acc),
+                        str(form),
+                        fdate,
+                        str(pdoc),
+                        _json.loads(sec_j),
+                        _json.loads(tit_j),
+                        _json.loads(reg_j),
+                    ),
+                )
+                return _FakeCursor([])
+            raise AssertionError(f"unexpected SQL: {sql}")
+
+    # 1. Missing table degrades cleanly without raising.
+    no_table_conn = _FakeConnection(with_table=False)
+    monkeypatch.setattr(_helpers, "has_table", lambda conn, name: getattr(conn, "with_table", False))
+    assert lur.load_cached_covers(no_table_conn, [100000]) == {}
+
+    class _FakeHttpCtx:
+        def __enter__(self) -> object:
+            return object()
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+    from data_engine.sources import sec
+
+    monkeypatch.setattr(sec, "client", lambda: _FakeHttpCtx())
+
+    archive_fetches = 0
+    cover_parse_calls = 0
+
+    def _fake_fetch_bytes(_http: Any, _gw: Any, endpoint: str, _url: str, *, key: Any) -> bytes:
+        nonlocal archive_fetches
+        if endpoint == "submissions":
+            return (
+                b'{"filings":{"recent":{"form":["10-K"],"filingDate":["2025-02-15"],'
+                b'"accessionNumber":["0000100000-25-000002"],"primaryDocument":["k25.htm"]},"files":[]}}'
+            )
+        archive_fetches += 1
+        return b"<html><body><ix:nonNumeric name='dei:TradingSymbol' contextRef='c1'>AKAM</ix:nonNumeric><ix:nonNumeric name='dei:Security12bTitle' contextRef='c1'>Common Stock</ix:nonNumeric></body></html>"
+
+    monkeypatch.setattr(fe, "_fetch_bytes_via_gateway", _fake_fetch_bytes)
+
+    orig_parse = lur.parse_cover_document
+
+    def _counting_parse(body: bytes) -> tuple[Any, ...]:
+        nonlocal cover_parse_calls
+        cover_parse_calls += 1
+        return orig_parse(body)
+
+    monkeypatch.setattr(lur, "parse_cover_document", _counting_parse)
+
+    # 2. First reader misses persistent cache -> fetches & parses once, persists row.
+    with_table_conn = _FakeConnection(with_table=True)
+    with lur.CoverRatioReader(connection=with_table_conn, preload_ciks=[100000]) as reader1:
+        r1 = reader1(100000, date(2025, 3, 31), "AKAM")
+    assert archive_fetches == 1
+    assert cover_parse_calls == 1
+    assert len(stored_rows) == 1
+
+    # 3. Second reader preloads persistent cache -> 0 archive downloads & 0 parses.
+    with lur.CoverRatioReader(connection=with_table_conn, preload_ciks=[100000]) as reader2:
+        r2 = reader2(100000, date(2025, 3, 31), "AKAM")
+    assert archive_fetches == 1
+    assert cover_parse_calls == 1
+    assert r2 == r1
+
+
+def test_chunked_facts_loader_prefetch_returns_pruned_indexed_facts_and_releases_buffer(monkeypatch: Any) -> None:
+    import json as _json
+
+    from data_engine import raw_store
+
+    class _Conn:
+        def execute(self, _sql: str, _params: tuple[Any, ...]) -> Any:
+            class _Res:
+                def fetchall(self) -> list[tuple[Any, ...]]:
+                    return [
+                        ("companyfacts:CIK0000000101", "s3://b/101.json", "a" * 64, 128, "application/json"),
+                        ("companyfacts:CIK0000000102", "s3://b/102.json", "b" * 64, 128, "application/json"),
+                    ]
+
+            return _Res()
 
     issuers = [
-        HistoryIssuer(
-            f"iss:{i}", f"inst:{i}", f"list:{i}", f"T{i}", 100 + i, None, False, OperatingBranch.NON_FINANCIAL
-        )
-        for i in range(6)
+        HistoryIssuer("iss:1", "inst:1", "list:1", "T1", 101, OperatingBranch.NON_FINANCIAL),
+        HistoryIssuer("iss:2", "inst:2", "list:2", "T2", 102, OperatingBranch.NON_FINANCIAL),
     ]
+    sample = _json.dumps(
+        {
+            "cik": 101,
+            "facts": {"us-gaap": {"UnusedNoise": {"units": {"USD": []}}}},
+        }
+    ).encode()
+    monkeypatch.setattr(raw_store, "get_uri_payload", lambda *_a, **_kw: sample)
 
-    def _fake_project(issuer: HistoryIssuer, *_a: Any, **_kw: Any) -> Projection:
-        if issuer.ticker == "T0":
-            time.sleep(0.03)
-        return Projection((), int(issuer.cik), 0, 0, 0, 0, 0)
-
-    monkeypatch.setattr(sh, "project_issuer_rows", _fake_project)
-    out = list(
-        _project_issuers_concurrent(
-            issuers,
-            (),
-            load_facts=lambda _c: None,
-            headcount_extractor=lambda _c, _d: None,
-            last_close=lambda _t, _d: None,
-            split_events=lambda _t: (),
-            ruleset=DEFAULT_RULESET,
-            max_workers=3,
-        )
+    loader = _ChunkedFactsLoader(
+        _Conn(), issuers, store=object(), ruleset=DEFAULT_RULESET, max_workers=2, prefetch_ahead=2
     )
-    assert [iss.ticker for iss, _ in out] == [f"T{i}" for i in range(6)]
-    assert [proj.no_outcome for _, proj in out] == [100 + i for i in range(6)]
-
-    def _failing_project(issuer: HistoryIssuer, *_a: Any, **_kw: Any) -> Projection:
-        if issuer.ticker == "T2":
-            raise RuntimeError("boom")
-        return Projection((), 0, 0, 0, 0, 0, 0)
-
-    monkeypatch.setattr(sh, "project_issuer_rows", _failing_project)
-    with pytest.raises(RuntimeError, match="boom"):
-        list(
-            _project_issuers_concurrent(
-                issuers,
-                (),
-                load_facts=lambda _c: None,
-                headcount_extractor=lambda _c, _d: None,
-                last_close=lambda _t, _d: None,
-                split_events=lambda _t: (),
-                ruleset=DEFAULT_RULESET,
-                max_workers=3,
-            )
-        )
+    with loader.prefetch(issuers):
+        res1 = loader(101)
+        assert res1 is not None and isinstance(res1[1], IndexedFacts)
+        assert "UnusedNoise" not in res1[1]["facts"].get("us-gaap", {})
+        res2 = loader(102)
+        assert res2 is not None and isinstance(res2[1], IndexedFacts)
+        assert loader._futures == {}
+    assert loader._executor is None

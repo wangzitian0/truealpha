@@ -42,6 +42,10 @@ def safe_case_id_part(value: str, fallback: str, *, collapse: bool = False) -> s
     return cleaned.strip("-") or fallback
 
 
+_DEFAULT_CACHE_LIMIT = 1024
+_SINGLE_ORIGIN_CONFIDENCE_CACHE: dict[tuple[Any, ...], Decimal] = {}
+
+
 def single_origin_confidence(
     *,
     case_id: str,
@@ -58,11 +62,24 @@ def single_origin_confidence(
     policy: ContinuousConfidencePolicy = DEFAULT_CONFIDENCE_POLICY,
 ) -> Decimal:
     """Evaluate continuous confidence for a single-source observation."""
-    origin_group = lineage if lineage.startswith("lineage:") else f"lineage:{lineage}"
     prior = source_reliability_prior(provider_id)
     if prior is None and fallback_prior_id is not None:
         prior = source_reliability_prior(fallback_prior_id)
-    return evaluate_cell_confidence(
+    cache_key = (
+        prior,
+        freshness,
+        agreement,
+        sample_conformance,
+        semantic_mapping_quality,
+        tuple(reason_codes),
+        tuple(extra_reason_codes),
+        policy.content_sha256,
+    )
+    cached = _SINGLE_ORIGIN_CONFIDENCE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    origin_group = lineage if lineage.startswith("lineage:") else f"lineage:{lineage}"
+    confidence = evaluate_cell_confidence(
         case_id=case_id,
         sources=(
             SourceConfidenceEvidence(
@@ -86,6 +103,10 @@ def single_origin_confidence(
         extra_reason_codes=extra_reason_codes,
         policy=policy,
     ).confidence
+    if len(_SINGLE_ORIGIN_CONFIDENCE_CACHE) >= _DEFAULT_CACHE_LIMIT:
+        _SINGLE_ORIGIN_CONFIDENCE_CACHE.clear()
+    _SINGLE_ORIGIN_CONFIDENCE_CACHE[cache_key] = confidence
+    return confidence
 
 
 def calibrated_confidence_for(
