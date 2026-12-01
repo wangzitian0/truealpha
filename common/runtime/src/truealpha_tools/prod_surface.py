@@ -25,7 +25,6 @@ HTTP_TIMEOUT_SECONDS = 15.0
 WEB_ROUTES = ("/", "/login")
 # After the retry window, /api/health and each web route can use one more HTTP timeout.
 HARD_END_MARGIN_SECONDS = (1 + len(WEB_ROUTES)) * HTTP_TIMEOUT_SECONDS
-MAX_REDIRECTS = 10  # urllib.request has the same limit.
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _HTTP_SCHEMES = ("http", "https")
 
@@ -33,10 +32,12 @@ _HTTP_SCHEMES = ("http", "https")
 def hard_end_seconds(retry_timeout_seconds: float) -> float:
     """Return the time from the start of the check to its hard end.
 
-    The default getter starts no request at or after the hard end, and no request timeout
-    goes past it. The hook runner stops this check at its `timeout_seconds` in
-    runtime-hooks.manifest.json. The hard end must fit in that timeout. Then the check ends
-    by itself and prints its mismatch message (#1973, #1977).
+    The default getter starts no request at or after the hard end. The socket timeout of
+    each request does not go past the hard end. A socket timeout limits the connect and
+    each read. It does not limit a slow name lookup or a response that comes in slow
+    parts, so the hard end is not a limit for the full run.
+    The hook runner stops this check at its `timeout_seconds` in
+    runtime-hooks.manifest.json. The hard end must fit in that timeout (#1973, #1977).
     """
     return max(0.0, retry_timeout_seconds) + HARD_END_MARGIN_SECONDS
 
@@ -70,18 +71,18 @@ def default_http_get(
 ) -> HttpGet:
     """Return a stdlib GET helper that follows redirects and returns (status, body).
 
-    Each request, a redirect hop included, gets `timeout` at most and the time left to
-    `hard_end` at most. `hard_end` is a time of `now_fn`. No request starts at or after
-    `hard_end`. The timeout is a socket timeout: it limits the connect and each read.
-    A transport error returns (0, reason).
+    Each request, a redirect hop included, gets a socket timeout of `timeout` at most and
+    of the time left to `hard_end` at most. `hard_end` is a time of `now_fn`. No request
+    starts at or after `hard_end`. A socket timeout limits the connect and each read, not
+    the full request. A transport error returns (0, reason).
     """
 
     def _get(url: str) -> tuple[int, str]:
         scheme = urllib.parse.urlparse(url).scheme
         if scheme not in _HTTP_SCHEMES:
             raise ValueError(f"unsupported URL scheme: {scheme!r}")
-        status, body = 0, ""
-        for _ in range(MAX_REDIRECTS + 1):
+        visits: dict[str, int] = {}
+        while True:
             left = timeout if hard_end is None else min(timeout, hard_end - now_fn())
             if left <= 0:
                 return 0, "no time left before the hard end of the check"
@@ -98,6 +99,11 @@ def default_http_get(
             target = urllib.parse.urljoin(url, location)
             if urllib.parse.urlparse(target).scheme not in _HTTP_SCHEMES:
                 break
+            # The loop rule of urllib.request: it does not request one target more than
+            # `max_repeats` times, or more than `max_redirections` different targets.
+            if visits.get(target, 0) >= _NoRedirect.max_repeats or len(visits) >= _NoRedirect.max_redirections:
+                break
+            visits[target] = visits.get(target, 0) + 1
             url = target
         return status, body
 
@@ -189,8 +195,9 @@ def verify_prod_surface(
 ) -> list[str]:
     """Verify /api/health metadata and Next.js SSR / and /login endpoints.
 
-    The poll ends with the retry window. The default getter ends by the hard end
-    (`hard_end_seconds`). An injected `http_get` controls its own time.
+    The poll ends with the retry window. The default getter starts no request at or after
+    the hard end (`hard_end_seconds`), and the socket timeout of each request does not go
+    past it. An injected `http_get` controls its own time.
     """
     base = app_url.strip().rstrip("/")
     if not base:

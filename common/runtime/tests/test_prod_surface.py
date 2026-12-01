@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import threading
+import urllib.request
+from collections.abc import Callable
 from functools import partial
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 
@@ -318,9 +320,13 @@ def test_prod_surface_cli_default_uses_the_shared_retry_window(monkeypatch: pyte
 def test_prod_surface_ends_by_its_hard_end_when_redirect_hops_answer_slowly(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Each hop answers after 14.75 s and `/` redirects twice: with no hard end the run takes 215.75 s (#1977)."""
+    """Each hop answers 0.25 s inside the HTTP timeout and `/` redirects twice (#1977).
+
+    With a 15 s HTTP timeout, a 150 s window and no hard end, the run takes 215.75 s.
+    On this fake clock a request ends at its socket timeout at the latest.
+    """
     base = "https://app.invalid"
-    hop_seconds = 14.75
+    hop_seconds = prod_surface.HTTP_TIMEOUT_SECONDS - 0.25
     clock = [0.0]
     requests: list[tuple[float, float, str]] = []
     routes = {
@@ -408,3 +414,55 @@ def test_prod_surface_response_timeout_is_a_failed_probe_that_the_poll_retries()
         release.set()
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize(
+    ("location_of", "permitted_requests"),
+    [
+        # One target redirects to itself: urllib.request stops before the 5th redirect to it.
+        (lambda _count: "/same", urllib.request.HTTPRedirectHandler.max_repeats + 1),
+        # Each response names a new target: urllib.request stops before the 11th target.
+        (lambda count: f"/hop{count}", urllib.request.HTTPRedirectHandler.max_redirections + 1),
+    ],
+)
+def test_prod_surface_getter_stops_a_redirect_loop_by_the_urllib_rule(
+    monkeypatch: pytest.MonkeyPatch, location_of: Callable[[int], str], permitted_requests: int
+) -> None:
+    """A server that answers 200 one redirect after the urllib.request limit gets the redirect status (#1977)."""
+    requested: list[str] = []
+
+    def _fetch(url: str, _timeout: float) -> tuple[int, str, str]:
+        requested.append(url)
+        if len(requested) > permitted_requests:
+            return 200, "", "late"
+        return 307, location_of(len(requested)), ""
+
+    monkeypatch.setattr(prod_surface, "_fetch_one", _fetch)
+    assert default_http_get()("https://app.invalid/same") == (307, "")
+    assert len(requested) == permitted_requests
+
+
+@pytest.mark.parametrize(
+    ("status", "followed"), [(301, True), (302, True), (303, True), (307, True), (308, True), (300, False)]
+)
+def test_prod_surface_getter_follows_the_redirect_statuses_that_urllib_follows(
+    monkeypatch: pytest.MonkeyPatch, status: int, followed: bool
+) -> None:
+    base = "https://app.invalid"
+    routes = {f"{base}/": (status, "/login", ""), f"{base}/login": (200, "", "ok")}
+    monkeypatch.setattr(prod_surface, "_fetch_one", lambda url, _timeout: routes[url])
+    assert default_http_get()(f"{base}/") == ((200, "ok") if followed else (status, ""))
+
+
+def test_prod_surface_getter_does_not_request_a_redirect_target_of_another_scheme(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requested: list[str] = []
+
+    def _fetch(url: str, _timeout: float) -> tuple[int, str, str]:
+        requested.append(url)
+        return 307, "ftp://files.invalid/x", ""
+
+    monkeypatch.setattr(prod_surface, "_fetch_one", _fetch)
+    assert default_http_get()("https://app.invalid/") == (307, "")
+    assert requested == ["https://app.invalid/"]
