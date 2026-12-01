@@ -13,19 +13,22 @@ from typing import Any, NamedTuple
 import psycopg
 from factors.backtest.corporate_actions import SplitEvent
 from factors.snapshot_inputs import OperatingBranch
-from truealpha_contracts.common import canonical_sha256
 from truealpha_contracts.strategy import QuarterlyCutoffSchedule
 
 from data_engine import raw_store
 from data_engine.contracts.concept_mapping import ConceptMappingRuleset
-from data_engine.contracts.datahub import CaptureWorkItem
-from data_engine.datahub._helpers import require_registered_input_key, safe_case_id_part, single_origin_confidence
+from data_engine.datahub._helpers import (
+    require_registered_input_key,
+    safe_case_id_part,
+    safe_fetchall,
+    single_origin_confidence,
+)
 from data_engine.datahub.canonical_issuer import (
     ConflictingPredecessorError as ConflictingPredecessorError,
 )
 from data_engine.datahub.canonical_issuer import stored_entity_of
 from data_engine.datahub.capture_core.concept_mapping import DEFAULT_RULESET, resolve_ruleset
-from data_engine.datahub.capture_core.executor import FetchSuccess
+from data_engine.datahub.capture_core.executor import FetchFailure
 from data_engine.datahub.capture_core.headcount import in_memory_headcount_extractor
 from data_engine.datahub.capture_core.issuer_registry import UNAVAILABLE_PAYLOAD_KEY
 from data_engine.datahub.capture_core.parser_identity import PARSER_VERSION
@@ -58,6 +61,7 @@ from data_engine.datahub.share_basis import (
 )
 from data_engine.datahub.standards.listing_unit_ratio import CoverRatioReader
 from data_engine.datahub.strategy_bridge import load_strategy_definition
+from data_engine.sources import gateway
 
 DEFAULT_MONTHS = 36
 UNADJUSTED_BARS = "none"
@@ -415,16 +419,15 @@ def project_issuer_rows(
     splits: tuple[SplitEvent, ...] | None = None
     cover_concepts, statement_concepts = share_count_concepts(ruleset)
     bases = {COVER: 0, STATEMENT: 0, UNRECOGNISED: 0}
+    adapter = SecFinancialFactAdapter(
+        {},
+        fetcher,
+        headcount_extractor=headcount_extractor,
+        ruleset=ruleset,
+        listing_ratio_reader=ratio_reader,
+    )
     for cutoff_at in cutoffs:
         as_of = last_settled_accession_date(cutoff_at)
-        digest = canonical_sha256(
-            {"issuer": issuer.issuer_id, "cutoff": cutoff_at.isoformat(), "kind": "strategy-history"}
-        )
-        item = CaptureWorkItem(
-            campaign_id=f"capture-campaign:{digest}",
-            source_request_id=f"source-request:{digest}",
-            schedule_policy_id=f"schedule-policy:{digest}",
-        )
         target = SecTarget(
             cik=issuer.cik,
             cutoff=as_of,
@@ -436,29 +439,21 @@ def project_issuer_rows(
             predecessor_signed=issuer.predecessor_signed,
             ticker=issuer.ticker,
         )
-        outcome = SecFinancialFactAdapter(
-            {item.work_item_id: target},
-            fetcher,
-            headcount_extractor=headcount_extractor,
-            ruleset=ruleset,
-            listing_ratio_reader=ratio_reader,
-        ).fetch(item)
+        outcome = adapter.fetch_payload(target)
         projected: list[InputCell] = []
-        if isinstance(outcome, FetchSuccess):
-            if outcome.record is None:
-                raise RuntimeError(f"the SEC adapter returned a success without a record for {issuer.issuer_id}")
-            payload = outcome.record.payload
+        if isinstance(outcome, FetchFailure):
+            no_outcome += 1
+        else:
+            payload, transaction_time = outcome
             skipped: list[str] = []
             projected = financial_input_rows(
                 payload,
                 None,
-                outcome.transaction_time,
+                transaction_time,
                 knowable_at_of=vintage_knowable_at(payload),
                 skipped_out=skipped,
             )
             undated += len(skipped)
-        else:
-            no_outcome += 1
         bar = last_close(issuer.ticker, cutoff_at)
         for input_key, value, _unit, confidence, knowable_at, fiscal_period in projected:
             row = HistoryRow(issuer.issuer_id, cutoff_at, input_key, value, confidence, knowable_at, fiscal_period)
@@ -557,6 +552,7 @@ def run_strategy_history(
     ruleset: ConceptMappingRuleset | None = None,
     schedule: QuarterlyCutoffSchedule | None = None,
     listing_ratio_reader: ListingRatioReader | None = None,
+    commit_every: int = 0,
 ) -> HistorySummary:
     tickers = [issuer.ticker for issuer in issuers]
     ciks = [c for iss in issuers for c in (iss.cik, iss.predecessor_cik) if c is not None]
@@ -569,13 +565,17 @@ def run_strategy_history(
     ratio_cm = (
         nullcontext(listing_ratio_reader)
         if listing_ratio_reader is not None
-        else CoverRatioReader(connection=connection, preload_ciks=ciks)
+        else CoverRatioReader(
+            connection=connection,
+            preload_ciks=ciks,
+            submissions_loader=load_facts.load_submissions if isinstance(load_facts, _ChunkedFactsLoader) else None,
+        )
     )
     prefetch_cm = load_facts.prefetch(issuers) if isinstance(load_facts, _ChunkedFactsLoader) else nullcontext()
 
     inserted = already_present = no_outcome = undated = split_adj = cover = stmt = unrec = 0
     with prefetch_cm, ratio_cm as ratio_reader:
-        for issuer in issuers:
+        for idx, issuer in enumerate(issuers, start=1):
             proj = project_issuer_rows(
                 issuer,
                 cutoffs,
@@ -595,6 +595,8 @@ def run_strategy_history(
             cover += proj.share_basis_cover
             stmt += proj.share_basis_statement
             unrec += proj.share_basis_unrecognised
+            if commit_every > 0 and idx % commit_every == 0:
+                connection.commit()
     return HistorySummary(
         len(issuers), len(cutoffs), inserted, already_present, no_outcome, undated, (), 0, split_adj, cover, stmt, unrec
     )
@@ -608,10 +610,17 @@ _FACT_REFS_SQL = (
     "where v.source_record_id = any(%s) "
     "order by v.source_record_id, v.created_at desc, v.source_vintage_id desc"
 )
+_SUBMISSION_REFS_SQL = (
+    "select k.canonical_entity_id, f.object_uri, f.payload_sha256, f.byte_length, f.content_type "
+    "from staging.landed_fetch_keys k "
+    "join raw.fetches f on f.id = k.raw_fetch_id "
+    "where k.seat = 'sec' and k.endpoint = 'submissions' and k.as_of = %s and k.canonical_entity_id = any(%s)"
+)
+_SUBMISSION_ENTITY_PREFIX = "issuer:cik:"
 
 
 class _ChunkedFactsLoader:
-    """S3 company-facts loader that prefetches raw bytes concurrently and prunes unused concepts."""
+    """S3 company-facts and submissions loader that prefetches raw bytes concurrently and prunes unused concepts."""
 
     def __init__(
         self,
@@ -629,17 +638,26 @@ class _ChunkedFactsLoader:
         self._chunk_size = chunk_size
         self._max_workers = max(1, max_workers)
         self._prefetch_ahead = max(1, prefetch_ahead)
-        record_ids = sorted(
-            {company_facts_record_id(c) for iss in issuers for c in (iss.cik, iss.predecessor_cik) if c is not None}
-        )
+        all_ciks = sorted({c for iss in issuers for c in (iss.cik, iss.predecessor_cik) if c is not None})
+        record_ids = [company_facts_record_id(c) for c in all_ciks]
         rows = connection.execute(_FACT_REFS_SQL, (record_ids,)).fetchall() if record_ids else []
         self._refs_by_cik: dict[int, tuple[str, str, int | None, str | None]] = {}
         for rec_id, uri, sha, blen, ctype in rows:
             digits = str(rec_id).removeprefix(_COMPANY_FACTS_PREFIX)
             if digits.isdigit():
                 self._refs_by_cik[int(digits)] = (str(uri), str(sha), blen, ctype)
+        entity_ids = [f"{_SUBMISSION_ENTITY_PREFIX}{c:010d}" for c in all_ciks]
+        sub_rows = (
+            safe_fetchall(connection, _SUBMISSION_REFS_SQL, (gateway.utc_day(), entity_ids)) if entity_ids else []
+        )
+        self._submission_refs_by_cik: dict[int, tuple[str, str, int | None, str | None]] = {}
+        for entity_id, uri, sha, blen, ctype in sub_rows:
+            digits = str(entity_id).removeprefix(_SUBMISSION_ENTITY_PREFIX)
+            if digits.isdigit():
+                self._submission_refs_by_cik[int(digits)] = (str(uri), str(sha), blen, ctype)
         self._executor: concurrent.futures.ThreadPoolExecutor | None = None
         self._futures: dict[int, concurrent.futures.Future[bytes]] = {}
+        self._submission_futures: dict[int, concurrent.futures.Future[bytes]] = {}
         self._pending_ciks: Iterator[int] = iter(())
 
     def _fill_prefetch_window(self) -> None:
@@ -652,6 +670,10 @@ class _ChunkedFactsLoader:
             if nxt in self._futures or (ref := self._refs_by_cik.get(nxt)) is None:
                 continue
             self._futures[nxt] = self._executor.submit(raw_store.get_uri_payload, *ref, store=self._store)
+            if nxt not in self._submission_futures and (sub_ref := self._submission_refs_by_cik.get(nxt)) is not None:
+                self._submission_futures[nxt] = self._executor.submit(
+                    raw_store.get_uri_payload, *sub_ref, store=self._store
+                )
 
     @contextmanager
     def prefetch(self, issuers: Sequence[HistoryIssuer]) -> Iterator[None]:
@@ -670,9 +692,19 @@ class _ChunkedFactsLoader:
             executor = self._executor
             self._executor = None
             self._futures.clear()
+            self._submission_futures.clear()
             self._pending_ciks = iter(())
             if executor is not None:
                 executor.shutdown(wait=True, cancel_futures=True)
+
+    def load_submissions(self, cik: int) -> dict[str, Any] | None:
+        ref = self._submission_refs_by_cik.get(cik)
+        if ref is None:
+            return None
+        future = self._submission_futures.pop(cik, None)
+        body = future.result() if future is not None else raw_store.get_uri_payload(*ref, store=self._store)
+        parsed = json.loads(body)
+        return dict(parsed) if isinstance(parsed, Mapping) else None
 
     def _fetch_one(self, cik: int) -> tuple[int, tuple[bytes, IndexedFacts] | None]:
         ref = self._refs_by_cik.get(cik)
@@ -712,6 +744,7 @@ def project_deployed_history(
         months=months,
         load_facts=loader,
         ruleset=rules,
+        commit_every=25,
     )
     if summary.inserted + summary.already_present == 0:
         raise RuntimeError(

@@ -669,3 +669,233 @@ def test_chunked_facts_loader_prefetch_returns_pruned_indexed_facts_and_releases
         assert res2 is not None and isinstance(res2[1], IndexedFacts)
         assert loader._futures == {}
     assert loader._executor is None
+
+
+def test_indexed_facts_resolve_field_snapshots_match_raw_dict_for_merge_and_fallback() -> None:
+    from data_engine.datahub.capture_core.sec_financial_adapter import resolve_field
+
+    payload: dict[str, Any] = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            {
+                                "val": 1000,
+                                "filed": "2024-02-10",
+                                "start": "2023-01-01",
+                                "end": "2023-12-31",
+                                "accn": "0001-24-000001",
+                                "form": "10-K",
+                            },
+                            {
+                                "val": 1100,
+                                "filed": "2024-06-01",
+                                "start": "2023-01-01",
+                                "end": "2023-12-31",
+                                "accn": "0001-24-000002",
+                                "form": "10-K/A",
+                            },
+                        ]
+                    }
+                },
+                "SalesRevenueNet": {
+                    "units": {
+                        "USD": [
+                            {
+                                "val": 1200,
+                                "filed": "2025-02-15",
+                                "start": "2024-01-01",
+                                "end": "2024-12-31",
+                                "accn": "0001-25-000001",
+                                "form": "10-K",
+                            }
+                        ]
+                    }
+                },
+            },
+            "dei": {
+                "EntityCommonStockSharesOutstanding": {
+                    "units": {
+                        "shares": [
+                            {
+                                "val": 500,
+                                "filed": "2024-02-10",
+                                "end": "2024-01-31",
+                                "accn": "0001-24-000001",
+                                "form": "10-K",
+                            },
+                            {
+                                "val": 550,
+                                "filed": "2025-02-15",
+                                "end": "2025-01-31",
+                                "accn": "0001-25-000001",
+                                "form": "10-K",
+                            },
+                        ]
+                    }
+                }
+            },
+        }
+    }
+    indexed = IndexedFacts(payload)
+    for field_name in ("revenue", "shares_outstanding", "gross_profit", "total_assets"):
+        for cutoff in (date(2024, 1, 1), date(2024, 3, 1), date(2024, 7, 1), date(2025, 3, 1)):
+            assert resolve_field(indexed, DEFAULT_RULESET, field_name, cutoff) == resolve_field(
+                payload, DEFAULT_RULESET, field_name, cutoff
+            )
+
+
+def test_sec_adapter_fetch_payload_matches_fetch_without_digest_overhead() -> None:
+    from data_engine.contracts.datahub import CaptureWorkItem
+    from data_engine.datahub.capture_core.executor import FetchSuccess
+    from data_engine.datahub.capture_core.sec_financial_adapter import SecFinancialFactAdapter, SecTarget
+
+    sample = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            {
+                                "val": 1000,
+                                "filed": "2024-02-10",
+                                "start": "2023-01-01",
+                                "end": "2023-12-31",
+                                "accn": "0001-24-000001",
+                                "form": "10-K",
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    }
+    hex64 = "a" * 64
+    item = CaptureWorkItem(
+        campaign_id=f"capture-campaign:{hex64}",
+        source_request_id=f"source-request:{hex64}",
+        schedule_policy_id=f"schedule-policy:{hex64}",
+    )
+    target = SecTarget(
+        cik=100,
+        cutoff=date(2024, 3, 1),
+        issuer_id="iss:1",
+        instrument_id="inst:1",
+        listing_id="list:1",
+        operating_branch=OperatingBranch.NON_FINANCIAL,
+        ticker="T1",
+    )
+    adapter = SecFinancialFactAdapter(
+        {item.work_item_id: target},
+        lambda cik, cutoff, branch: build_bundle(sample, cutoff, branch, raw_bytes=b"{}"),
+    )
+    full = adapter.fetch(item)
+    fast = adapter.fetch_payload(target)
+    assert isinstance(full, FetchSuccess) and full.record is not None
+    assert isinstance(fast, tuple)
+    assert fast[0] == full.record.payload
+    assert fast[1] == full.transaction_time
+
+
+def test_cover_ratio_reader_uses_prefetched_submissions_and_trims_non_annual_entries(monkeypatch: Any) -> None:
+    from data_engine.sources import sec
+
+    class _FakeHttpCtx:
+        def __enter__(self) -> object:
+            return object()
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+    monkeypatch.setattr(sec, "client", lambda: _FakeHttpCtx())
+    gateway_endpoints: list[str] = []
+
+    def _fake_fetch_bytes(_http: Any, _gw: Any, endpoint: str, _url: str, *, key: Any) -> bytes:
+        gateway_endpoints.append(endpoint)
+        assert endpoint != "submissions"
+        return b"<html><body><ix:nonNumeric name='dei:TradingSymbol' contextRef='c1'>AKAM</ix:nonNumeric><ix:nonNumeric name='dei:Security12bTitle' contextRef='c1'>Common Stock</ix:nonNumeric></body></html>"
+
+    monkeypatch.setattr(fe, "_fetch_bytes_via_gateway", _fake_fetch_bytes)
+
+    prefetched = {
+        "filings": {
+            "recent": {
+                "form": ["8-K", "10-Q", "10-K"],
+                "filingDate": ["2025-03-01", "2025-02-20", "2025-02-15"],
+                "accessionNumber": ["0001-25-000009", "0001-25-000008", "0001-25-000002"],
+                "primaryDocument": ["f8k.htm", "f10q.htm", "k25.htm"],
+            },
+            "files": [],
+        }
+    }
+    with lur.CoverRatioReader(submissions_loader=lambda _cik: prefetched) as reader:
+        res = reader(100000, date(2025, 3, 31), "AKAM")
+        recent = reader._submissions_cache[(100000, None)]["filings"]["recent"]
+        assert recent["form"] == ["10-K"]
+    assert res.listing_units_per_share == Decimal(1)
+    assert gateway_endpoints == ["archive"]
+
+
+def test_run_strategy_history_commit_every_commits_in_batches(monkeypatch: Any) -> None:
+    from data_engine.datahub import strategy_history as sh
+    from data_engine.datahub.strategy_history import Projection, run_strategy_history
+
+    commits = 0
+
+    class _BatchConn:
+        def execute(self, *_a: Any, **_kw: Any) -> Any:
+            class _R:
+                def fetchall(self) -> list[tuple[Any, ...]]:
+                    return []
+
+            return _R()
+
+        def cursor(self) -> Any:
+            class _Cur:
+                def __enter__(self) -> _Cur:
+                    return self
+
+                def __exit__(self, *_a: object) -> None:
+                    return None
+
+                def executemany(self, *_a: Any) -> None:
+                    return None
+
+            return _Cur()
+
+        def commit(self) -> None:
+            nonlocal commits
+            commits += 1
+
+    issuers = [
+        HistoryIssuer(f"iss:{i}", f"inst:{i}", f"list:{i}", f"T{i}", 100 + i, OperatingBranch.NON_FINANCIAL)
+        for i in range(5)
+    ]
+    monkeypatch.setattr(sh, "project_issuer_rows", lambda *_a, **_kw: Projection((), 0, 0, 0, 0, 0, 0))
+    run_strategy_history(
+        _BatchConn(),  # type: ignore[arg-type]
+        tick=datetime(2026, 12, 1, tzinfo=UTC),
+        issuers=issuers,
+        load_facts=lambda _c: None,
+        headcount_extractor=lambda _c, _d: None,
+        last_close=lambda _t, _d: None,
+        split_events=lambda _t: (),
+        ruleset=DEFAULT_RULESET,
+        commit_every=2,
+    )
+    assert commits == 2
+
+    commits = 0
+    run_strategy_history(
+        _BatchConn(),  # type: ignore[arg-type]
+        tick=datetime(2026, 12, 1, tzinfo=UTC),
+        issuers=issuers,
+        load_facts=lambda _c: None,
+        headcount_extractor=lambda _c, _d: None,
+        last_close=lambda _t, _d: None,
+        split_events=lambda _t: (),
+        ruleset=DEFAULT_RULESET,
+        commit_every=0,
+    )
+    assert commits == 0

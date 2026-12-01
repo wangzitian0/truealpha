@@ -340,6 +340,7 @@ class IndexedFacts(dict[str, Any]):
             None
         )
         self._headcount_loaded: bool = False
+        self._field_snapshot_cache: dict[tuple[str, str], tuple[tuple[date, ...], tuple[dict[date, _Datum], ...]]] = {}
 
     def parsed_entries(
         self, taxonomy: str, concept: str, unit: str, *, allow_duration: bool, segmented_only: bool
@@ -511,6 +512,38 @@ class IndexedFacts(dict[str, Any]):
         pos = bisect_right(filed_dates_t, cutoff) - 1
         return None if pos < 0 else prefix_t[pos]
 
+    def resolve_field(self, ruleset: ConceptMappingRuleset, field_name: str, cutoff: date) -> dict[date, _Datum]:
+        cache_key = (ruleset.content_sha256, field_name)
+        cached = self._field_snapshot_cache.get(cache_key)
+        if cached is None:
+            mapping = ruleset.mapping_for(field_name)
+            if mapping is None:
+                cached = ((), ())
+            else:
+                concepts = tuple((item.taxonomy, item.concept) for item in mapping.concepts)
+                filed_dates_set = {
+                    datum.filed
+                    for taxonomy, concept in concepts
+                    for datum in self.parsed_entries(
+                        taxonomy, concept, mapping.unit, allow_duration=True, segmented_only=False
+                    )
+                }
+                if not filed_dates_set:
+                    cached = ((), ())
+                else:
+                    sorted_dates = tuple(sorted(filed_dates_set))
+                    if mapping.kind is ResolutionKind.FALLBACK:
+                        snapshots = tuple(_preferred_variant(self, concepts, mapping.unit, d) for d in sorted_dates)
+                    else:
+                        snapshots = tuple(_merge_variants(self, concepts, mapping.unit, d) for d in sorted_dates)
+                    cached = (sorted_dates, snapshots)
+            self._field_snapshot_cache[cache_key] = cached
+        filed_dates_t, snapshots_t = cached
+        if not filed_dates_t:
+            return {}
+        pos = bisect_right(filed_dates_t, cutoff) - 1
+        return {} if pos < 0 else snapshots_t[pos]
+
 
 def annual_values_by_period_end(
     facts: dict[str, Any], taxonomy: str, concept: str, unit: str, cutoff: date
@@ -586,6 +619,8 @@ def resolve_field(
     facts: dict[str, Any], ruleset: ConceptMappingRuleset, field_name: str, cutoff: date
 ) -> dict[date, _Datum]:
     """Resolve the annual series for one declared field by its `ResolutionKind`."""
+    if isinstance(facts, IndexedFacts):
+        return facts.resolve_field(ruleset, field_name, cutoff)
     mapping = ruleset.mapping_for(field_name)
     if mapping is None:
         return {}
@@ -1199,10 +1234,9 @@ class SecFinancialFactAdapter:
         except TimeoutError:
             return FetchFailure(ObligationReasonCode.TIMEOUT)
 
-    def fetch(self, work_item: CaptureWorkItem) -> FetchOutcome:
-        target = self._targets.get(work_item.work_item_id)
-        if target is None:
-            return FetchFailure(ObligationReasonCode.CONTRACT_VIOLATION)
+    def _resolve_payload(
+        self, target: SecTarget
+    ) -> tuple[dict[str, Any], datetime, FinancialFactsBundle] | FetchFailure:
         bundle = self._resolve_bundle_with_predecessor(target)
         if isinstance(bundle, FetchFailure):
             return bundle
@@ -1275,6 +1309,24 @@ class SecFinancialFactAdapter:
         if operating_period_stale:
             payload["operating_period_stale"] = True
             payload["stale_operating_period_end"] = _d(bundle.operating_period_end)
+        return payload, knowable_at, bundle
+
+    def fetch_payload(self, target: SecTarget) -> tuple[dict[str, Any], datetime] | FetchFailure:
+        """Resolve normalized financial-fact payload and transaction time without hashing."""
+        resolved = self._resolve_payload(target)
+        if isinstance(resolved, FetchFailure):
+            return resolved
+        payload, knowable_at, _bundle = resolved
+        return payload, knowable_at
+
+    def fetch(self, work_item: CaptureWorkItem) -> FetchOutcome:
+        target = self._targets.get(work_item.work_item_id)
+        if target is None:
+            return FetchFailure(ObligationReasonCode.CONTRACT_VIOLATION)
+        resolved = self._resolve_payload(target)
+        if isinstance(resolved, FetchFailure):
+            return resolved
+        payload, knowable_at, bundle = resolved
         valid_from = (
             bundle.period_start or bundle.revenue_period_end or bundle.operating_period_end or knowable_at.date()
         )
