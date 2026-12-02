@@ -30,7 +30,7 @@ The definition states no labor-efficiency formula. It pins one tree of the metri
 | `non_financial` | `gppe` | `production-topt-v0.2.0` | `9015a3713fd159cf5ba9014eb6ecbb14551da177c14bbd5d7acc17b1e2177906` |
 | `insurance` | `gppe` | `production-topt-v0.2.0` | `9015a3713fd159cf5ba9014eb6ecbb14551da177c14bbd5d7acc17b1e2177906` |
 
-`factors.forest.bound_tree` raises when a pin differs from the registered tree. The core and the composite evaluate the same pinned tree.
+`factors.panel.bound_variant` raises when a pin differs from the registered tree. The core and the composite evaluate the same pinned tree.
 
 ## Exact difference from 1.0.0
 

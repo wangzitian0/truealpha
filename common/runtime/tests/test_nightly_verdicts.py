@@ -668,7 +668,7 @@ def test_every_watched_check_names_a_deployed_job_and_a_valid_verdict_name() -> 
 
     jobs = {job.name for job in defs.jobs or ()}
     for name, expectation in EXPECTED.items():
-        assert is_valid_name(name), f"{name} would be refused by mart.nightly_verdicts' check constraint"
+        assert is_valid_name(name), f"{name} would be refused by ops.nightly_verdicts' check constraint"
         assert expectation.job in jobs, f"{name} names job {expectation.job!r}, which the deployed root lacks"
         assert expectation.cadence_hours > 0
 

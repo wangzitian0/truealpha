@@ -316,6 +316,34 @@ begin
     ) then
         raise exception 'ops.data_engine_identity did not expose boot heartbeat row';
     end if;
+
+    -- #1747: deprecated factor_validation_status column and retired ops compat views stay absent.
+    if exists (
+        select 1
+        from information_schema.columns
+        where table_schema = 'mart'
+          and table_name = any(array[
+              'fund_virtual_company',
+              'issuer_analyst_ratings',
+              'issuer_supply_chain_exposure',
+              'issuer_theme_purity',
+              'metric_node_values',
+              'strategy_decisions'
+          ])
+          and column_name = 'factor_validation_status'
+    ) then
+        raise exception 'deprecated mart.*.factor_validation_status column must not exist';
+    end if;
+
+    if to_regclass('staging.pipeline_trigger_requests') is not null
+       or to_regclass('staging.head_rollback_requests') is not null
+       or to_regclass('mart.nightly_verdicts') is not null
+       or to_regclass('mart.output_invariant_results') is not null
+       or to_regclass('mart.data_engine_identity') is not null
+       or to_regclass('mart.capture_meta_info') is not null
+       or to_regclass('mart.capture_status') is not null then
+        raise exception 'retired staging/mart ops compatibility views must not exist';
+    end if;
 end;
 $$;
 

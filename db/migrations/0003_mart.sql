@@ -306,7 +306,9 @@ create table if not exists mart.metric_node_values (
  constraint metric_node_values_tree_sha256_check CHECK (((tree_sha256 IS NULL) OR (tree_sha256 ~ '^[0-9a-f]{64}$'::text)))
 );
 
-create table if not exists mart.nightly_verdicts (
+do $$ begin
+if to_regclass('mart.nightly_verdicts') is null and to_regclass('ops.nightly_verdicts') is null then
+create table mart.nightly_verdicts (
  verdict_id bigint generated always as identity,
  check_name text not null,
  ran_at timestamp with time zone not null,
@@ -319,8 +321,10 @@ create table if not exists mart.nightly_verdicts (
  constraint nightly_verdicts_dagster_run_id_check CHECK (((char_length(dagster_run_id) >= 1) AND (char_length(dagster_run_id) <= 64))),
  constraint nightly_verdicts_summary_check CHECK (((char_length(summary) >= 1) AND (char_length(summary) <= 300)))
 );
+end if;
 
-create table if not exists mart.output_invariant_results (
+if to_regclass('mart.output_invariant_results') is null and to_regclass('ops.output_invariant_results') is null then
+create table mart.output_invariant_results (
  result_id bigint generated always as identity,
  dagster_run_id text not null,
  checked_at timestamp with time zone not null,
@@ -338,6 +342,8 @@ create table if not exists mart.output_invariant_results (
  constraint output_invariant_results_dagster_run_id_check check (char_length(dagster_run_id) between 1 and 64),
  constraint output_invariant_results_invariant_id_check check (invariant_id ~ '^[a-z0-9-]+$')
 );
+end if;
+end $$;
 
 create table if not exists mart.oracle_outcomes (
  outcome_id bigint generated always as identity,
@@ -647,7 +653,7 @@ execute $vc$create or replace view mart.current_pointer_head as
    FROM mart.current_pointer
   ORDER BY current_pointer.environment, current_pointer.universe_id, current_pointer.universe_version, current_pointer.factor_id, current_pointer.sequence DESC$vc$;
 end if; end $$;
-do $$ begin if to_regclass('mart.data_engine_identity') is null then
+do $$ begin if to_regclass('mart.data_engine_identity') is null and to_regclass('ops.data_engine_identity') is null then
 execute $vc$create or replace view mart.data_engine_identity as
  SELECT capture_run_plans.run_id,
     capture_run_plans.release_manifest_id,
@@ -907,7 +913,7 @@ execute $vc$create or replace view mart.macro_series_current as
    FROM mart.macro_series_daily
   ORDER BY macro_series_daily.series_id, macro_series_daily.observation_date DESC, macro_series_daily.recorded_at DESC, macro_series_daily.id DESC$vc$;
 end if; end $$;
-do $$ begin if to_regclass('mart.capture_meta_info') is null then
+do $$ begin if to_regclass('mart.capture_meta_info') is null and to_regclass('ops.capture_meta_info') is null then
 execute $vc$create or replace view mart.capture_meta_info as
  SELECT obligation.run_id,
     obligation.obligation_id,
@@ -997,7 +1003,7 @@ execute $vc$create or replace view mart.capture_meta_info as
                   WHERE usage.capture_obligation_id = obligation.obligation_id AND candidate.source_vintage_id = COALESCE(final_attempt_result.source_vintage_id, final_attempt_result.reused_source_vintage_id) AND candidate.subject_kind = obligation.subject_kind AND candidate.subject_id = obligation.subject_id AND candidate.semantic_type = regexp_replace(obligation.capture_requirement_id, ':v1$'::text, ''::text) AND (candidate.valid_from AT TIME ZONE 'UTC'::text)::date <= (campaign.cutoff AT TIME ZONE 'UTC'::text)::date AND (candidate.valid_to IS NULL OR (candidate.valid_to AT TIME ZONE 'UTC'::text)::date >= (campaign.cutoff AT TIME ZONE 'UTC'::text)::date) AND candidate.knowable_at <= campaign.cutoff) selected
           WHERE selected.selection_count = 1) observation ON true$vc$;
 end if; end $$;
-do $$ begin if to_regclass('mart.capture_status') is null then
+do $$ begin if to_regclass('mart.capture_status') is null and to_regclass('ops.capture_status') is null then
 execute $vc$create or replace view mart.capture_status as
  SELECT run.run_id,
     run.campaign_id,
@@ -1364,6 +1370,9 @@ execute $vc$create materialized view mart.fund_holdings_valuation as
 WITH DATA$vc$;
 end if; end $$;
 
+do $$ begin
+if to_regprocedure('staging.validate_core_snapshot()') is null then
+execute $fn$
 CREATE OR REPLACE FUNCTION staging.validate_core_snapshot()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -1406,6 +1415,9 @@ begin
     return new;
 end;
 $function$;
+$fn$;
+end if;
+end $$;
 
 do $$ begin if not exists (select 1 from pg_trigger where tgrelid = 'mart.cell_confidence'::regclass and not tgisinternal and md5(pg_get_triggerdef(oid)) = '039fcc02027ec0ce5f28254de297fac9') then drop trigger if exists trg_mart_cell_confidence_immutable on mart.cell_confidence; CREATE TRIGGER trg_mart_cell_confidence_immutable BEFORE DELETE OR UPDATE ON mart.cell_confidence FOR EACH ROW EXECUTE FUNCTION raw.reject_mutation(); end if; end $$;
 do $$ begin if not exists (select 1 from pg_trigger where tgrelid = 'mart.current_pointer'::regclass and not tgisinternal and md5(pg_get_triggerdef(oid)) = 'acfea4a797cbf4aed70baf0aca1efe6c') then drop trigger if exists reject_mutation on mart.current_pointer; CREATE TRIGGER reject_mutation BEFORE DELETE OR UPDATE ON mart.current_pointer FOR EACH ROW EXECUTE FUNCTION mart.reject_mutation(); end if; end $$;

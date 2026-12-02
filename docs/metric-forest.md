@@ -38,7 +38,7 @@ tables were retired (#1664). Read this section as history.
     loop fills it.
   - Nothing says how metrics compose, so every new formula is new code.
 - **The two sign checks contradict the definition.**
-  - `tools/output_invariants.py` has `gppe-not-negative`, which claims that no negative GPPE
+  - `common/runtime/src/truealpha_tools/output_invariants.py` has `gppe-not-negative`, which claims that no negative GPPE
     can be true.
   - `plausibility_policy.sign_per_branch` claims a financial or insurance operating metric
     cannot be negative.
@@ -230,7 +230,7 @@ The decomposition tree (step E) follows the 2026-09-08 proposal on #528:
 The strategy ranks a FINANCIAL issuer on `gppe_banking_tce_v1`. It ranks every other class on
 `gppe_uniform_charge_v0`. The definition pins one tree per issuer class: `labor_efficiency_tree_keys`
 holds the tree key, the tree version and the tree content hash (strategy definition 1.1.0, #1518).
-`factors.panel.bound_tree` returns the pinned tree and raises when the pin differs from the
+`factors.panel.bound_variant` returns the pinned tree and raises when the pin differs from the
 registered tree. The core and the composite evaluate that pin. The bank capital base is measured
 tangible common equity (owner decision D2, 2026-10-26). An issuer with no class is excluded with
 `missing_issuer_class`. The frozen #21 replay of definition 1.0.0 passes `uniform_tree_pins()` by name.
@@ -349,7 +349,7 @@ means. The suite also asserts two things the tree implies:
 Under v0.2.0 the nodes declare #59's reading: `gppe_uniform_charge_v0` and `capital_adjusted_gross_profit` are
 `sign-is-signal` for every class. JPM's value (−514,726.13 on both governed heads, measured 2026-09-16; earlier ticks published −510,498 and −528,986) is therefore neither refused nor exempted:
 it is printed by name on every tick and every nightly run. #909 therefore removes the #528
-entry from `tools/output_invariant_exemptions.json`, which today still defers <!-- doc-drift: history -->
+entry from the retired exemptions file (formerly tools/output_invariant_exemptions.json, deleted in #1890), which today still defers <!-- doc-drift: history -->
 `gppe-not-negative` until 2026-09-23.
 
 Red-proofs that #909 added against a real materialized governed head
@@ -503,7 +503,7 @@ Each step is one PR with its own acceptance check (AGENTS.md rule 7).
 1. Step B is reviewed and merged.
 2. The owner confirms D1 below (done 2026-09-17, §12).
 3. A data-engine release containing B reaches staging and production by 2026-09-23 UTC. The
-   image carries `tools/output_invariant_exemptions.json` and the gate code. The exemption is <!-- doc-drift: history -->
+   image carries the retired exemptions file (formerly tools/output_invariant_exemptions.json, deleted in #1890) and the gate code. The exemption is <!-- doc-drift: history -->
    valid through 2026-09-23 and lapses on 2026-09-24.
 
 Step B needs no migration.

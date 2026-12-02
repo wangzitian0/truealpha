@@ -346,7 +346,9 @@ create table if not exists staging.model_invocations (
  constraint model_invocations_subject_cik_check CHECK ((subject_cik > 0))
 );
 
-create table if not exists staging.pipeline_trigger_requests (
+do $$ begin
+if to_regclass('staging.pipeline_trigger_requests') is null and to_regclass('ops.pipeline_trigger_requests') is null then
+create table staging.pipeline_trigger_requests (
  request_id bigint generated always as identity,
  job_name text not null,
  executed_at timestamp with time zone not null,
@@ -362,8 +364,10 @@ create table if not exists staging.pipeline_trigger_requests (
  constraint pipeline_trigger_requests_job_name_check CHECK ((job_name = ANY (ARRAY['topt_live_pipeline'::text, 'qqq_live_pipeline'::text, 'sp500_live_pipeline'::text, 'canary_live_pipeline'::text]))),
  constraint pipeline_trigger_requests_requested_by_check CHECK ((length(requested_by) > 0))
 );
+end if;
 
-create table if not exists staging.head_rollback_requests (
+if to_regclass('staging.head_rollback_requests') is null and to_regclass('ops.head_rollback_requests') is null then
+create table staging.head_rollback_requests (
     request_id bigint generated always as identity,
     environment text not null,
     universe_id text not null,
@@ -383,6 +387,8 @@ create table if not exists staging.head_rollback_requests (
     constraint head_rollback_requests_requested_by_check check (length(btrim(requested_by)) > 0),
     constraint head_rollback_requests_target_run_check check (split_part(target_run_id, ':', 1) = 'capture-run')
 );
+end if;
+end $$;
 
 create table if not exists staging.strategy_backtest_inputs (
  id bigint generated always as identity,

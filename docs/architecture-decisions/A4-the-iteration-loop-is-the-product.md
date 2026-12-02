@@ -112,7 +112,7 @@ morning. <!-- doc-drift: superseded by ADR A8 / runtime-hooks.manifest.json, whe
 
 **D5 — Agent-loop mechanics** (no approval needed, self-imposed): every scripted
 edit is followed by a non-empty-diff assertion; a red case first asserts the
-symbol under test exists on the current branch; `tools/runtime_truth.py` <!-- doc-drift: history --> prints
+symbol under test exists on the current branch; `tools/runtime_truth.py` (retired; superseded by `infra2_sdk` deploy identity + `/api/health`) <!-- doc-drift: history --> prints
 each deployed container's effective entrypoint/command/image so "what actually
 runs" is one command instead of SSH archaeology. All three failure modes cost
 real time that sprint.

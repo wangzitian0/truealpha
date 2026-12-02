@@ -8,7 +8,7 @@ A record, not a gate (see `governance/README.md`). It states who reviewed the de
 |---|---|
 | Strategy | `large_model_value_v0` |
 | Definition version | `1.0.0` (`provisional_semantics: false`) |
-| Definition file | `libs/contracts/src/truealpha_contracts/data/large_model_value_v0_definition_1_0_0.json` |
+| Definition file | `common/contracts/src/truealpha_contracts/data/large_model_value_v0_definition_1_0_0.json` |
 | Definition content sha256 | `a0c6f1f003373b5eff85872fd493de91e2fd6d9fa3d15e78e278f96b88bd8803` |
 | Strategy definition id | `strategy-definition:a0c6f1f003373b5eff85872fd493de91e2fd6d9fa3d15e78e278f96b88bd8803` |
 | Golden decision set id | `golden-decision-set:0712593ce376d1def9f4f355e3fff9f204251bbd784112c8721977949ad1b122` |
@@ -39,12 +39,12 @@ Reviewer: the owner (wangzitian0), 2026-10-12, in session. The decision is recor
 - P/GP = shares outstanding × last unadjusted close ÷ the latest-complete-fiscal-year gross profit that the labor-efficiency numerator uses.
 - Gap = target P/GP midpoint ÷ current P/GP − 1 (4 dp half-even). A current P/GP above the band upper bound is `rejected_valuation_above_tier_band`.
 - Every tier is eligible. Rank by descending gap, tie-break ascending issuer id, select the top 2, equal weight. These rules and the 0.70 confidence floor are unchanged from 0.1.0.
-- Definition 1.0.0 has no gross-margin gate. P/GP removes the margin effect. The hidden 0.35 gate of 0.1.0 was not in the 0.1.0 definition or its hash; it stays for 0.1.0 only, as the named legacy rule `LEGACY_V0_MARGIN_GATE` (`libs/factors/src/factors/composite/three_tier_valuation.py`), so that 0.1.0 history replays exactly. (Removed on 2026-10-14, see the update at the end.)
+- Definition 1.0.0 has no gross-margin gate. P/GP removes the margin effect. The hidden 0.35 gate of 0.1.0 was not in the 0.1.0 definition or its hash; it stays for 0.1.0 only, as the named legacy rule `LEGACY_V0_MARGIN_GATE` (`common/factors/src/factors/composite/three_tier_valuation.py`), so that 0.1.0 history replays exactly. (Removed on 2026-10-14, see the update at the end.)
 - P/S is still computed and stored (`current_price_to_sales`). A 1.0.0 decision has no target P/S.
 
 ## Replay on the 2026-10-08 production TOPT head
 
-Inputs: capture run `capture-run:338fc733…`, cutoff 2026-10-08. Gross profit and revenue rounded to 10M. The standing check is `apps/data-engine/tests/test_strategy_v1_production_replay.py`. It runs the definition the tick loads through `evaluate_cutoff`. The same test on the code before this change selects JNJ then NFLX and fails.
+Inputs: capture run `capture-run:338fc733…`, cutoff 2026-10-08. Gross profit and revenue rounded to 10M. The standing check was formerly apps/data-engine/tests/test_strategy_v1_production_replay.py (retired in #1274 / #1654). It runs the definition the tick loads through `evaluate_cutoff`. The same test on the code before this change selects JNJ then NFLX and fails.
 
 | Definition | Selected |
 |---|---|
@@ -84,7 +84,7 @@ The code is on the branch for #1235. Production deploy waits for the owner, as f
 This update corrects three statements above that #1274 made obsolete. The decision of the owner on 2026-10-12 does not change.
 
 - #1274 deleted the file of definition 0.1.0. It is not loadable any more.
-- #1274 removed the named legacy rule `LEGACY_V0_MARGIN_GATE`. No runtime code holds the 0.35 gross-margin gate now. `libs/factors/tests/test_single_band_source.py` fails when the gate returns.
+- #1274 removed the named legacy rule `LEGACY_V0_MARGIN_GATE`. No runtime code holds the 0.35 gross-margin gate now (formerly verified by libs/factors/tests/test_single_band_source.py).
 - The 0.1.0 replay check is gone with the rule. No test replays definition 0.1.0 on the 2026-10-08 inputs any more.
-- The registry gives a stored run with the sha256 of definition 0.1.0 the review state `unknown`. The test case `deleted-0.1.0` in `libs/contracts/tests/test_strategy_definition_registry.py` pins this.
+- The registry gives a stored run with the sha256 of definition 0.1.0 the review state `unknown`. The test case `deleted-0.1.0` in `common/contracts/tests/test_reasons.py` (formerly libs/contracts/tests/test_strategy_definition_registry.py) pins this.
 - The rows already in `mart` are unchanged. Their `definition_content_sha256` still names definition 0.1.0.
