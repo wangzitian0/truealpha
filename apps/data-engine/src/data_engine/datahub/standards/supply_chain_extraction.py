@@ -19,6 +19,7 @@ from factors.base.supply_chain_exposure import (
     SupplyChainPartner,
     supply_chain_exposure,
 )
+from infra2_sdk.llm import DecodingSpec
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
@@ -27,6 +28,7 @@ from data_engine.datahub._helpers import (
     execute_many,
     has_column,
     has_table,
+    multi_origin_confidence,
     parse_decimal,
     safe_call,
     safe_case_id_part,
@@ -180,6 +182,46 @@ def _edge_confidence(
     )
 
 
+def corroborated_edge_confidence(
+    issuer_id: str,
+    issuer_raw_ref: str,
+    partner_raw_ref: str,
+    target_name: str,
+    rel: str,
+    issuer_filing_date: date,
+    partner_filing_date: date,
+    *,
+    cutoff: date | datetime | None = None,
+) -> Decimal:
+    """Compute multi-origin confidence when both issuer and partner 10-Ks confirm an edge."""
+    safe_issuer = safe_case_id_part(issuer_id, "issuer", collapse=True)
+    safe_target = safe_case_id_part(target_name, "partner", collapse=True)
+    safe_issuer_ref = safe_case_id_part(issuer_raw_ref, "issuer-ref", collapse=True)
+    safe_partner_ref = safe_case_id_part(partner_raw_ref, "partner-ref", collapse=True)
+    return multi_origin_confidence(
+        case_id=f"supply-chain-corroborated:{safe_issuer}:{safe_target}",
+        sources=(
+            (
+                "origin:llm-extractor:v1",
+                "sec-10k-issuer",
+                f"raw-ref:{safe_issuer_ref}",
+                _filing_freshness(issuer_filing_date, cutoff),
+                "origin:sec-10k:v1",
+            ),
+            (
+                "origin:llm-extractor:v1",
+                "sec-10k-partner",
+                f"raw-ref:{safe_partner_ref}",
+                _filing_freshness(partner_filing_date, cutoff),
+                "origin:sec-10k:v1",
+            ),
+        ),
+        semantic_mapping_quality=Decimal("0.95"),
+        extra_reason_codes=(f"relation:{rel}", "corroborated:reciprocal-filing"),
+        policy=DEFAULT_CONFIDENCE_POLICY,
+    )
+
+
 def _parse_cik_from_identifier(raw: str) -> int:
     return int(digits) if (digits := re.sub(r"\D+", "", raw)) else 0
 
@@ -204,17 +246,29 @@ def _extract_supply_chain_result(
     connection: Connection[Any] | None = None,
     llm_gateway: Any | None = None,
     persist: bool = True,
+    model: str | None = None,
+    decoding: DecodingSpec | None = None,
+    exact_decoding_replay: bool = False,
 ) -> _SupplyChainExtractionResult:
     if not filing_text or len(filing_text.strip()) < 40:
         return _SupplyChainExtractionResult(candidates=(), extractor="graph:entity-relations:v1", replayed=False)
     resolved_cik = cik if cik is not None else _parse_cik_from_identifier(issuer_id or accession)
-    extraction = (llm_gateway or llm).identify_supply_chain_partners(
+    gateway_obj = llm_gateway or llm
+    extra_llm_kwargs: dict[str, Any] = {}
+    if model is not None or decoding is not None or exact_decoding_replay:
+        extra_llm_kwargs.update(
+            model=model,
+            decoding=decoding,
+            exact_decoding_replay=exact_decoding_replay,
+        )
+    extraction = gateway_obj.identify_supply_chain_partners(
         connection,
         cik=resolved_cik,
         accession=accession,
         issuer_label=issuer_label or issuer_id,
         filing_text=filing_text,
         persist=persist and connection is not None,
+        **extra_llm_kwargs,
     )
     results: list[SupplyChainEdgeCandidate] = []
     seen_pairs: set[tuple[str, str]] = set()
@@ -262,6 +316,9 @@ def extract_supply_chain_relationships(
     connection: Connection[Any] | None = None,
     llm_gateway: Any | None = None,
     persist: bool = True,
+    model: str | None = None,
+    decoding: DecodingSpec | None = None,
+    exact_decoding_replay: bool = False,
 ) -> tuple[SupplyChainEdgeCandidate, ...]:
     """Extract supplier/customer edge candidates from 10-K text."""
     return _extract_supply_chain_result(
@@ -275,6 +332,9 @@ def extract_supply_chain_relationships(
         connection=connection,
         llm_gateway=llm_gateway,
         persist=persist,
+        model=model,
+        decoding=decoding,
+        exact_decoding_replay=exact_decoding_replay,
     ).candidates
 
 
@@ -458,6 +518,9 @@ def persist_extracted_supply_chain_edges(
     llm_gateway: Any | None = None,
     _diagnostics: _ExtractionDiagnostics | None = None,
     checkpoint: Callable[[], None] | None = None,
+    model: str | None = None,
+    decoding: DecodingSpec | None = None,
+    exact_decoding_replay: bool = False,
 ) -> int:
     """Extract and persist supply-chain edges from 10-K filings.
 
@@ -511,6 +574,9 @@ def persist_extracted_supply_chain_edges(
                 connection=connection,
                 llm_gateway=llm_gateway,
                 persist=True,
+                model=model,
+                decoding=decoding,
+                exact_decoding_replay=exact_decoding_replay,
             )
         except llm.ModelContextLimitError as exc:
             diag.context_window_exceeded += 1
@@ -580,7 +646,7 @@ def persist_extracted_supply_chain_edges(
                         filing_dt,
                         raw_ref,
                         cand.confidence,
-                        json.dumps({"quote": cand.evidence_sentence}),
+                        json.dumps({"quote": cand.evidence_sentence, "source_cik": cik_int}),
                         json.dumps(attrs),
                         from_id,
                         to_id,
@@ -842,6 +908,68 @@ def _resolve_relation_endpoint(row: Sequence[Any], alias_set: set[str]) -> tuple
     return None
 
 
+def _issuer_cik_digits(connection: Connection[Any], issuer: CanonicalIssuer) -> str | None:
+    if parsed := _parse_cik_from_identifier(issuer.legacy_id):
+        return str(parsed)
+    row = safe_fetchone(
+        connection,
+        "select value from staging.entity_aliases where entity_id = %s::uuid and scheme = 'cik' "
+        "order by confidence desc, transaction_time desc limit 1",
+        (issuer.issuer_id,),
+    )
+    if row and row[0] and (parsed_row := _parse_cik_from_identifier(str(row[0]))):
+        return str(parsed_row)
+    return None
+
+
+def _load_reciprocal_corroboration_refs(
+    connection: Connection[Any],
+    *,
+    aliases: Sequence[str],
+    alias_set: set[str],
+    issuer_cik: str | None,
+    current_raw_ref: str | None,
+    cutoff: datetime,
+    cutoff_date: Any,
+) -> dict[tuple[str, str], tuple[str, date]]:
+    rows = safe_fetchall(
+        connection,
+        "select r.from_entity_id::text, r.to_entity_id::text, r.raw_ref, r.valid_from, r.evidence->>'source_cik' "
+        "from staging.entity_relations r "
+        "where r.relation_type = 'supplies_to' and (r.from_entity_id::text = any(%s) or r.to_entity_id::text = any(%s)) "
+        "and (%s::text is null or r.raw_ref is distinct from %s) "
+        "and r.transaction_time <= %s and r.valid_from <= %s::date and (r.valid_to is null or r.valid_to > %s::date) "
+        "order by r.transaction_time desc, r.relation_id desc",
+        (list(aliases), list(aliases), current_raw_ref, current_raw_ref, cutoff, cutoff_date, cutoff_date),
+    )
+    reciprocal: dict[tuple[str, str], tuple[str, date]] = {}
+    for row in rows or ():
+        if not isinstance(row, tuple | list) or len(row) < 3:
+            continue
+        from_id, to_id, raw_ref = str(row[0]), str(row[1]), str(row[2] or "").strip()
+        if not raw_ref or (current_raw_ref and raw_ref == current_raw_ref):
+            continue
+        src_cik_raw = str(row[4]).lstrip("0") or "0" if len(row) >= 5 and row[4] is not None else None
+        if issuer_cik is not None and src_cik_raw is not None and src_cik_raw == issuer_cik:
+            continue
+        if src_cik_raw is None:
+            continue
+        if from_id in alias_set and to_id not in alias_set:
+            rel_type, partner_id = "customer", to_id
+        elif to_id in alias_set and from_id not in alias_set:
+            rel_type, partner_id = "supplier", from_id
+        else:
+            continue
+        v_from = (
+            row[3]
+            if len(row) >= 4 and isinstance(row[3], date)
+            else (cutoff_date if isinstance(cutoff_date, date) else cutoff.date())
+        )
+        for key in _partner_index_keys(rel_type, partner_id, partner_id):
+            reciprocal.setdefault(key, (raw_ref, v_from))
+    return reciprocal
+
+
 def _load_issuer_graph_partners_with_evidence(
     connection: Connection[Any],
     *,
@@ -862,7 +990,7 @@ def _load_issuer_graph_partners_with_evidence(
             connection,
             "select r.from_entity_id::text, r.to_entity_id::text, r.confidence, r.attributes->>'revenue_share_pct', "
             "coalesce(nf.value, r.from_entity_id::text), coalesce(nt.value, r.to_entity_id::text), "
-            "r.evidence->>'quote', r.raw_ref "
+            "r.evidence->>'quote', r.raw_ref, r.valid_from "
             "from staging.entity_relations r "
             "left join lateral ("
             "  select ea.value from staging.entity_aliases ea "
@@ -881,12 +1009,47 @@ def _load_issuer_graph_partners_with_evidence(
             (aliases, aliases, current_raw_ref, current_raw_ref, cutoff, cutoff_date, cutoff_date),
         )
         alias_set = set(aliases)
+        issuer_cik = _issuer_cik_digits(connection, issuer)
+        reciprocal_refs = (
+            _load_reciprocal_corroboration_refs(
+                connection,
+                aliases=aliases,
+                alias_set=alias_set,
+                issuer_cik=issuer_cik,
+                current_raw_ref=current_raw_ref,
+                cutoff=cutoff,
+                cutoff_date=cutoff_date,
+            )
+            if rows
+            else {}
+        )
         for row in rows or ():
             if not isinstance(row, tuple | list) or (ep := _resolve_relation_endpoint(row, alias_set)) is None:
                 continue
             rel_type, p_id, p_name, conf, raw_pct = ep
             raw_quote = str(row[6]).strip() if len(row) >= 7 and row[6] is not None and str(row[6]).strip() else None
             raw_ref = str(row[7]).strip() if len(row) >= 8 and row[7] is not None and str(row[7]).strip() else None
+            issuer_v_from = (
+                row[8]
+                if len(row) >= 9 and isinstance(row[8], date)
+                else (cutoff_date if isinstance(cutoff_date, date) else cutoff.date())
+            )
+            rec = next(
+                (reciprocal_refs[k] for k in _partner_index_keys(rel_type, p_id, p_name) if k in reciprocal_refs), None
+            )
+            if rec is not None and raw_ref and rec[0] != raw_ref:
+                corroborated_conf = corroborated_edge_confidence(
+                    issuer.issuer_id,
+                    raw_ref,
+                    rec[0],
+                    p_name,
+                    rel_type,
+                    issuer_v_from,
+                    rec[1],
+                    cutoff=cutoff,
+                )
+                base_conf = parse_decimal(conf) or Decimal("0")
+                conf = max(base_conf, corroborated_conf)
             share = _parse_revenue_share_pct(raw_pct)
             idx = next((seen_edges[k] for k in _partner_index_keys(rel_type, p_id, p_name) if k in seen_edges), None)
             if idx is None:
@@ -903,6 +1066,7 @@ def _load_issuer_graph_partners_with_evidence(
                 existing,
                 partner_name=merged_name,
                 revenue_share=existing.revenue_share if existing.revenue_share is not None else share,
+                confidence=max(existing.confidence, parse_decimal(conf) or Decimal("0")),
             )
             prev_quote, prev_ref = evidence_by_key.get((rel_type, existing.partner_id), (None, None))
             evidence_by_key[(rel_type, existing.partner_id)] = (prev_quote or raw_quote, prev_ref or raw_ref)

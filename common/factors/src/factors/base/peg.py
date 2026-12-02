@@ -14,6 +14,7 @@ _NET_INCOME = "net_income"
 _PRICE = "price"
 _SHARES = "shares_outstanding"
 _CONSENSUS_GROWTH = "consensus_profit_growth"
+_COMPANY_GUIDANCE_GROWTH = "company_guidance_growth"
 _DECIMAL_CONTEXT = Context(prec=34, rounding=ROUND_HALF_EVEN)
 _WINDOW_TOLERANCE_DAYS = 45
 
@@ -143,7 +144,10 @@ def peg(
     consensus_facts = [
         f for f in facts if f.entity_id == entity_id and f.metric == _CONSENSUS_GROWTH and f.value is not None
     ]
-    if growth_convention is GrowthConvention.COMPANY_GUIDANCE or (
+    guidance_facts = [
+        f for f in facts if f.entity_id == entity_id and f.metric == _COMPANY_GUIDANCE_GROWTH and f.value is not None
+    ]
+    if (growth_convention is GrowthConvention.COMPANY_GUIDANCE and not guidance_facts) or (
         growth_convention is GrowthConvention.ANALYST_CONSENSUS and not consensus_facts
     ):
         return refused_factor_result(
@@ -176,6 +180,18 @@ def peg(
             assert scalar_cg is not None and scalar_cg.value is not None
             rate_pct = scalar_cg.value
         consumed_confs.extend(f.confidence for f in consensus_facts)
+    elif growth_convention is GrowthConvention.COMPANY_GUIDANCE:
+        conv_flags = [f"growth_convention:{GrowthConvention.COMPANY_GUIDANCE.value}"]
+        guidance_series = _annual_by_period_end(facts, entity_id, _COMPANY_GUIDANCE_GROWTH)
+        if guidance_series:
+            latest_gg_end = max(guidance_series)
+            rate_pct = guidance_series[latest_gg_end]
+            conv_flags.append(f"period_end:{latest_gg_end.isoformat()}")
+        else:
+            scalar_gg = sole_fact(facts, entity_id, _COMPANY_GUIDANCE_GROWTH)
+            assert scalar_gg is not None and scalar_gg.value is not None
+            rate_pct = scalar_gg.value
+        consumed_confs.extend(f.confidence for f in guidance_facts)
     elif growth_convention is GrowthConvention.GEOMETRIC_CAGR:
         growth, base_end, latest_end = _geometric_cagr_growth(series, cagr_years)
         conv_flags = [f"growth_convention:{GrowthConvention.GEOMETRIC_CAGR.value}", f"cagr_years:{cagr_years}"]

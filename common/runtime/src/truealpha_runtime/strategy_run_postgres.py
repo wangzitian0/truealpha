@@ -120,14 +120,36 @@ _PEG_GEOMETRIC_LATERAL = """
         limit 1
     ) peg_gr on true"""
 
+_PEG_GUIDANCE_LATERAL = """
+    left join lateral (
+        select mc.value, mc.reason_codes
+        from mart.metric_node_values mc
+        where mc.run_id = scope.capture_run_id
+          and mc.issuer_id = d.issuer_id
+          and mc.node_key = 'peg_guidance'
+        order by mc.period desc, mc.node_id
+        limit 1
+    ) peg_d on true
+    left join lateral (
+        select mcr.value
+        from mart.metric_node_values mcr
+        where mcr.run_id = scope.capture_run_id
+          and mcr.issuer_id = d.issuer_id
+          and mcr.node_key = 'peg_guidance_rank'
+        order by mcr.period desc, mcr.node_id
+        limit 1
+    ) peg_dr on true"""
+
 
 def _decisions_from_sql(convention: str) -> str:
-    """Build the FROM/JOIN clause, omitting unused PEG laterals for `historical_cagr` and `guidance`."""
+    """Build the FROM/JOIN clause, omitting unused PEG laterals for `historical_cagr`."""
     peg_joins: list[str] = []
     if convention in {"all", "consensus"}:
         peg_joins.append(_PEG_CONSENSUS_LATERAL)
     if convention in {"all", "geometric_cagr"}:
         peg_joins.append(_PEG_GEOMETRIC_LATERAL)
+    if convention in {"all", "guidance"}:
+        peg_joins.append(_PEG_GUIDANCE_LATERAL)
     return (
         """
     from mart.strategy_decisions d
@@ -167,6 +189,11 @@ def _decisions_sql(convention: str) -> str:
         peg_selects.append(
             " peg_g.value as peg_geometric_cagr, peg_gr.value as peg_geometric_cagr_rank,"
             " peg_g.reason_codes as peg_geometric_cagr_reason_codes,"
+        )
+    if convention in {"all", "guidance"}:
+        peg_selects.append(
+            " peg_d.value as peg_guidance, peg_dr.value as peg_guidance_rank,"
+            " peg_d.reason_codes as peg_guidance_reason_codes,"
         )
     return (
         "select coalesce(ei.legacy_id, d.issuer_id) as issuer_id, d.cutoff_at,"
@@ -264,6 +291,9 @@ def _decision_from_row(row: dict[str, Any], *, convention: str = "historical_cag
     peg_geometric = data.pop("peg_geometric_cagr", None)
     peg_geometric_rank = data.pop("peg_geometric_cagr_rank", None)
     peg_geometric_reasons = data.pop("peg_geometric_cagr_reason_codes", None)
+    peg_guidance = data.pop("peg_guidance", None)
+    peg_guidance_rank = data.pop("peg_guidance_rank", None)
+    peg_guidance_reasons = data.pop("peg_guidance_reason_codes", None)
     if convention == "consensus":
         data["peg"] = peg_consensus
         data["peg_rank"] = int(peg_consensus_rank) if peg_consensus_rank is not None else None
@@ -283,9 +313,14 @@ def _decision_from_row(row: dict[str, Any], *, convention: str = "historical_cag
         else:
             data["peg_reason_codes"] = ("insufficient_earnings_history",)
     elif convention == "guidance":
-        data["peg"] = None
-        data["peg_rank"] = None
-        data["peg_reason_codes"] = ("growth_convention_unsourced:company_guidance",)
+        data["peg"] = peg_guidance
+        data["peg_rank"] = int(peg_guidance_rank) if peg_guidance_rank is not None else None
+        if peg_guidance is not None:
+            data["peg_reason_codes"] = ()
+        elif peg_guidance_reasons is not None:
+            data["peg_reason_codes"] = peg_guidance_reasons
+        else:
+            data["peg_reason_codes"] = ("growth_convention_unsourced:company_guidance",)
     peg_reason_codes = tuple(str(code) for code in (data.pop("peg_reason_codes", None) or ()))
     return StrategyRunDecision(
         **(

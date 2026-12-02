@@ -20,6 +20,10 @@ _METRIC_NODE_ONLY_FIELDS = (
     "peg_geometric_cagr_rank",
     "peg_geometric_cagr_reason_codes",
     "peg_geometric_cagr_confidence",
+    "peg_guidance",
+    "peg_guidance_rank",
+    "peg_guidance_reason_codes",
+    "peg_guidance_confidence",
 )
 
 

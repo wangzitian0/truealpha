@@ -31,6 +31,11 @@ from data_engine.lanes.cards import (
     CardMaterializationConfig,
     research_card_materialization_pipeline_job,
 )
+from data_engine.lanes.deepening import (
+    DEEPENING_JOB_NAME,
+    DeepeningConfig,
+    deepen_uncertain_cells_pipeline_job,
+)
 
 BOOT_CANARY_TAG = "truealpha/boot_canary"
 
@@ -118,7 +123,12 @@ def _tick_run_request(
 
 
 @dg.sensor(
-    jobs=[*list(capture_defs.jobs or []), nightly_backtest_pipeline_job, research_card_materialization_pipeline_job],
+    jobs=[
+        *list(capture_defs.jobs or []),
+        nightly_backtest_pipeline_job,
+        research_card_materialization_pipeline_job,
+        deepen_uncertain_cells_pipeline_job,
+    ],
     minimum_interval_seconds=30,
     default_status=dg.DefaultSensorStatus.RUNNING,
 )
@@ -189,6 +199,29 @@ def pipeline_trigger_sensor(context: dg.SensorEvaluationContext):
                     run_key=run_key,
                     job_name=CARD_MATERIALIZATION_JOB_NAME,
                     run_config=dg.RunConfig(ops={"run_research_card_materialization_op": card_cfg}),
+                )
+            elif job_name == DEEPENING_JOB_NAME:
+                cfg = raw_config if isinstance(raw_config, dict) else {}
+                try:
+                    deep_cfg = DeepeningConfig(
+                        executed_at=exec_iso,
+                        universe=str(cfg.get("universe") or "topt"),
+                        max_cells=int(cfg.get("max_cells") or 8),
+                        token_budget=int(cfg.get("token_budget") or 200_000),
+                        confidence_threshold=str(cfg.get("confidence_threshold") or "0.60"),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    context.log.warning(f"Skipping invalid deepening trigger request {request_id}: {exc}")
+                    connection.execute(
+                        "update ops.pipeline_trigger_requests "
+                        "set consumed_at = clock_timestamp(), launched_run_key = %s where request_id = %s",
+                        (f"invalid:{dedupe_key}", request_id),
+                    )
+                    continue
+                yield dg.RunRequest(
+                    run_key=run_key,
+                    job_name=DEEPENING_JOB_NAME,
+                    run_config=dg.RunConfig(ops={"run_deepen_uncertain_cells_op": deep_cfg}),
                 )
             else:
                 tick = TICK_BY_JOB.get(job_name)

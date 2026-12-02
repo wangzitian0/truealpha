@@ -208,6 +208,10 @@ class EvaluatedDecision:
     peg_geometric_cagr_rank: int | None = None
     peg_geometric_cagr_reason_codes: tuple[str, ...] = ()
     peg_geometric_cagr_confidence: Decimal | None = None
+    peg_guidance: Decimal | None = None
+    peg_guidance_rank: int | None = None
+    peg_guidance_reason_codes: tuple[str, ...] = ()
+    peg_guidance_confidence: Decimal | None = None
     labor_efficiency_metric: str | None = None
     current_price_to_gross_profit: Decimal | None = None
     target_price_to_gross_profit: Decimal | None = None
@@ -452,6 +456,7 @@ def _withheld_peg(decision: EvaluatedDecision) -> EvaluatedDecision:
         peg_reason_codes=codes,
         peg_consensus_reason_codes=codes,
         peg_geometric_cagr_reason_codes=codes,
+        peg_guidance_reason_codes=codes,
     )
 
 
@@ -477,6 +482,7 @@ def _with_peg(
             peg_reason_codes=codes,
             peg_consensus_reason_codes=codes,
             peg_geometric_cagr_reason_codes=codes,
+            peg_guidance_reason_codes=codes,
         )
     peg_facts = _facts_for(issuer, _input_keys("peg"), as_of=as_of)
     historical = peg(
@@ -500,6 +506,13 @@ def _with_peg(
         as_of=as_of,
         cagr_years=3,
     )
+    guidance = peg(
+        _facts_for(issuer, (*_input_keys("peg"), "company_guidance_growth"), as_of=as_of),
+        entity_id=issuer.issuer_id,
+        growth_convention=GrowthConvention.COMPANY_GUIDANCE,
+        as_of=as_of,
+        cagr_years=3,
+    )
     return replace(
         decision,
         peg=historical.value,
@@ -510,6 +523,9 @@ def _with_peg(
         peg_geometric_cagr=geometric.value,
         peg_geometric_cagr_reason_codes=peg_reason_codes(geometric),
         peg_geometric_cagr_confidence=geometric.confidence if geometric.value is not None else None,
+        peg_guidance=guidance.value,
+        peg_guidance_reason_codes=peg_reason_codes(guidance),
+        peg_guidance_confidence=guidance.confidence if guidance.value is not None else None,
     )
 
 
@@ -563,12 +579,23 @@ def rank_and_select(
             start=1,
         )
     }
+    guidance_positions = {
+        d.issuer_id: pos
+        for pos, d in enumerate(
+            sorted(
+                (d for d in decisions if d.peg_guidance is not None),
+                key=lambda d: (d.peg_guidance, d.issuer_id),
+            ),
+            start=1,
+        )
+    }
     with_peg = [
         replace(
             d,
             peg_rank=peg_positions.get(d.issuer_id),
             peg_consensus_rank=consensus_positions.get(d.issuer_id),
             peg_geometric_cagr_rank=geometric_positions.get(d.issuer_id),
+            peg_guidance_rank=guidance_positions.get(d.issuer_id),
         )
         for d in decisions
     ]
