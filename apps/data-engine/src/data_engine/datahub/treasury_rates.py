@@ -100,7 +100,8 @@ def knowable_at_of(observation_date: date) -> datetime:
 
 
 def fetch_key_of(year: int, *, on: date) -> FetchKey:
-    return FetchKey(seat=SOURCE.value, endpoint=ENDPOINT, canonical_entity_id=f"year:{year}", as_of=on.isoformat())
+    entity = f"archive:{HISTORICAL_BUNDLE_RANGE}" if year <= HISTORICAL_BUNDLE_LAST_YEAR else f"year:{year}"
+    return FetchKey(seat=SOURCE.value, endpoint=ENDPOINT, canonical_entity_id=entity, as_of=on.isoformat())
 
 
 def has_landed(connection: psycopg.Connection[Any], key: FetchKey) -> bool:
@@ -268,10 +269,25 @@ def _refresh_year(
     clock: Callable[[], datetime],
     store: RawObjectStore | None,
     registration: MacroSourceRegistration,
-) -> YearResult:
+    bundle_cache: Mapping[str, tuple[bytes, int, datetime]] | None = None,
+) -> tuple[YearResult, tuple[str, tuple[bytes, int, datetime]] | None]:
     key = fetch_key_of(year, on=clock().astimezone(UTC).date())
+    cached = bundle_cache.get(key.source_record_id) if bundle_cache is not None else None
+    if cached is not None:
+        body, fetch_id, fetched_at = cached
+        observations = parse_par_yield_csv(body, year=year, series=registration.series)
+        inserted = persist_observations(connection, observations, year=year, fetch_id=fetch_id, fetched_at=fetched_at)
+        return (
+            YearResult(
+                year=year,
+                inserted=inserted,
+                fetch_id=fetch_id,
+                observations=sum(len(v) for v in observations.values()),
+            ),
+            None,
+        )
     if has_landed(connection, key):
-        return YearResult(year=year, inserted=0, fetch_id=None, observations=0, reused=True)
+        return YearResult(year=year, inserted=0, fetch_id=None, observations=0, reused=True), None
     body = fetch(year, key)
     fetched_at = clock()
     observations = parse_par_yield_csv(body, year=year, series=registration.series)
@@ -290,9 +306,11 @@ def _refresh_year(
         store=store,
     )
     inserted = persist_observations(connection, observations, year=year, fetch_id=fetch_id, fetched_at=fetched_at)
-    return YearResult(
+    result = YearResult(
         year=year, inserted=inserted, fetch_id=fetch_id, observations=sum(len(v) for v in observations.values())
     )
+    cache_entry = (key.source_record_id, (body, fetch_id, fetched_at)) if year <= HISTORICAL_BUNDLE_LAST_YEAR else None
+    return result, cache_entry
 
 
 def refresh_macro_series(
@@ -309,12 +327,22 @@ def refresh_macro_series(
     results: list[YearResult] = []
     failures: list[str] = []
     first_error: Exception | None = None
+    bundle_cache: dict[str, tuple[bytes, int, datetime]] = {}
     for year in years_to_fetch(connection, today=today, registration=registration):
         try:
-            results.append(
-                _refresh_year(connection, year, fetch=fetch, clock=clock, store=store, registration=registration)
+            year_result, cache_entry = _refresh_year(
+                connection,
+                year,
+                fetch=fetch,
+                clock=clock,
+                store=store,
+                registration=registration,
+                bundle_cache=bundle_cache,
             )
             connection.commit()
+            if cache_entry is not None:
+                bundle_cache[cache_entry[0]] = cache_entry[1]
+            results.append(year_result)
         except Exception as error:  # noqa: BLE001
             connection.rollback()
             log.exception("treasury %s file failed", year)
