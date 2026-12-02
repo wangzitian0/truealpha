@@ -1474,6 +1474,100 @@
         "additionalProperties": true,
         "type": "object"
       },
+      "AnalystSummaryDetail": {
+        "properties": {
+          "analyst_id": {
+            "type": "string",
+            "title": "Analyst Id"
+          },
+          "analyst_name": {
+            "type": "string",
+            "title": "Analyst Name"
+          },
+          "institution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Institution"
+          },
+          "latest_rating": {
+            "type": "integer",
+            "title": "Latest Rating"
+          },
+          "latest_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Date"
+          },
+          "latest_target_price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Target Price"
+          },
+          "matured_calls": {
+            "type": "integer",
+            "title": "Matured Calls",
+            "default": 0
+          },
+          "hit_rate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hit Rate"
+          },
+          "avg_realized_return": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Realized Return"
+          },
+          "confidence": {
+            "type": "string",
+            "title": "Confidence",
+            "default": "0"
+          },
+          "vendor_timestamp": {
+            "type": "boolean",
+            "title": "Vendor Timestamp",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analyst_id",
+          "analyst_name",
+          "latest_rating"
+        ],
+        "title": "AnalystSummaryDetail"
+      },
       "AvailabilityStatus": {
         "type": "string",
         "enum": [
@@ -4312,6 +4406,22 @@
           "max_partner_share": {
             "type": "string",
             "title": "Max Partner Share"
+          },
+          "partners": {
+            "items": {
+              "$ref": "#/components/schemas/SupplyChainPartnerDetail"
+            },
+            "type": "array",
+            "title": "Partners",
+            "default": []
+          },
+          "scenario_exposures": {
+            "items": {
+              "$ref": "#/components/schemas/SupplyChainScenarioExposure"
+            },
+            "type": "array",
+            "title": "Scenario Exposures",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -4331,6 +4441,134 @@
           "max_partner_share"
         ],
         "title": "SupplyChainExposure"
+      },
+      "SupplyChainPartnerDetail": {
+        "properties": {
+          "partner_id": {
+            "type": "string",
+            "title": "Partner Id"
+          },
+          "partner_name": {
+            "type": "string",
+            "title": "Partner Name"
+          },
+          "relation_type": {
+            "type": "string",
+            "title": "Relation Type"
+          },
+          "revenue_share": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revenue Share"
+          },
+          "confidence": {
+            "type": "string",
+            "title": "Confidence",
+            "default": "0"
+          },
+          "evidence_quote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Quote"
+          },
+          "raw_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "partner_id",
+          "partner_name",
+          "relation_type"
+        ],
+        "title": "SupplyChainPartnerDetail"
+      },
+      "SupplyChainScenarioExposure": {
+        "properties": {
+          "scenario_id": {
+            "type": "string",
+            "title": "Scenario Id"
+          },
+          "shock_label": {
+            "type": "string",
+            "title": "Shock Label"
+          },
+          "target_role": {
+            "type": "string",
+            "title": "Target Role"
+          },
+          "shock_magnitude": {
+            "type": "string",
+            "title": "Shock Magnitude"
+          },
+          "exposure_score": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exposure Score"
+          },
+          "propagated_shock": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Propagated Shock"
+          },
+          "affected_partners": {
+            "type": "integer",
+            "title": "Affected Partners",
+            "default": 0
+          },
+          "shock_model_version": {
+            "type": "string",
+            "title": "Shock Model Version",
+            "default": "supply-chain-shock:v1"
+          },
+          "claim_class": {
+            "type": "string",
+            "title": "Claim Class",
+            "default": "scenario_only"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scenario_id",
+          "shock_label",
+          "target_role",
+          "shock_magnitude"
+        ],
+        "title": "SupplyChainScenarioExposure"
       },
       "ThemePurityGroupDto": {
         "properties": {

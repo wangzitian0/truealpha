@@ -344,6 +344,20 @@ begin
        or to_regclass('mart.capture_status') is not null then
         raise exception 'retired staging/mart ops compatibility views must not exist';
     end if;
+
+    -- #1743: issuer module breakdown JSONB columns exist on mart tables.
+    if not exists (
+        select 1 from information_schema.columns
+        where table_schema = 'mart' and table_name = 'issuer_supply_chain_exposure' and column_name = 'partners_json'
+    ) or not exists (
+        select 1 from information_schema.columns
+        where table_schema = 'mart' and table_name = 'issuer_supply_chain_exposure' and column_name = 'scenario_exposures_json'
+    ) or not exists (
+        select 1 from information_schema.columns
+        where table_schema = 'mart' and table_name = 'issuer_analyst_ratings' and column_name = 'analysts_json'
+    ) then
+        raise exception 'issuer module breakdown JSONB columns missing from mart tables';
+    end if;
 end;
 $$;
 

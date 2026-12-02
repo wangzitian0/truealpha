@@ -14,15 +14,18 @@ from typing import Any
 
 from factors.base.supply_chain_exposure import (
     MIN_EDGE_CONFIDENCE,
+    SHOCK_MODEL_VERSION,
     SupplyChainExposure,
     SupplyChainPartner,
     supply_chain_exposure,
 )
 from psycopg import Connection
+from psycopg.types.json import Jsonb
 
 from data_engine.datahub._helpers import (
     DEFAULT_CONFIDENCE_POLICY,
     execute_many,
+    has_column,
     has_table,
     parse_decimal,
     safe_call,
@@ -63,10 +66,16 @@ _UPDATE_COLS = (
     "availability_status",
     "source_evidence_status",
 )
+_UPDATE_WITH_BREAKDOWNS_COLS = (*_UPDATE_COLS, "partners_json", "scenario_exposures_json")
 _INSERT_SQL = (
     f"insert into mart.issuer_supply_chain_exposure (run_id, issuer_id, {', '.join(_UPDATE_COLS)}) "
     f"values ({', '.join(('%s',) * (len(_UPDATE_COLS) + 2))}) on conflict (run_id, issuer_id) do update set "
     + ", ".join(f"{col} = excluded.{col}" for col in _UPDATE_COLS)
+)
+_INSERT_WITH_BREAKDOWNS_SQL = (
+    f"insert into mart.issuer_supply_chain_exposure (run_id, issuer_id, {', '.join(_UPDATE_WITH_BREAKDOWNS_COLS)}) "
+    f"values ({', '.join(('%s',) * (len(_UPDATE_WITH_BREAKDOWNS_COLS) + 2))}) on conflict (run_id, issuer_id) do update set "
+    + ", ".join(f"{col} = excluded.{col}" for col in _UPDATE_WITH_BREAKDOWNS_COLS)
 )
 
 
@@ -586,6 +595,94 @@ def persist_extracted_supply_chain_edges(
     return inserted
 
 
+def _build_supply_chain_breakdowns(
+    partners: Sequence[SupplyChainPartner],
+    evidence_by_key: dict[tuple[str, str], tuple[str | None, str | None]] | None = None,
+    *,
+    entity_id: str,
+    as_of: datetime,
+    supplies_to_edges_exist: bool,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    eligible = [p for p in partners if p.confidence >= MIN_EDGE_CONFIDENCE]
+    if not eligible:
+        return [], []
+    ev_map = evidence_by_key or {}
+    sorted_partners = sorted(
+        eligible,
+        key=lambda p: (
+            p.revenue_share is None,
+            -(p.revenue_share or Decimal(0)),
+            -p.confidence,
+            p.relation_type,
+            p.partner_name.lower(),
+            p.partner_id,
+        ),
+    )
+    partners_json: list[dict[str, Any]] = []
+    for p in sorted_partners[:50]:
+        quote, raw_ref = ev_map.get((p.relation_type, p.partner_id), (None, None))
+        partners_json.append(
+            {
+                "partner_id": p.partner_id,
+                "partner_name": p.partner_name,
+                "relation_type": p.relation_type,
+                "revenue_share": str(p.revenue_share) if p.revenue_share is not None else None,
+                "confidence": str(p.confidence),
+                "evidence_quote": quote,
+                "raw_ref": raw_ref,
+            }
+        )
+
+    scenario_specs = (
+        (
+            "supplier_disruption_20pct",
+            "Supplier disruption (-20%)",
+            "supplier",
+            Decimal("-0.20"),
+            [p for p in eligible if p.relation_type == "supplier"],
+        ),
+        (
+            "customer_demand_20pct",
+            "Customer demand shock (+20%)",
+            "customer",
+            Decimal("0.20"),
+            [p for p in eligible if p.relation_type == "customer"],
+        ),
+        (
+            "broad_network_stress_30pct",
+            "Broad supply-network stress (-30%)",
+            "all",
+            Decimal("-0.30"),
+            eligible,
+        ),
+    )
+    scenario_exposures_json: list[dict[str, Any]] = []
+    for scenario_id, shock_label, target_role, shock_mag, subset in scenario_specs:
+        if not subset:
+            continue
+        sc = supply_chain_exposure(
+            subset,
+            entity_id=entity_id,
+            as_of=as_of,
+            supplies_to_edges_exist=supplies_to_edges_exist,
+            shock_magnitude=shock_mag,
+        )
+        scenario_exposures_json.append(
+            {
+                "scenario_id": scenario_id,
+                "shock_label": shock_label,
+                "target_role": target_role,
+                "shock_magnitude": str(shock_mag),
+                "exposure_score": str(sc.exposure_score) if sc.exposure_score is not None else None,
+                "propagated_shock": str(sc.propagated_shock) if sc.propagated_shock is not None else None,
+                "affected_partners": len(subset),
+                "shock_model_version": SHOCK_MODEL_VERSION,
+                "claim_class": "scenario_only",
+            }
+        )
+    return partners_json, scenario_exposures_json
+
+
 def _exposure_params(
     item: dict[str, Any] | SupplyChainExposure, *, as_of: datetime, default_extractor: str = "graph:entity-relations:v1"
 ) -> tuple[Any, ...]:
@@ -630,6 +727,22 @@ def _exposure_params(
     )
 
 
+def _exposure_breakdowns_for_item(item: dict[str, Any] | SupplyChainExposure, *, as_of: datetime) -> tuple[Any, Any]:
+    if isinstance(item, dict):
+        explicit_partners = item.get("partners_json")
+        explicit_scenarios = item.get("scenario_exposures_json")
+        if explicit_partners is not None or explicit_scenarios is not None:
+            return list(explicit_partners or ()), list(explicit_scenarios or ())
+        if "partners" in item and isinstance(item["partners"], Sequence):
+            return _build_supply_chain_breakdowns(
+                item["partners"],
+                entity_id=str(item["issuer_id"]),
+                as_of=as_of,
+                supplies_to_edges_exist=bool(item.get("supplies_to_edges_exist", False)),
+            )
+    return [], []
+
+
 def materialize_supply_chain_exposure(
     connection: Connection[Any],
     *,
@@ -640,12 +753,26 @@ def materialize_supply_chain_exposure(
 ) -> int:
     """Materialize exposure rows into `mart.issuer_supply_chain_exposure`."""
     as_of, source_status = unbacked_status_values(cutoff)
-    rows = [
-        (run_id, issuer_id, as_of, *fields, source_status)
-        for item in exposure_data
-        for issuer_id, *fields in (_exposure_params(item, as_of=as_of, default_extractor=default_extractor),)
-    ]
-    execute_many(connection, _INSERT_SQL, rows)
+    store_breakdowns = has_column(connection, "mart", "issuer_supply_chain_exposure", "partners_json")
+    rows = []
+    for item in exposure_data:
+        issuer_id, *fields = _exposure_params(item, as_of=as_of, default_extractor=default_extractor)
+        if store_breakdowns:
+            partners_json, scenario_exposures_json = _exposure_breakdowns_for_item(item, as_of=as_of)
+            rows.append(
+                (
+                    run_id,
+                    issuer_id,
+                    as_of,
+                    *fields,
+                    source_status,
+                    Jsonb(partners_json),
+                    Jsonb(scenario_exposures_json),
+                )
+            )
+        else:
+            rows.append((run_id, issuer_id, as_of, *fields, source_status))
+    execute_many(connection, _INSERT_WITH_BREAKDOWNS_SQL if store_breakdowns else _INSERT_SQL, rows)
     return len(exposure_data)
 
 
@@ -713,15 +840,16 @@ def _resolve_relation_endpoint(row: Sequence[Any], alias_set: set[str]) -> tuple
     return None
 
 
-def _load_issuer_graph_partners(
+def _load_issuer_graph_partners_with_evidence(
     connection: Connection[Any],
     *,
     issuer: CanonicalIssuer,
     cutoff: datetime,
     cutoff_date: Any,
     current_raw_ref: str | None = None,
-) -> list[SupplyChainPartner]:
+) -> tuple[list[SupplyChainPartner], dict[tuple[str, str], tuple[str | None, str | None]]]:
     partners: list[SupplyChainPartner] = []
+    evidence_by_key: dict[tuple[str, str], tuple[str | None, str | None]] = {}
     seen_edges: dict[tuple[str, str], int] = {}
     det_uuid = (
         _deterministic_partner_uuid(issuer.legacy_id) if issuer.legacy_id and not is_uuid(issuer.legacy_id) else ""
@@ -731,7 +859,8 @@ def _load_issuer_graph_partners(
         rows = safe_fetchall(
             connection,
             "select r.from_entity_id::text, r.to_entity_id::text, r.confidence, r.attributes->>'revenue_share_pct', "
-            "coalesce(nf.value, r.from_entity_id::text), coalesce(nt.value, r.to_entity_id::text) "
+            "coalesce(nf.value, r.from_entity_id::text), coalesce(nt.value, r.to_entity_id::text), "
+            "r.evidence->>'quote', r.raw_ref "
             "from staging.entity_relations r "
             "left join lateral ("
             "  select ea.value from staging.entity_aliases ea "
@@ -754,10 +883,13 @@ def _load_issuer_graph_partners(
             if not isinstance(row, tuple | list) or (ep := _resolve_relation_endpoint(row, alias_set)) is None:
                 continue
             rel_type, p_id, p_name, conf, raw_pct = ep
+            raw_quote = str(row[6]).strip() if len(row) >= 7 and row[6] is not None and str(row[6]).strip() else None
+            raw_ref = str(row[7]).strip() if len(row) >= 8 and row[7] is not None and str(row[7]).strip() else None
             share = _parse_revenue_share_pct(raw_pct)
             idx = next((seen_edges[k] for k in _partner_index_keys(rel_type, p_id, p_name) if k in seen_edges), None)
             if idx is None:
                 _append_partner(partners, seen_edges, p_id, p_name, rel_type, share, conf)
+                evidence_by_key[(rel_type, p_id)] = (raw_quote, raw_ref)
                 continue
             existing = partners[idx]
             merged_name = (
@@ -770,7 +902,27 @@ def _load_issuer_graph_partners(
                 partner_name=merged_name,
                 revenue_share=existing.revenue_share if existing.revenue_share is not None else share,
             )
+            prev_quote, prev_ref = evidence_by_key.get((rel_type, existing.partner_id), (None, None))
+            evidence_by_key[(rel_type, existing.partner_id)] = (prev_quote or raw_quote, prev_ref or raw_ref)
             _register_partner_index(seen_edges, rel_type, p_id, merged_name, idx)
+    return partners, evidence_by_key
+
+
+def _load_issuer_graph_partners(
+    connection: Connection[Any],
+    *,
+    issuer: CanonicalIssuer,
+    cutoff: datetime,
+    cutoff_date: Any,
+    current_raw_ref: str | None = None,
+) -> list[SupplyChainPartner]:
+    partners, _ = _load_issuer_graph_partners_with_evidence(
+        connection,
+        issuer=issuer,
+        cutoff=cutoff,
+        cutoff_date=cutoff_date,
+        current_raw_ref=current_raw_ref,
+    )
     return partners
 
 
@@ -811,10 +963,12 @@ def materialize_universe_supply_chain_exposure(
                 "reason_codes": ["context_window_exceeded"],
                 "extractor": f"model:{llm.SUPPLY_CHAIN_PROMPT_VERSION}:context_exceeded",
                 "availability_status": "unavailable",
+                "partners_json": [],
+                "scenario_exposures_json": [],
             }
         else:
-            partners = (
-                _load_issuer_graph_partners(
+            partners, evidence_by_key = (
+                _load_issuer_graph_partners_with_evidence(
                     connection,
                     issuer=issuer,
                     cutoff=cutoff,
@@ -822,11 +976,31 @@ def materialize_universe_supply_chain_exposure(
                     current_raw_ref=diag.issuer_raw_refs.get(issuer.issuer_id),
                 )
                 if has_edges_table
-                else []
+                else ([], {})
             )
-            item = supply_chain_exposure(
+            exposure = supply_chain_exposure(
                 partners, entity_id=issuer.issuer_id, as_of=cutoff, supplies_to_edges_exist=supplies_to_edges_exist
             )
+            partners_json, scenario_exposures_json = _build_supply_chain_breakdowns(
+                partners,
+                evidence_by_key,
+                entity_id=issuer.issuer_id,
+                as_of=cutoff,
+                supplies_to_edges_exist=supplies_to_edges_exist,
+            )
+            item = {
+                "issuer_id": exposure.entity_id,
+                "exposure_score": exposure.exposure_score,
+                "direct_partners": exposure.direct_partners,
+                "suppliers_count": exposure.suppliers_count,
+                "customers_count": exposure.customers_count,
+                "max_partner_share": exposure.max_partner_share,
+                "confidence": exposure.result.confidence,
+                "reason_codes": list(exposure.result.flags),
+                "availability_status": "available" if exposure.exposure_score is not None else "unavailable",
+                "partners_json": partners_json,
+                "scenario_exposures_json": scenario_exposures_json,
+            }
         count += materialize_supply_chain_exposure(
             connection,
             run_id=run_id,

@@ -9,6 +9,39 @@ import { ResearchTable } from "@/components/research-table";
 import { TraceInputsTable } from "@/components/trace-inputs-table";
 import { loadAuthed } from "../../../_load";
 
+interface AnalystSummaryRow {
+  analyst_id?: string;
+  analyst_name?: string;
+  institution?: string | null;
+  latest_rating?: number | string | null;
+  latest_date?: string | null;
+  latest_target_price?: string | null;
+  matured_calls?: number | null;
+  hit_rate?: string | null;
+  avg_realized_return?: string | null;
+  confidence?: string | null;
+}
+
+interface SupplyPartnerRow {
+  partner_id?: string;
+  partner_name?: string;
+  relation_type?: string;
+  revenue_share?: string | null;
+  confidence?: string | null;
+  evidence_quote?: string | null;
+}
+
+interface SupplyScenarioRow {
+  scenario_id?: string;
+  shock_label?: string;
+  target_role?: string;
+  shock_magnitude?: string;
+  exposure_score?: string | null;
+  propagated_shock?: string | null;
+  affected_partners?: number | null;
+  claim_class?: string;
+}
+
 export const dynamic = "force-dynamic";
 
 export default async function EntityDetailPage({
@@ -144,16 +177,104 @@ export default async function EntityDetailPage({
             </div>
           )}
           {(detail.node_values?.length ?? 0) > 0 && <div className="rounded-xl border border-border bg-card p-5"><h2 className="text-base font-semibold">Metric forest nodes</h2><TraceInputsTable nodeValues={detail.node_values ?? []} /></div>}
-          {analystRatings && (
-            <div className="rounded-xl border border-border bg-card p-4 text-xs text-gray-300">
-              <strong className="text-white">Analyst Consensus:</strong>{" "}
-              {formatCell(analystRatings.consensus_rating as string | null)} · Target Price:{" "}
-              {formatCell(formatRatio(analystRatings.target_price as string | null))} · Track Record:{" "}
-              {formatCell(formatRatio(analystRatings.track_record_score as string | null))} · Analysts:{" "}
-              {String(analystRatings.analysts_count ?? 0)}
-            </div>
-          )}
-          {supplyExposure && <div className="rounded-xl border border-border bg-card p-4 text-xs text-gray-300"><strong className="text-white">Supply Chain Scenario Exposure:</strong> {formatCell(supplyExposure.exposure_score as string | null)} · Partners: {String(supplyExposure.direct_partners ?? 0)}</div>}
+          {analystRatings && (() => {
+            const analysts = Array.isArray(analystRatings.analysts) ? (analystRatings.analysts as AnalystSummaryRow[]) : [];
+            return (
+              <div className="space-y-3 rounded-xl border border-border bg-card p-5" data-testid="entity-analyst-section">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="text-base font-semibold text-white">Analyst Consensus &amp; Matured Track Record</h2>
+                  <span className="font-mono text-xs text-gray-400">
+                    Rating {formatCell(analystRatings.consensus_rating as string | null)} · Target{" "}
+                    {formatCell(formatRatio(analystRatings.target_price as string | null))} · Track Record{" "}
+                    {formatCell(formatRatio(analystRatings.track_record_score as string | null))} · Analysts{" "}
+                    {String(analystRatings.analysts_count ?? 0)} (Buy {String(analystRatings.buy_count ?? 0)} / Hold{" "}
+                    {String(analystRatings.hold_count ?? 0)} / Sell {String(analystRatings.sell_count ?? 0)})
+                  </span>
+                </div>
+                {analysts.length > 0 && (
+                  <>
+                    <ResearchTable
+                      caption="Per-analyst calls &amp; 90-day matured track record"
+                      headers={["Analyst", "Institution", "Rating", "Target", "Date", "Matured", "Hit rate", "Avg 90d return", "Conf"]}
+                    >
+                      {analysts.map((a, idx) => (
+                        <tr key={`${a.analyst_id ?? idx}`} className="border-t border-border font-mono text-xs">
+                          <td className={`${td} font-sans font-medium text-white`}>{formatCell(a.analyst_name ?? a.analyst_id)}</td>
+                          <td className={`${td} font-sans text-gray-300`}>{formatCell(a.institution)}</td>
+                          <td className={`${td} tabular-nums`}>{formatCell(a.latest_rating)}</td>
+                          <td className={`${td} tabular-nums`}>{formatCell(formatRatio(a.latest_target_price))}</td>
+                          <td className={td}>{formatCell(a.latest_date)}</td>
+                          <td className={`${td} tabular-nums`}>{formatCell(a.matured_calls)}</td>
+                          <td className={`${td} tabular-nums`}>{formatCell(formatPercentFromFraction(a.hit_rate))}</td>
+                          <td className={`${td} tabular-nums ${signColor(a.avg_realized_return)}`}>
+                            {formatCell(formatPercentFromFraction(a.avg_realized_return))}
+                          </td>
+                          <td className={`${td} tabular-nums`}>{formatCell(formatRatio(a.confidence))}</td>
+                        </tr>
+                      ))}
+                    </ResearchTable>
+                    <p className="text-[11px] text-gray-500">Source dates follow Moomoo vendor timestamps (`vendor_timestamp`); 90-day outcomes evaluated against PIT split-adjusted closes.</p>
+                  </>
+                )}
+              </div>
+            );
+          })()}
+          {supplyExposure && (() => {
+            const partners = Array.isArray(supplyExposure.partners) ? (supplyExposure.partners as SupplyPartnerRow[]) : [];
+            const scenarios = Array.isArray(supplyExposure.scenario_exposures)
+              ? (supplyExposure.scenario_exposures as SupplyScenarioRow[])
+              : [];
+            return (
+              <div className="space-y-3 rounded-xl border border-border bg-card p-5" data-testid="entity-supply-chain-section">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="text-base font-semibold text-white">Supply Chain Concentration &amp; Shock Scenarios</h2>
+                  <span className="font-mono text-xs text-gray-400">
+                    Exposure {formatCell(formatRatio(supplyExposure.exposure_score as string | null))} · Partners{" "}
+                    {String(supplyExposure.direct_partners ?? 0)} (Suppliers {String(supplyExposure.suppliers_count ?? 0)} / Customers{" "}
+                    {String(supplyExposure.customers_count ?? 0)}) · Max share{" "}
+                    {formatCell(formatPercentFromFraction(supplyExposure.max_partner_share as string | null))} · Conf{" "}
+                    {formatCell(formatRatio(supplyExposure.confidence as string | null))}
+                  </span>
+                </div>
+                {scenarios.length > 0 && (
+                  <ResearchTable
+                    caption="Deterministic supply-chain shock scenarios"
+                    headers={["Scenario", "Scope", "Shock", "Exposure", "Propagated shock", "Partners", "Class"]}
+                  >
+                    {scenarios.map((s, idx) => (
+                      <tr key={`${s.scenario_id ?? idx}`} className="border-t border-border font-mono text-xs">
+                        <td className={`${td} font-sans font-medium text-white`}>{formatCell(s.shock_label ?? s.scenario_id)}</td>
+                        <td className={td}>{formatCell(s.target_role)}</td>
+                        <td className={`${td} tabular-nums`}>{formatCell(formatPercentFromFraction(s.shock_magnitude))}</td>
+                        <td className={`${td} tabular-nums`}>{formatCell(formatRatio(s.exposure_score))}</td>
+                        <td className={`${td} tabular-nums`}>{formatCell(formatPercentFromFraction(s.propagated_shock))}</td>
+                        <td className={`${td} tabular-nums`}>{formatCell(s.affected_partners)}</td>
+                        <td className={`${td} text-amber-300`}>{formatCell(s.claim_class)}</td>
+                      </tr>
+                    ))}
+                  </ResearchTable>
+                )}
+                {partners.length > 0 && (
+                  <ResearchTable
+                    caption="10-K disclosed supply-chain partners"
+                    headers={["Partner", "Role", "Revenue share", "Conf", "10-K evidence"]}
+                  >
+                    {partners.map((p, idx) => (
+                      <tr key={`${p.partner_id ?? idx}-${p.relation_type ?? idx}`} className="border-t border-border text-xs">
+                        <td className={`${td} font-medium text-white`}>{formatCell(p.partner_name ?? p.partner_id)}</td>
+                        <td className={`${td} font-mono`}>{formatCell(p.relation_type)}</td>
+                        <td className={`${td} font-mono tabular-nums`}>{formatCell(formatPercentFromFraction(p.revenue_share))}</td>
+                        <td className={`${td} font-mono tabular-nums`}>{formatCell(formatRatio(p.confidence))}</td>
+                        <td className={`${td} max-w-md truncate text-gray-400`} title={p.evidence_quote ?? undefined}>
+                          {formatCell(p.evidence_quote)}
+                        </td>
+                      </tr>
+                    ))}
+                  </ResearchTable>
+                )}
+              </div>
+            );
+          })()}
         </>
       )}
     </section>

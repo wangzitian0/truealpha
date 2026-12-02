@@ -12,6 +12,8 @@ import pytest
 from data_engine.datahub.analyst_ratings import (
     _consensus_confidence,
     compute_matured_track_record,
+    compute_per_analyst_summaries,
+    materialize_analyst_ratings,
     materialize_universe_analyst_ratings,
 )
 from data_engine.sources import moomoo as mm
@@ -142,3 +144,96 @@ def test_compute_matured_track_record_evaluates_past_calls_against_pit_closes() 
         as_of=datetime(2026, 11, 24, tzinfo=UTC),
     )
     assert score == Decimal("0.5")
+
+
+def test_compute_per_analyst_summaries_and_materialize_analysts_json() -> None:
+    payload = {
+        "analyst_rating_summary_list": [
+            {
+                "analyst_info": {
+                    "analyst_id": "a-1",
+                    "analyst_name": "Alice Analyst",
+                    "institution_name": "Alpha Securities",
+                    "success_rate": 85,
+                },
+                "rating_item_list": [
+                    {"recommendation_date_str": "2026-01-05", "rating": 5, "target_price": 150},
+                    {"recommendation_date_str": "2026-10-01", "rating": 5, "target_price": 165},
+                ],
+            },
+            {
+                "analyst_info": {
+                    "analyst_id": "a-2",
+                    "analyst_name": "Bob Bear",
+                    "institution_name": "Beta Research",
+                    "success_rate": 60,
+                },
+                "rating_item_list": [
+                    {"recommendation_date_str": "2026-02-02", "rating": 2, "target_price": 95},
+                ],
+            },
+        ]
+    }
+    closes = [
+        (date(2026, 1, 5), Decimal("100")),
+        (date(2026, 2, 2), Decimal("110")),
+        (date(2026, 4, 3), Decimal("120")),
+        (date(2026, 5, 1), Decimal("125")),
+    ]
+    summaries = compute_per_analyst_summaries(
+        payload,
+        closes=closes,
+        as_of=datetime(2026, 11, 24, tzinfo=UTC),
+    )
+    assert [s["analyst_id"] for s in summaries] == ["a-1", "a-2"]
+    assert summaries[0]["institution"] == "Alpha Securities"
+    assert summaries[0]["latest_rating"] == 5
+    assert summaries[0]["latest_target_price"] == "165"
+    assert summaries[0]["matured_calls"] == 1
+    assert summaries[0]["hit_rate"] == "1.0000"
+    assert summaries[1]["hit_rate"] == "0.0000"
+
+    executed: list[tuple[str, Any]] = []
+
+    class _FakeCur:
+        def execute(self, sql: str, params: Any = None) -> None:
+            executed.append((sql, params))
+
+        def fetchone(self) -> tuple[bool]:
+            return (True,)
+
+        def __enter__(self) -> _FakeCur:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    class _FakeConn:
+        def cursor(self) -> _FakeCur:
+            return _FakeCur()
+
+        def execute(self, sql: str, params: Any = None) -> None:
+            executed.append((sql, params))
+
+    written = materialize_analyst_ratings(
+        _FakeConn(),  # type: ignore[arg-type]
+        run_id="capture-run:" + "c" * 64,
+        cutoff=datetime(2026, 11, 24, tzinfo=UTC),
+        ratings_data=[
+            {
+                "issuer_id": "33333333-3333-3333-3333-333333333333",
+                "consensus_rating": Decimal("4"),
+                "analysts_count": 2,
+                "buy_count": 1,
+                "hold_count": 0,
+                "sell_count": 1,
+                "analysts": summaries,
+            }
+        ],
+    )
+    assert written == 1
+    insert_sql, insert_params = next(
+        (sql, params) for sql, params in executed if "insert into mart.issuer_analyst_ratings" in sql
+    )
+    assert "analysts_json" in insert_sql
+    assert insert_params[-1].obj == summaries

@@ -11,8 +11,14 @@ from decimal import ROUND_HALF_UP, Decimal
 from numbers import Real
 from typing import Any
 
-from factors.base.analyst_track_record import AnalystRatingItem, AnalystTrackRecord, analyst_track_record
+from factors.base.analyst_track_record import (
+    AnalystRatingItem,
+    AnalystTrackRecord,
+    _score_matured_rating,
+    analyst_track_record,
+)
 from psycopg import Connection
+from psycopg.types.json import Jsonb
 
 from data_engine.datahub._helpers import (
     has_column,
@@ -32,6 +38,7 @@ __all__ = (
     "FetchFailure",
     "UniverseCapture",
     "analyst_track_record",
+    "compute_per_analyst_summaries",
     "materialize_analyst_ratings",
     "materialize_universe_analyst_ratings",
     "parse_rating_summary",
@@ -66,6 +73,25 @@ _INSERT_WITH_TARGETS_SQL = (
     "target_price = excluded.target_price, "
     "target_high = excluded.target_high, target_low = excluded.target_low, "
     "track_record_score = excluded.track_record_score "
+    "where not (mart.issuer_analyst_ratings.availability_status = 'available' "
+    "and excluded.availability_status <> 'available' "
+    "and exists (select 1 from unnest(excluded.reason_codes) as code where starts_with(code, 'fetch_error:')))"
+)
+
+_INSERT_WITH_TARGETS_AND_ANALYSTS_SQL = (
+    "insert into mart.issuer_analyst_ratings ("
+    "run_id, issuer_id, cutoff, consensus_rating, analysts_count, buy_count, hold_count, sell_count, "
+    "confidence, reason_codes, extractor, availability_status, source_evidence_status, "
+    "target_price, target_high, target_low, track_record_score, analysts_json"
+    ") values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb) on conflict (run_id, issuer_id) do update set "
+    "cutoff = excluded.cutoff, consensus_rating = excluded.consensus_rating, analysts_count = excluded.analysts_count, "
+    "buy_count = excluded.buy_count, hold_count = excluded.hold_count, sell_count = excluded.sell_count, "
+    "confidence = excluded.confidence, reason_codes = excluded.reason_codes, extractor = excluded.extractor, "
+    "availability_status = excluded.availability_status, source_evidence_status = excluded.source_evidence_status, "
+    "target_price = excluded.target_price, "
+    "target_high = excluded.target_high, target_low = excluded.target_low, "
+    "track_record_score = excluded.track_record_score, "
+    "analysts_json = excluded.analysts_json "
     "where not (mart.issuer_analyst_ratings.availability_status = 'available' "
     "and excluded.availability_status <> 'available' "
     "and exists (select 1 from unnest(excluded.reason_codes) as code where starts_with(code, 'fetch_error:')))"
@@ -358,6 +384,50 @@ def _last_close_on_or_before(closes: Sequence[tuple[date, Decimal]], target: dat
     return best
 
 
+def _matured_items_for_entry(
+    analyst_id: str,
+    items: Sequence[Any],
+    *,
+    conf: Decimal,
+    closes: Sequence[tuple[date, Decimal]],
+    cutoff_day: date,
+    cutoff_iso: str,
+    horizon_days: int,
+) -> list[AnalystRatingItem]:
+    if not closes:
+        return []
+    matured: list[AnalystRatingItem] = []
+    for raw_item in items:
+        if (pt := _valid_rating_point(raw_item, cutoff_iso)) is None:
+            continue
+        rec_iso, rating_int = pt
+        try:
+            rec_day = date.fromisoformat(rec_iso)
+        except ValueError:
+            continue
+        outcome_day = rec_day + timedelta(days=horizon_days)
+        if outcome_day > cutoff_day:
+            continue
+        start_px = _first_close_on_or_after(closes, rec_day)
+        end_px = _last_close_on_or_before(closes, outcome_day)
+        if start_px is None or end_px is None or start_px <= 0:
+            continue
+        matured.append(
+            AnalystRatingItem(
+                analyst_id=analyst_id,
+                rating=rating_int,
+                target_price=_optional_target(raw_item, "target_price", "price_target", "target")
+                if isinstance(raw_item, Mapping)
+                else None,
+                confidence=conf,
+                knowable_at=datetime.combine(rec_day, datetime.min.time(), tzinfo=UTC),
+                outcome_end=datetime.combine(outcome_day, datetime.min.time(), tzinfo=UTC),
+                realized_return=(end_px - start_px) / start_px,
+            )
+        )
+    return matured
+
+
 def compute_matured_track_record(
     payload: object,
     *,
@@ -383,37 +453,167 @@ def compute_matured_track_record(
         if not analyst_id or not isinstance(items := entry.get("rating_item_list"), list):
             continue
         conf = _analyst_confidence(analyst_id, analyst_info.get("success_rate"))
-        for raw_item in items:
-            if (pt := _valid_rating_point(raw_item, cutoff_iso)) is None:
-                continue
-            rec_iso, rating_int = pt
-            try:
-                rec_day = date.fromisoformat(rec_iso)
-            except ValueError:
-                continue
-            outcome_day = rec_day + timedelta(days=horizon_days)
-            if outcome_day > cutoff_day:
-                continue
-            start_px = _first_close_on_or_after(closes, rec_day)
-            end_px = _last_close_on_or_before(closes, outcome_day)
-            if start_px is None or end_px is None or start_px <= 0:
-                continue
-            matured.append(
-                AnalystRatingItem(
-                    analyst_id=analyst_id,
-                    rating=rating_int,
-                    target_price=_optional_target(raw_item, "target_price", "price_target", "target")
-                    if isinstance(raw_item, Mapping)
-                    else None,
-                    confidence=conf,
-                    knowable_at=datetime.combine(rec_day, datetime.min.time(), tzinfo=UTC),
-                    outcome_end=datetime.combine(outcome_day, datetime.min.time(), tzinfo=UTC),
-                    realized_return=(end_px - start_px) / start_px,
-                )
+        matured.extend(
+            _matured_items_for_entry(
+                analyst_id,
+                items,
+                conf=conf,
+                closes=closes,
+                cutoff_day=cutoff_day,
+                cutoff_iso=cutoff_iso,
+                horizon_days=horizon_days,
             )
+        )
     if not matured:
         return None
     return analyst_track_record(matured, entity_id=entity_id, as_of=as_of).track_record_score
+
+
+def compute_per_analyst_summaries(
+    payload: object,
+    *,
+    closes: Sequence[tuple[date, Decimal]],
+    as_of: datetime,
+    horizon_days: int = _TRACK_HORIZON_DAYS,
+) -> list[dict[str, Any]]:
+    """Build per-analyst rating and matured track-record summaries sorted by evidence depth."""
+    if (
+        _is_empty(payload)
+        or not isinstance(payload, Mapping)
+        or not isinstance(summaries := payload.get("analyst_rating_summary_list"), list)
+    ):
+        return []
+    cutoff_day = as_of.astimezone(UTC).date()
+    cutoff_iso = cutoff_day.isoformat()
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for entry in summaries:
+        if not isinstance(entry, Mapping) or not isinstance(analyst_info := entry.get("analyst_info"), Mapping):
+            continue
+        analyst_id = str(analyst_info.get("analyst_id") or analyst_info.get("analyst_name") or "").strip()
+        if not analyst_id or analyst_id in seen_ids or not isinstance(items := entry.get("rating_item_list"), list):
+            continue
+        points = [pt for item in items if (pt := _valid_rating_point(item, cutoff_iso)) is not None]
+        if not points:
+            continue
+        seen_ids.add(analyst_id)
+        analyst_name = str(analyst_info.get("analyst_name") or analyst_id).strip() or analyst_id
+        raw_inst = (
+            analyst_info.get("institution_name")
+            or analyst_info.get("institution")
+            or analyst_info.get("broker_name")
+            or ""
+        )
+        institution = str(raw_inst).strip() or None
+        latest_date, latest_rating = max(points, key=lambda pt: pt[0])
+        latest_entry = next(
+            (
+                item
+                for item in items
+                if isinstance(item, Mapping) and str(item.get("recommendation_date_str") or "")[:10] == latest_date
+            ),
+            {},
+        )
+        latest_target = _optional_target(latest_entry, "target_price", "price_target", "target")
+        conf = _analyst_confidence(analyst_id, analyst_info.get("success_rate"))
+        matured = _matured_items_for_entry(
+            analyst_id,
+            items,
+            conf=conf,
+            closes=closes,
+            cutoff_day=cutoff_day,
+            cutoff_iso=cutoff_iso,
+            horizon_days=horizon_days,
+        )
+        matured_calls = len(matured)
+        if matured:
+            hits = sum((_score_matured_rating(m) for m in matured), Decimal("0"))
+            hit_rate: str | None = str(
+                (hits / Decimal(matured_calls)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            )
+            rets = [m.realized_return for m in matured if m.realized_return is not None]
+            avg_ret: str | None = (
+                str((sum(rets, Decimal("0")) / Decimal(len(rets))).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+                if rets
+                else None
+            )
+        else:
+            hit_rate = None
+            avg_ret = None
+        out.append(
+            {
+                "analyst_id": analyst_id,
+                "analyst_name": analyst_name,
+                "institution": institution,
+                "latest_rating": latest_rating,
+                "latest_date": latest_date,
+                "latest_target_price": str(latest_target) if latest_target is not None else None,
+                "matured_calls": matured_calls,
+                "hit_rate": hit_rate,
+                "avg_realized_return": avg_ret,
+                "confidence": str(conf),
+                "vendor_timestamp": True,
+            }
+        )
+    out.sort(
+        key=lambda row: (
+            -int(row["matured_calls"]),
+            -(Decimal(row["hit_rate"]) if row["hit_rate"] is not None else Decimal("-1")),
+            str(row["analyst_name"]).lower(),
+        )
+    )
+    return out[:50]
+
+
+def _summaries_from_rating_items(rating_items: Sequence[AnalystRatingItem], *, as_of: datetime) -> list[dict[str, Any]]:
+    by_analyst: dict[str, list[AnalystRatingItem]] = {}
+    for item in rating_items:
+        if item.analyst_id:
+            by_analyst.setdefault(item.analyst_id, []).append(item)
+    out: list[dict[str, Any]] = []
+    for analyst_id, items in by_analyst.items():
+        latest_item = max(
+            items,
+            key=lambda it: getattr(it, "recommendation_at", None) or it.knowable_at or datetime.min.replace(tzinfo=UTC),
+        )
+        latest_dt = getattr(latest_item, "recommendation_at", None) or latest_item.knowable_at
+        matured = [
+            it
+            for it in items
+            if it.outcome_end is not None and it.outcome_end <= as_of and it.realized_return is not None
+        ]
+        matured_calls = len(matured)
+        if matured:
+            hits = sum((_score_matured_rating(m) for m in matured), Decimal("0"))
+            hit_rate: str | None = str(
+                (hits / Decimal(matured_calls)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+            )
+            rets = [m.realized_return for m in matured if m.realized_return is not None]
+            avg_ret: str | None = (
+                str((sum(rets, Decimal("0")) / Decimal(len(rets))).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+                if rets
+                else None
+            )
+        else:
+            hit_rate = None
+            avg_ret = None
+        out.append(
+            {
+                "analyst_id": analyst_id,
+                "analyst_name": analyst_id,
+                "institution": None,
+                "latest_rating": latest_item.rating,
+                "latest_date": latest_dt.date().isoformat() if latest_dt is not None else None,
+                "latest_target_price": str(latest_item.target_price) if latest_item.target_price is not None else None,
+                "matured_calls": matured_calls,
+                "hit_rate": hit_rate,
+                "avg_realized_return": avg_ret,
+                "confidence": str(latest_item.confidence),
+                "vendor_timestamp": True,
+            }
+        )
+    out.sort(key=lambda row: (-int(row["matured_calls"]), str(row["analyst_id"]).lower()))
+    return out[:50]
 
 
 def _fetch_error_row(company_id: str, exc: Exception) -> dict[str, Any]:
@@ -485,11 +685,17 @@ def _ticker_row(
     if consensus_row is None and not summary_items:
         return analyst_track_record([], entity_id=company_id, as_of=as_of), None
     summary_rec = analyst_track_record(summary_items, entity_id=company_id, as_of=as_of) if summary_items else None
+    closes = _load_pit_closes(connection, ticker, as_of) if summary_payload is not None else ()
     track_score = compute_matured_track_record(
         summary_payload,
-        closes=_load_pit_closes(connection, ticker, as_of) if summary_payload is not None else (),
+        closes=closes,
         entity_id=company_id,
         as_of=as_of,
+    )
+    analysts_list = (
+        compute_per_analyst_summaries(summary_payload, closes=closes, as_of=as_of)
+        if summary_payload is not None
+        else []
     )
     if track_score is None and summary_rec is not None:
         track_score = summary_rec.track_record_score
@@ -511,6 +717,7 @@ def _ticker_row(
             target_mean=mean,
             track_record_score=track_score,
             rating_items=list(summary_items),
+            analysts=analysts_list,
         ), None
     if summary_items:
         assert summary_rec is not None
@@ -521,6 +728,7 @@ def _ticker_row(
                 consensus_row[key] = val
         consensus_row["track_record_score"] = track_score
         consensus_row["rating_items"] = list(summary_items)
+        consensus_row["analysts"] = analysts_list
         consensus_row["confidence"] = _moomoo_rating_confidence(
             f"consensus:{company_id}",
             f"consensus:{company_id}",
@@ -534,6 +742,10 @@ def _ticker_row(
         consensus_row["reason_codes"] = reasons
     elif track_score is not None:
         consensus_row["track_record_score"] = track_score
+        if analysts_list:
+            consensus_row["analysts"] = analysts_list
+    elif analysts_list:
+        consensus_row["analysts"] = analysts_list
     return consensus_row, None
 
 
@@ -569,8 +781,10 @@ def materialize_analyst_ratings(
 ) -> int:
     as_of, source_status = unbacked_status_values(cutoff)
     store_targets = has_column(connection, "mart", "issuer_analyst_ratings", "target_price")
+    store_analysts = store_targets and has_column(connection, "mart", "issuer_analyst_ratings", "analysts_json")
     for item in ratings_data:
         rating_items: Sequence[AnalystRatingItem] = ()
+        analysts_list: list[dict[str, Any]] = []
         if isinstance(item, AnalystTrackRecord):
             issuer_id, extractor = item.entity_id, "origin:moomoo:v1"
             base_fields = _unpack_track_record(item)
@@ -619,8 +833,28 @@ def materialize_analyst_ratings(
                     Decimal(str(item["track_record_score"])) if item.get("track_record_score") is not None else None
                 )
                 extra = (target_mean, target_high, target_low, track_score)
+            explicit_analysts = item.get("analysts")
+            if isinstance(explicit_analysts, Sequence) and not isinstance(explicit_analysts, (str, bytes)):
+                analysts_list = [dict(a) for a in explicit_analysts if isinstance(a, Mapping)]
+            elif rating_items:
+                analysts_list = _summaries_from_rating_items(rating_items, as_of=as_of)
         canonical_id = require_canonical_issuer_id(issuer_id)
-        if store_targets:
+        if store_analysts:
+            connection.execute(
+                _INSERT_WITH_TARGETS_AND_ANALYSTS_SQL,
+                (
+                    run_id,
+                    canonical_id,
+                    as_of,
+                    *fields[:-1],
+                    extractor,
+                    fields[-1],
+                    source_status,
+                    *extra,
+                    Jsonb(analysts_list),
+                ),
+            )
+        elif store_targets:
             connection.execute(
                 _INSERT_WITH_TARGETS_SQL,
                 (run_id, canonical_id, as_of, *fields[:-1], extractor, fields[-1], source_status, *extra),
