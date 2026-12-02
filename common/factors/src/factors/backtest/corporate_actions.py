@@ -37,6 +37,20 @@ class SplitEvent:
         return Fraction(self.numerator, self.denominator)
 
 
+@dataclass(frozen=True)
+class DividendEvent:
+    symbol: str
+    ex_date: date
+    amount_per_share: Decimal
+    currency: str = "USD"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.amount_per_share, Decimal):
+            object.__setattr__(self, "amount_per_share", Decimal(str(self.amount_per_share)))
+        if self.amount_per_share <= 0:
+            raise ValueError(f"{self.symbol} {self.ex_date.isoformat()}: dividend amount must be positive")
+
+
 def _positive(value: Decimal | None) -> bool:
     return value is not None and value > 0
 

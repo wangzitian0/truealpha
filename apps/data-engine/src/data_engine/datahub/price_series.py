@@ -9,7 +9,15 @@ from decimal import Decimal
 from typing import Any
 
 import psycopg
-from factors.backtest.corporate_actions import SeriesBar, SplitDerivationError, SplitEvent, derive_split_events
+from factors.backtest.corporate_actions import (
+    DividendEvent,
+    SeriesBar,
+    SplitDerivationError,
+    SplitEvent,
+    derive_split_events,
+)
+
+from data_engine.datahub._helpers import has_table
 
 DailySeries = dict[str, dict[date, tuple[Decimal | None, Decimal | None]]]
 
@@ -128,10 +136,32 @@ def split_events_by_symbol(
     return events
 
 
+def load_daily_dividends(
+    connection: psycopg.Connection[Any], symbols: Sequence[str]
+) -> dict[str, tuple[DividendEvent, ...]]:
+    if not symbols or not has_table(connection, "staging.market_dividends_daily"):
+        return {}
+    rows = connection.execute(
+        "select distinct on (symbol, ex_date) symbol, ex_date, amount_per_share, currency "
+        "from staging.market_dividends_daily where symbol = any(%s) "
+        "order by symbol, ex_date, recorded_at desc",
+        (sorted(set(symbols)),),
+    ).fetchall()
+    grouped: dict[str, list[DividendEvent]] = {}
+    for sym, ex_date_val, amt, curr in rows:
+        dec = Decimal(str(amt))
+        if dec > 0:
+            grouped.setdefault(str(sym), []).append(
+                DividendEvent(symbol=str(sym), ex_date=ex_date_val, amount_per_share=dec, currency=str(curr or "USD"))
+            )
+    return {sym: tuple(evs) for sym, evs in grouped.items()}
+
+
 __all__ = [
     "DailyCloseIndex",
     "DailySeries",
     "load_daily_close_index",
+    "load_daily_dividends",
     "load_daily_series",
     "split_events_by_symbol",
     "split_events_of",

@@ -11,10 +11,11 @@ from decimal import Decimal
 from typing import Any
 
 import psycopg
-from factors.backtest.corporate_actions import SplitEvent, split_factor_between
+from factors.backtest.corporate_actions import DividendEvent, SplitEvent, split_factor_between
 from factors.backtest.engine import (
     BENCHMARK_RULE,
     CLAIM_CEILING,
+    CLAIM_CEILING_TOTAL_RETURN,
     ENGINE_ID,
     PRICE_BASIS,
     Bar,
@@ -32,17 +33,32 @@ from factors.backtest.engine import (
     performance,
     simulate,
 )
+from factors.backtest.statistics import evaluate_backtest_statistics
+from factors.composite.declarative_evaluator import evaluate_declarative_cutoff
 from factors.composite.strategy_evaluator import IssuerInput, evaluate_cutoff
 from factors.panel import IssuerClass
 from infra2_sdk.config import EnvironmentTier, resolve_tier
 from truealpha_contracts.common import canonical_sha256
-from truealpha_contracts.strategy import GoldenDecisionOutcome, LargeModelValueV0Definition, QuarterlyCutoffSchedule
+from truealpha_contracts.strategy import (
+    DeclarativePanelStrategyDefinition,
+    GoldenDecisionOutcome,
+    LargeModelValueV0Definition,
+    QuarterlyCutoffSchedule,
+    StrategyDefinition,
+)
 from truealpha_runtime.config import is_deployed_tier
 
 from data_engine.config import settings
+from data_engine.datahub._helpers import safe_fetchone
 from data_engine.datahub.market_prices import SPLIT_ADJUSTED, UNADJUSTED
-from data_engine.datahub.price_series import DailySeries, load_daily_series, split_events_by_symbol
+from data_engine.datahub.price_series import (
+    DailySeries,
+    load_daily_dividends,
+    load_daily_series,
+    split_events_by_symbol,
+)
 from data_engine.datahub.risk_free import RiskFreeRate, risk_free_rate_at
+from data_engine.datahub.standards.planner import universe_issuers
 from data_engine.datahub.strategy_bridge import load_strategy_definition
 from data_engine.datahub.strategy_history import (
     HistoryIssuer,
@@ -144,11 +160,12 @@ def decide(
     cutoffs: Sequence[datetime],
     inputs_at: Callable[[datetime], Sequence[IssuerInput]],
     issuers: Mapping[str, HistoryIssuer],
-    definition: LargeModelValueV0Definition,
+    definition: StrategyDefinition,
     *,
     rate_at: Callable[[datetime], Decimal],
 ) -> list[CutoffDecision]:
     decisions: list[CutoffDecision] = []
+    is_declarative = isinstance(definition, DeclarativePanelStrategyDefinition)
     for cutoff in cutoffs:
         inputs = [
             replace(
@@ -157,13 +174,25 @@ def decide(
             )
             for item in inputs_at(cutoff)
         ]
-        evaluated = evaluate_cutoff(inputs, definition=definition, cutoff_at=cutoff, risk_free_rate=rate_at(cutoff))
+        if is_declarative:
+            assert isinstance(definition, DeclarativePanelStrategyDefinition)
+            evaluated: Sequence[Any] = evaluate_declarative_cutoff(
+                inputs, definition=definition, cutoff_at=cutoff, risk_free_rate=rate_at(cutoff)
+            )
+        else:
+            assert isinstance(definition, LargeModelValueV0Definition)
+            evaluated = evaluate_cutoff(inputs, definition=definition, cutoff_at=cutoff, risk_free_rate=rate_at(cutoff))
         selected: list[str] = []
         tickers: list[str] = []
         evaluator_weights: set[Decimal | None] = set()
         outcomes: Counter[str] = Counter()
         for decision in evaluated:
-            outcomes[decision.exclusion_reason.value if decision.exclusion_reason else decision.outcome.value] += 1
+            reason_val = (
+                decision.exclusion_reason.value
+                if hasattr(decision.exclusion_reason, "value")
+                else decision.exclusion_reason
+            )
+            outcomes[str(reason_val) if reason_val else decision.outcome.value] += 1
             if decision.outcome is not GoldenDecisionOutcome.SELECTED:
                 continue
             if (issuer := issuers.get(decision.issuer_id)) is None:
@@ -180,10 +209,20 @@ def decide(
     return decisions
 
 
-def price_book(unadjusted: DailySeries, split_adjusted: DailySeries) -> PriceBook:
+def price_book(
+    unadjusted: DailySeries,
+    split_adjusted: DailySeries,
+    *,
+    dividends: Mapping[str, Sequence[DividendEvent]] | None = None,
+) -> PriceBook:
     bars = {sym: {day: Bar(o, c) for day, (o, c) in unadjusted[sym].items()} for sym in sorted(unadjusted)}
     events = split_events_by_symbol(sorted(unadjusted), unadjusted, split_adjusted)
-    return PriceBook(bars=bars, splits=tuple(ev for sym in sorted(events) for ev in events[sym]))
+    div_events = tuple(ev for sym in sorted(dividends) for ev in dividends[sym]) if dividends is not None else ()
+    return PriceBook(
+        bars=bars,
+        splits=tuple(ev for sym in sorted(events) for ev in events[sym]),
+        dividends=div_events,
+    )
 
 
 def _cutoff_symbol_dates(
@@ -275,11 +314,21 @@ def _text(value: Decimal | None) -> str:
     return "none" if value is None else f"{value:.4f}"
 
 
+def _prior_trial_count(connection: psycopg.Connection[Any], strategy_key: str) -> int:
+    row = safe_fetchone(
+        connection,
+        "select count(distinct run_id) from mart.backtest_runs where strategy_key = %s",
+        (strategy_key,),
+    )
+    prior = int(row[0]) if row and row[0] is not None else 0
+    return max(1, prior + 1)
+
+
 def run_core_strategy_backtest(
     connection: psycopg.Connection[Any],
     *,
     tick: datetime,
-    definition: LargeModelValueV0Definition | None = None,
+    definition: StrategyDefinition | None = None,
     release_manifest_id: str | None = None,
     exploratory: bool = False,
     start_cutoff: datetime | None = None,
@@ -303,7 +352,21 @@ def run_core_strategy_backtest(
     gateway = StrategyBacktestGateway(connection)
     vintages_by_cutoff = {cutoff: gateway.market_value_vintages_at(cutoff) for cutoff in cutoffs}
     rows_by_cutoff = {cutoff: gateway.rows_at(cutoff) for cutoff in cutoffs}
-    issuer_ids = sorted({row[0] for rows in rows_by_cutoff.values() for row in rows})
+    allowed_universe_ids: set[str] | None = None
+    if isinstance(definition, DeclarativePanelStrategyDefinition) and definition.universe != "all":
+        try:
+            u_issuers = universe_issuers(connection, definition.universe, cutoff=tick)
+            allowed_universe_ids = {item.issuer_id for item in u_issuers}
+        except Exception:  # noqa: BLE001
+            allowed_universe_ids = None
+    issuer_ids = sorted(
+        {
+            row[0]
+            for rows in rows_by_cutoff.values()
+            for row in rows
+            if allowed_universe_ids is None or row[0] in allowed_universe_ids
+        }
+    )
     canonical = canonical_history_issuers(connection, issuer_ids, known_at=tick)
     if not canonical.issuers:
         raise RuntimeError(f"no stored lineage resolves any of the {len(issuer_ids)} issuers with quarter-end inputs")
@@ -311,7 +374,14 @@ def run_core_strategy_backtest(
     tickers = {issuer.issuer_id: issuer.ticker for issuer in canonical.issuers}
     if len(set(tickers.values())) != len(tickers):
         raise RuntimeError(f"two issuers resolve to one ticker: {sorted(tickers.values())}")
-    canonical_rows = {c: [r for r in rows if r[0] in canonical.canonical_ids] for c, rows in rows_by_cutoff.items()}
+    canonical_rows = {
+        c: [
+            r
+            for r in rows
+            if r[0] in canonical.canonical_ids and (allowed_universe_ids is None or r[0] in allowed_universe_ids)
+        ]
+        for c, rows in rows_by_cutoff.items()
+    }
     cutoffs = require_contiguous_quarters([c for c, rows in canonical_rows.items() if rows], definition.schedule)
     if not cutoffs:
         raise BacktestPending(
@@ -341,7 +411,8 @@ def run_core_strategy_backtest(
     split_adjusted = load_daily_series(connection, symbols, adjust=SPLIT_ADJUSTED)
     if missing_adjusted := sorted(set(unadjusted) - set(split_adjusted)):
         raise RuntimeError(f"no split-adjusted daily bars, so no split events, for {missing_adjusted}")
-    book = price_book(unadjusted, split_adjusted)
+    dividends_by_sym = load_daily_dividends(connection, symbols)
+    book = price_book(unadjusted, split_adjusted, dividends=dividends_by_sym)
     require_current_share_basis({c: vintages_by_cutoff[c] for c in cutoffs}, tickers, book.splits)
 
     strategy = simulate(
@@ -363,7 +434,17 @@ def run_core_strategy_backtest(
         capital=NOTIONAL_CAPITAL,
     )
 
-    binding = {
+    avg_rf = (sum((rates[c].value for c in cutoffs), Decimal(0)) / Decimal(len(cutoffs))).quantize(Decimal("0.000001"))
+    rf_param = NamedRateParameter(
+        name="sharpe_risk_free_rate",
+        series_id=rates[cutoffs[0]].series_id,
+        value=avg_rf,
+        basis=f"PIT mean 3-month Treasury yield across {len(cutoffs)} cutoff(s)",
+    )
+    has_dividends = bool(book.dividends)
+    effective_claim_ceiling = CLAIM_CEILING_TOTAL_RETURN if has_dividends else CLAIM_CEILING
+
+    binding: dict[str, Any] = {
         "engine_id": ENGINE_ID,
         "code_git_commit_sha": code_identity,
         "strategy_key": definition.strategy_id,
@@ -387,6 +468,10 @@ def run_core_strategy_backtest(
         "capital": str(NOTIONAL_CAPITAL),
         "benchmark_rule": BENCHMARK_RULE,
     }
+    if book.dividends:
+        binding["dividend_snapshot_sha256"] = canonical_sha256(
+            [[d.symbol, d.ex_date.isoformat(), str(d.amount_per_share), d.currency] for d in book.dividends]
+        )
     run_id = f"backtest-run:{canonical_sha256(binding)}"
     never_filled = benchmark_never_filled(benchmark)
     benchmark_by_session = {item.session: item for item in benchmark.valuations}
@@ -397,9 +482,16 @@ def run_core_strategy_backtest(
         (t.session, t.symbol, t.side, t.shares, t.price, t.notional, t.weight_before, t.weight_after, t.fee)
         for t in strategy.trades
     )
-    strategy_perf, benchmark_perf = performance(strategy.valuations), performance(benchmark.valuations)
+    strategy_perf = performance(strategy.valuations, risk_free_annual=avg_rf)
+    benchmark_perf = performance(benchmark.valuations, risk_free_annual=avg_rf)
     strategy_map, benchmark_map = _decimal_map(strategy_perf), _decimal_map(benchmark_perf)
     turnover_monthly = monthly_turnover(strategy)
+    trial_count = _prior_trial_count(connection, definition.strategy_id)
+    stat_validation = evaluate_backtest_statistics(
+        strategy.valuations,
+        risk_free_annual=avg_rf,
+        trial_count=trial_count,
+    ).to_payload()
     fills = {fill.cutoff_at: fill for fill in strategy.fills}
     result_sha256 = canonical_sha256(
         {
@@ -415,7 +507,7 @@ def run_core_strategy_backtest(
         "result_sha256": result_sha256,
         "engine_id": ENGINE_ID,
         "price_basis": PRICE_BASIS,
-        "claim_ceiling": CLAIM_CEILING,
+        "claim_ceiling": effective_claim_ceiling,
         "release_manifest_id": release_manifest_id,
         "exploratory": exploratory,
         "execution": {
@@ -443,7 +535,19 @@ def run_core_strategy_backtest(
             **benchmark_map,
         },
         "turnover_monthly": str(turnover_monthly),
-        "sharpe_risk_free": SHARPE_RISK_FREE.payload(),
+        "sharpe_risk_free": rf_param.payload(),
+        "statistical_validation": stat_validation,
+        "total_dividends_received": str(strategy.total_dividends_received),
+        "dividends_applied": [
+            {
+                "symbol": item.symbol,
+                "ex_date": item.ex_date.isoformat(),
+                "amount_per_share": str(item.amount_per_share),
+                "shares_held": str(item.shares_held),
+                "cash_credited": str(item.cash_credited),
+            }
+            for item in strategy.dividends_applied
+        ],
         "cutoffs": [
             {
                 "cutoff_at": d.cutoff_at.isoformat(),
@@ -464,7 +568,9 @@ def run_core_strategy_backtest(
         "splits_applied": _splits_applied(strategy),
         "unresolved_issuers": list(canonical.unresolved),
         "ignored_legacy_issuer_ids": sorted(canonical.merged),
-        "limitations": list(run_limitations(never_filled, selected_without_open(decisions, strategy))),
+        "limitations": list(
+            run_limitations(never_filled, selected_without_open(decisions, strategy), has_dividends=has_dividends)
+        ),
     }
     book_symbols = sorted(book.bars)
     record = BacktestRecord(
@@ -483,6 +589,7 @@ def run_core_strategy_backtest(
         tuple(valuations),
         trades,
         result_sha256,
+        claim_ceiling=effective_claim_ceiling,
     )
     inserted = persist_backtest_run(connection, record)
     return BacktestOutcome(
@@ -507,6 +614,7 @@ class BacktestRecord:
     valuations: tuple[tuple[str, date, Decimal, Decimal, Decimal, Decimal, Decimal], ...]
     trades: tuple[tuple[date, str, str, Decimal, Decimal, Decimal, Decimal, Decimal, Decimal], ...]
     result_sha256: str
+    claim_ceiling: str = CLAIM_CEILING
 
 
 def benchmark_never_filled(benchmark: Simulation) -> tuple[str, ...]:
@@ -516,8 +624,15 @@ def benchmark_never_filled(benchmark: Simulation) -> tuple[str, ...]:
     return tuple(sorted(set(benchmark.fills[0].unfilled_symbols) - late))
 
 
-def run_limitations(never_filled: Sequence[str], unfilled_selections: Mapping[str, Sequence[date]]) -> tuple[str, ...]:
+def run_limitations(
+    never_filled: Sequence[str],
+    unfilled_selections: Mapping[str, Sequence[date]],
+    *,
+    has_dividends: bool = False,
+) -> tuple[str, ...]:
     lines = list(LIMITATIONS)
+    if has_dividends:
+        lines[0] = "Total return includes explicit split-unadjusted cash dividends credited on ex-date."
     if never_filled:
         lines.append(
             "These benchmark symbols had no open after the first fill, so their weight stayed cash for the whole run: "
@@ -609,7 +724,7 @@ def persist_backtest_run(connection: psycopg.Connection[Any], record: BacktestRe
             record.executed_at,
             record.definition_content_sha256,
             PRICE_BASIS,
-            CLAIM_CEILING,
+            record.claim_ceiling,
             BENCHMARK_RULE,
             benchmark.cagr,
             benchmark.max_drawdown,

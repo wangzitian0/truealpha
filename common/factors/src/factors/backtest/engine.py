@@ -9,13 +9,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_EVEN, Decimal
 
-from truealpha_contracts.strategy import DecimalQuantization, LargeModelValueV0Definition
+from truealpha_contracts.strategy import DecimalQuantization, StrategyDefinition
 
-from factors.backtest.corporate_actions import SplitEvent
+from factors.backtest.corporate_actions import DividendEvent, SplitEvent
 
 ENGINE_ID = "factors.backtest.engine:unadjusted-open-explicit-splits:v2"
 PRICE_BASIS = "unadjusted_open_explicit_splits"
 CLAIM_CEILING = "price_return_no_dividends"
+CLAIM_CEILING_TOTAL_RETURN = "total_return_explicit_splits_and_cash_dividends"
 BENCHMARK_RULE = "equal_weight_buy_and_hold_first_cutoff_issuers"
 REMAIN_CASH = "remain_cash"
 NEXT_SESSION_OPEN = "next_session_open"
@@ -43,7 +44,7 @@ class ExecutionRules:
             raise UnsupportedRuleError(f"unfilled_order_behavior {self.unfilled_order_behavior!r} is not implemented")
 
 
-def execution_rules(definition: LargeModelValueV0Definition) -> ExecutionRules:
+def execution_rules(definition: StrategyDefinition) -> ExecutionRules:
     """Validate and extract engine parameters from ``definition``."""
     ex, cost, tr, sz = definition.execution, definition.transaction_cost, definition.total_return, definition.sizing
     checks: tuple[tuple[object, object, str], ...] = (
@@ -104,6 +105,7 @@ def _price(value: Decimal | None) -> Decimal | None:
 class PriceBook:
     bars: Mapping[str, Mapping[date, Bar]]
     splits: Sequence[SplitEvent] = ()
+    dividends: Sequence[DividendEvent] = ()
     sessions: tuple[date, ...] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -114,6 +116,12 @@ class PriceBook:
             if key in seen:
                 raise ValueError(f"two split events for {event.symbol} on {event.ex_date.isoformat()}")
             seen.add(key)
+        seen_divs: set[tuple[str, date]] = set()
+        for div_event in self.dividends:
+            key = (div_event.symbol, div_event.ex_date)
+            if key in seen_divs:
+                raise ValueError(f"two dividend events for {div_event.symbol} on {div_event.ex_date.isoformat()}")
+            seen_divs.add(key)
 
 
 @dataclass(frozen=True)
@@ -178,6 +186,15 @@ class AppliedSplit:
 
 
 @dataclass(frozen=True)
+class AppliedDividend:
+    symbol: str
+    ex_date: date
+    amount_per_share: Decimal
+    shares_held: Decimal
+    cash_credited: Decimal
+
+
+@dataclass(frozen=True)
 class Valuation:
     session: date
     value: Decimal
@@ -194,6 +211,11 @@ class Simulation:
     fills: tuple[Fill, ...]
     splits_applied: tuple[AppliedSplit, ...]
     deferred_fills: tuple[DeferredFill, ...] = ()
+    dividends_applied: tuple[AppliedDividend, ...] = ()
+
+    @property
+    def total_dividends_received(self) -> Decimal:
+        return sum((item.cash_credited for item in self.dividends_applied), _ZERO)
 
 
 @dataclass
@@ -408,9 +430,13 @@ def simulate(
     splits_on: dict[date, list[SplitEvent]] = {}
     for event in book.splits:
         splits_on.setdefault(event.ex_date, []).append(event)
+    dividends_on: dict[date, list[DividendEvent]] = {}
+    for div_event in book.dividends:
+        dividends_on.setdefault(div_event.ex_date, []).append(div_event)
     state = _Book(cash=capital)
     trades: list[Trade] = []
     applied: list[AppliedSplit] = []
+    applied_divs: list[AppliedDividend] = []
     deferred: list[DeferredFill] = []
     pending: dict[str, _Pending] = {}
     valuations: list[Valuation] = []
@@ -419,6 +445,14 @@ def simulate(
         for event in sorted(splits_on.get(session, ()), key=lambda item: item.symbol):
             if (record := _apply_split(state, event)) is not None:
                 applied.append(record)
+        for div_event in sorted(dividends_on.get(session, ()), key=lambda item: item.symbol):
+            held = state.shares.get(div_event.symbol)
+            if held and held > 0:
+                credited = held * div_event.amount_per_share
+                state.cash += credited
+                applied_divs.append(
+                    AppliedDividend(div_event.symbol, div_event.ex_date, div_event.amount_per_share, held, credited)
+                )
         opens = {
             symbol: opened
             for symbol, series in book.bars.items()
@@ -452,7 +486,9 @@ def simulate(
             )
         )
     fills.sort(key=lambda item: item.cutoff_at)
-    return Simulation(tuple(valuations), tuple(trades), tuple(fills), tuple(applied), tuple(deferred))
+    return Simulation(
+        tuple(valuations), tuple(trades), tuple(fills), tuple(applied), tuple(deferred), tuple(applied_divs)
+    )
 
 
 def equal_weight_target(
@@ -474,7 +510,7 @@ class Performance:
     sessions_per_year: Decimal | None
 
 
-def performance(valuations: Sequence[Valuation]) -> Performance:
+def performance(valuations: Sequence[Valuation], *, risk_free_annual: Decimal | None = None) -> Performance:
     if not valuations:
         raise ValueError("no valuation to summarize")
     first, last = valuations[0], valuations[-1]
@@ -486,8 +522,10 @@ def performance(valuations: Sequence[Valuation]) -> Performance:
         return Performance(total_return, None, None, None, max_drawdown, None, None)
     cagr = last.cum_nav ** (_ONE / years) - _ONE
     sessions_per_year = Decimal(len(returns)) / years
-    mean = sum(returns, _ZERO) / Decimal(len(returns))
-    variance = sum(((item - mean) ** 2 for item in returns), _ZERO) / Decimal(len(returns) - 1)
+    daily_rf = (risk_free_annual / sessions_per_year) if risk_free_annual is not None else _ZERO
+    excess = [item - daily_rf for item in returns]
+    mean = sum(excess, _ZERO) / Decimal(len(excess))
+    variance = sum(((item - mean) ** 2 for item in excess), _ZERO) / Decimal(len(excess) - 1)
     deviation = variance.sqrt()
     root = sessions_per_year.sqrt()
     volatility = deviation * root
@@ -513,11 +551,13 @@ def month_end_valuations(valuations: Sequence[Valuation]) -> tuple[Valuation, ..
 __all__ = [
     "BENCHMARK_RULE",
     "CLAIM_CEILING",
+    "CLAIM_CEILING_TOTAL_RETURN",
     "ENGINE_ID",
     "MIN_ORDER_NOTIONAL",
     "PRICE_BASIS",
     "NEXT_SESSION_OPEN",
     "REMAIN_CASH",
+    "AppliedDividend",
     "AppliedSplit",
     "Bar",
     "DeferredFill",

@@ -2,11 +2,9 @@
 
 import dagster as dg
 from truealpha_contracts.strategy import (
-    LargeModelValueV0Definition,
-)
-from truealpha_contracts.strategy import (
     load_strategy_definition as load_packaged_strategy_definition,
 )
+from truealpha_contracts.strategy import parse_strategy_definition_json
 
 from data_engine import db
 from data_engine.config import settings
@@ -35,7 +33,7 @@ class NightlyBacktestConfig(dg.Config):
 def _backtest_kwargs_from_config(config: NightlyBacktestConfig) -> dict[str, object]:
     kwargs: dict[str, object] = {}
     if config.custom_definition_json:
-        kwargs["definition"] = LargeModelValueV0Definition.model_validate_json(config.custom_definition_json)
+        kwargs["definition"] = parse_strategy_definition_json(config.custom_definition_json)
     elif config.definition_resource:
         kwargs["definition"] = load_packaged_strategy_definition(config.definition_resource)
     if config.release_manifest_id:

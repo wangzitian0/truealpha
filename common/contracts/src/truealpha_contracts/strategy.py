@@ -455,3 +455,80 @@ def definition_review_state(version: str, content_sha256: str) -> DefinitionRevi
         (e for e in strategy_definition_registry() if e.content_sha256 == content_sha256 and e.version == version), None
     )
     return "unknown" if hit is None else ("provisional" if hit.provisional_semantics else "reviewed")
+
+
+DECLARATIVE_ALLOWED_METRICS: frozenset[str] = frozenset(
+    {
+        "gppe_uniform_charge_v0",
+        "gppe_banking_tce_v1",
+        "gppe_operating_financial_v1",
+        "price_to_sales",
+        "price_to_gross_profit",
+        "market_cap",
+        "gross_profit",
+        "revenue",
+        "net_income",
+        "employees_total",
+        "total_assets",
+        "capital_adjusted_gross_profit",
+    }
+)
+
+
+class DeclarativeFilterRule(_c.StrictFrozenModel):
+    metric: str = Field(min_length=1)
+    op: Literal[">", ">=", "<", "<=", "==", "!="]
+    threshold: _DecParam
+
+    @field_validator("metric")
+    @classmethod
+    def validate_metric(cls, value: str) -> str:
+        if value not in DECLARATIVE_ALLOWED_METRICS:
+            raise ValueError(f"unsupported declarative metric {value!r}")
+        return value
+
+
+class DeclarativeSizingPolicy(_c.StrictFrozenModel):
+    rule_id: Literal["equal_weight_selected"]
+    empty_selection_behavior: Literal["retain_all_cash"]
+    quantization: DecimalQuantization
+
+
+class DeclarativePanelStrategyDefinition(_c.StrictIdentifiedFrozenModel):
+    """Allow-listed declarative wide-panel backtest strategy definition (#1996)."""
+
+    id_field, id_prefix = "strategy_definition_id", "strategy-definition"
+    strategy_definition_id: str = _c.content_id("strategy-definition")
+    content_sha256: _c.ContentHash = ""
+    strategy_kind: Literal["declarative_panel_v1"] = "declarative_panel_v1"
+    strategy_id: str = Field(pattern=r"^[a-z][a-z0-9_.-]{1,63}$")
+    definition_version: _ImmKey = Field(pattern=_VERSION_PATTERN)
+    universe: Literal["all", "topt", "qqq", "sp500"] = "all"
+    schedule: QuarterlyCutoffSchedule
+    filters: tuple[DeclarativeFilterRule, ...] = ()
+    rank_metric: str = Field(min_length=1)
+    rank_direction: Literal["asc", "desc"] = "desc"
+    selection_count: int = Field(ge=1, le=50)
+    min_confidence: _DecParam | None = Field(default=None, ge=0, le=1)
+    execution: _r.StrategyExecutionPolicy
+    transaction_cost: _r.StrategyTransactionCostPolicy
+    total_return: _r.StrategyTotalReturnPolicy
+    sizing: DeclarativeSizingPolicy
+
+    @field_validator("rank_metric")
+    @classmethod
+    def validate_rank_metric(cls, value: str) -> str:
+        if value not in DECLARATIVE_ALLOWED_METRICS:
+            raise ValueError(f"unsupported rank_metric {value!r}")
+        return value
+
+
+StrategyDefinition = LargeModelValueV0Definition | DeclarativePanelStrategyDefinition
+
+
+def parse_strategy_definition_json(raw: str) -> StrategyDefinition:
+    """Validate JSON as either `DeclarativePanelStrategyDefinition` or `LargeModelValueV0Definition`."""
+    payload = json.loads(raw)
+    if isinstance(payload, dict) and payload.get("strategy_kind") == "declarative_panel_v1":
+        return DeclarativePanelStrategyDefinition.model_validate_json(raw)
+    return LargeModelValueV0Definition.model_validate_json(raw)

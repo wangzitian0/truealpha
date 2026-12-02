@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from truealpha_contracts.strategy import LargeModelValueV0Definition, load_strategy_definition
+from truealpha_contracts.strategy import load_strategy_definition, parse_strategy_definition_json
 
 _SAFE_RESOURCE_RE = re.compile(r"^[A-Za-z0-9_.-]+\.json$")
 _IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9._:@-]+$")
@@ -61,7 +61,7 @@ def prepare_backtest_trigger(
     custom_sha: str | None = None
     if custom_definition is not None:
         try:
-            validated = LargeModelValueV0Definition.model_validate_json(json.dumps(custom_definition))
+            validated = parse_strategy_definition_json(json.dumps(custom_definition))
         except Exception as exc:  # noqa: BLE001
             raise ValueError(f"invalid custom strategy definition: {exc}") from exc
         custom_sha = validated.content_sha256

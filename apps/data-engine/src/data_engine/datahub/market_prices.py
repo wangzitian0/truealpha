@@ -497,6 +497,53 @@ def ingest_daily_series(
     return {adjust: insert_market_prices_daily(connection, records, adjust=adjust) for adjust, records in bars.items()}
 
 
+def insert_market_dividends_daily(connection: psycopg.Connection, records: Sequence[Any]) -> int:
+    """Append deduplicated unadjusted cash dividend events to `staging.market_dividends_daily`."""
+    from data_engine.datahub._helpers import has_table
+
+    if not records or not has_table(connection, "staging.market_dividends_daily"):
+        return 0
+    symbols = sorted({r.symbol for r in records})
+    ex_dates = sorted({r.ex_date for r in records})
+    existing: dict[tuple[str, date], tuple[Decimal, str, str]] = {}
+    with connection.cursor() as cur:
+        cur.execute(
+            "select distinct on (symbol, ex_date) symbol, ex_date, amount_per_share, currency, source "
+            "from staging.market_dividends_daily where symbol = any(%s) and ex_date = any(%s) "
+            "order by symbol, ex_date, recorded_at desc",
+            (symbols, ex_dates),
+        )
+        for sym, ex_d, amt, curr, src in cur.fetchall():
+            existing[(str(sym), ex_d)] = (Decimal(str(amt)), str(curr), str(src))
+    rows: list[tuple[Any, ...]] = []
+    for r in records:
+        prev = existing.get((r.symbol, r.ex_date))
+        if prev is not None and prev == (r.amount_per_share, r.currency, r.source):
+            continue
+        raw_ref = f"yahoo:chart:{r.symbol}:div:{r.ex_date.isoformat()}"
+        rows.append(
+            (
+                r.symbol,
+                r.ex_date,
+                r.amount_per_share,
+                r.currency,
+                r.source,
+                xnys_session_close_utc(r.ex_date),
+                raw_ref,
+            )
+        )
+    if not rows:
+        return 0
+    with connection.cursor() as cur:
+        cur.executemany(
+            "insert into staging.market_dividends_daily "
+            "(symbol, ex_date, amount_per_share, currency, source, transaction_time, raw_ref) "
+            "values (%s, %s, %s, %s, %s, %s, %s);",
+            rows,
+        )
+    return len(rows)
+
+
 def ingest_yahoo_daily_series(
     connection: psycopg.Connection,
     symbol: str,
@@ -505,7 +552,7 @@ def ingest_yahoo_daily_series(
     now: datetime,
 ) -> dict[str, int]:
     """Persist split-adjusted and unadjusted daily bars from one captured Yahoo chart payload."""
-    from data_engine.sources.yahoo import parse_yahoo_daily_series
+    from data_engine.sources.yahoo import parse_yahoo_daily_series, parse_yahoo_dividend_events
 
     try:
         payload = json.loads(raw_bytes.decode("utf-8"), parse_float=Decimal)
@@ -513,7 +560,11 @@ def ingest_yahoo_daily_series(
         return {SPLIT_ADJUSTED: 0, UNADJUSTED: 0}
     if not isinstance(payload, dict):
         return {SPLIT_ADJUSTED: 0, UNADJUSTED: 0}
-    split_adj, unadj = parse_yahoo_daily_series(symbol, payload, daily_lookback_floor(now), now=now)
+    floor = daily_lookback_floor(now)
+    split_adj, unadj = parse_yahoo_daily_series(symbol, payload, floor, now=now)
+    dividends = parse_yahoo_dividend_events(symbol, payload, floor, now=now)
+    if dividends:
+        insert_market_dividends_daily(connection, dividends)
     return {
         SPLIT_ADJUSTED: insert_market_prices_daily(connection, split_adj, adjust=SPLIT_ADJUSTED),
         UNADJUSTED: insert_market_prices_daily(connection, unadj, adjust=UNADJUSTED),

@@ -24,7 +24,7 @@ export default async function BacktestListPage() {
       {runs.length === 0 && !error ? (
         <ReadStateNotice state={{ kind: "empty" }} overrides={{ empty: "No backtest runs found." }} />
       ) : (
-        <ResearchTable caption="Portfolio backtests" headers={["Strategy", "Universe", "Time Horizon", "Basis", "CAGR", "Benchmark CAGR", "Sharpe (rf 0)", "Max DD", "Turnover", "Status", "Action"]}>
+        <ResearchTable caption="Portfolio backtests" headers={["Strategy", "Universe", "Time Horizon", "Basis", "CAGR", "Benchmark CAGR", "Sharpe", "Max DD", "Turnover", "Status", "Action"]}>
           {runs.map((r) => (
             <tr key={r.run_id} data-run-id={r.run_id} className="border-t border-border hover:bg-muted/20">
               <td className="px-4 py-3 font-medium text-white"><div>{r.strategy_key}</div><div className="text-xs text-gray-500">{r.strategy_version}</div></td>
