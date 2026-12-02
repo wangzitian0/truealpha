@@ -799,6 +799,8 @@ def _resolve_row_origin_id(row: Mapping[str, Any]) -> str | None:
     for token, origin_id in _SOURCE_SUBSTRING_ORIGINS:
         if token in lowered:
             return origin_id
+    if canonical_metric(raw_field) == "employees_total" and oracle_kind in (FILING_KIND, INDEPENDENT_KIND):
+        return "origin:sec-10k:v1"
     return "origin:sec-company-facts:v1" if oracle_kind in (FILING_KIND, INDEPENDENT_KIND) else None
 
 
