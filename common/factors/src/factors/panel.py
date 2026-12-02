@@ -13,27 +13,40 @@ from truealpha_contracts.common import canonical_sha256
 from truealpha_contracts.metrics import (
     ALL_ISSUER_CLASSES,
     PUBLISHED_COLUMNS,
-    AliasKind,
     FactorVariantSpec,
     IssuerClass,
     PanelMetricSpec,
     PanelRowEvaluation,
     PeriodSemantics,
-    SignFinding,
     SignPolicy,
     UnitFamily,
     UnpinnedClassError,
-    input_key_of,
-    judge_sign,
-    metric_of,
-    node_id_for,
-    tree_id_for,
+)
+from truealpha_contracts.metrics import (
+    AliasKind as AliasKind,
+)
+from truealpha_contracts.metrics import (
+    SignFinding as SignFinding,
+)
+from truealpha_contracts.metrics import (
+    input_key_of as input_key_of,
+)
+from truealpha_contracts.metrics import (
+    judge_sign as judge_sign,
+)
+from truealpha_contracts.metrics import (
+    metric_of as metric_of,
+)
+from truealpha_contracts.metrics import (
+    node_id_for as node_id_for,
+)
+from truealpha_contracts.metrics import (
+    tree_id_for as tree_id_for,
 )
 from truealpha_contracts.strategy import LaborEfficiencyTreePin, LargeModelValueV0Definition
 
 PANEL_DECIMAL_PRECISION = 34
 PANEL_DECIMAL_CONTEXT = Context(prec=PANEL_DECIMAL_PRECISION, rounding=ROUND_HALF_EVEN)
-_ = (AliasKind, SignFinding, input_key_of, judge_sign, metric_of, node_id_for, tree_id_for)
 
 EXPR_OPERATING_GROSS_PROFIT: pl.Expr = (
     pl.when(pl.col("issuer_class") == IssuerClass.FINANCIAL.value)
@@ -371,7 +384,7 @@ def evaluate_wide_panel(
         if include_confidence and (
             leaves := [c for c in leaf_consumed_columns(name, expressions=expressions) if f"conf__{c}" in out.columns]
         ):
-            shifts = (1, 2, 3) if '"Shift"' in expr.meta.serialize(format="json") or name == "peg" else ()
+            shifts = (1, 2, 3) if '"Shift"' in expr.meta.serialize(format="json") else ()
             conf = confidence_expr(leaves, window_shifts=shifts)
             out = out.with_columns(pl.when(pl.col(name).is_not_null()).then(conf).otherwise(0.0).alias(f"conf__{name}"))
     return out
@@ -380,10 +393,22 @@ def evaluate_wide_panel(
 _BIN_OPS: Mapping[str, Callable[[Decimal, Decimal], Any]] = {
     "Gt": operator.gt,
     "GtEq": operator.ge,
+    "Lt": operator.lt,
+    "LtEq": operator.le,
     "Plus": operator.add,
     "Minus": operator.sub,
     "Multiply": operator.mul,
 }
+
+
+def _eval_bool_op(op: str, lv: Any, rv: Any) -> bool | None:
+    if op in ("And", "LogicalAnd"):
+        if lv is False or rv is False:
+            return False
+        return None if lv is None or rv is None else bool(lv and rv)
+    if lv is True or rv is True:
+        return True
+    return None if lv is None or rv is None else bool(lv or rv)
 
 
 def _eval_polars_ast_decimal(node: _Row, row: _Row, undef: dict[str, str], tgt: str | None = None) -> Any:
@@ -415,6 +440,10 @@ def _eval_polars_ast_decimal(node: _Row, row: _Row, undef: dict[str, str], tgt: 
         )
         if op == "Eq":
             return lv == rv
+        if op == "NotEq":
+            return lv != rv
+        if op in ("And", "LogicalAnd", "Or", "LogicalOr"):
+            return _eval_bool_op(op, lv, rv)
         if lv is None or rv is None:
             _mark("undefined_operand")
             return None
@@ -440,6 +469,39 @@ def _eval_polars_ast_decimal(node: _Row, row: _Row, undef: dict[str, str], tgt: 
             )
         return val
     raise ValueError(f"Unsupported Polars AST node: {node}")
+
+
+def evaluate_panel_expression_decimal(
+    expr: pl.Expr,
+    inputs: Mapping[str, Any],
+    *,
+    issuer_class: IssuerClass = IssuerClass.NON_FINANCIAL,
+    metrics: _Specs = PANEL_METRICS,
+    expressions: _Exprs = PANEL_EXPRESSIONS,
+) -> Decimal | None:
+    """Evaluate a Polars panel expression over one row in exact 34-digit Decimal precision."""
+    row: dict[str, Any] = {"issuer_class": issuer_class.value, **inputs}
+    undef: dict[str, str] = {}
+    visiting: set[str] = set()
+
+    def _resolve_deps(target_expr: pl.Expr) -> None:
+        for col in consumed_columns(target_expr):
+            if col in row:
+                continue
+            if col in visiting:
+                raise ValueError(f"cyclic expression dependency involving {col!r}")
+            if (sub := _expr_of(col, issuer_class, metrics, expressions)) is not None:
+                visiting.add(col)
+                try:
+                    _resolve_deps(sub)
+                    row[col] = _eval_polars_ast_decimal(json.loads(sub.meta.serialize(format="json")), row, undef, col)
+                finally:
+                    visiting.remove(col)
+
+    with localcontext(PANEL_DECIMAL_CONTEXT):
+        _resolve_deps(expr)
+        val = _eval_polars_ast_decimal(json.loads(expr.meta.serialize(format="json")), row, undef)
+    return Decimal(str(val)) if isinstance(val, (Decimal, int, float)) and not isinstance(val, bool) else None
 
 
 def evaluate_panel_variant(
@@ -520,9 +582,6 @@ def bound_variant(
     if cls not in variant.applicability:
         raise ValueError(f"tree {variant.key} {variant.version} does not apply to {cls.value}")
     return variant
-
-
-bound_tree = bound_variant
 
 
 def capital_adjusted_node(v: FactorVariantSpec, cls: IssuerClass, *, metrics: _Specs = PANEL_METRICS) -> str:
