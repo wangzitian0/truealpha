@@ -52,7 +52,9 @@
       "reason_codes": ["edge_confidence_floor"],
       "extractor": "graph:kg-edges:v1",
       "availability_status": "available",
-      "source_evidence_status": "verified"
+      "source_evidence_status": "verified",
+      "partners": [],
+      "scenario_exposures": []
     }
   },
   "analyst_ratings": {
@@ -99,7 +101,8 @@
       "reason_codes": [],
       "extractor": "origin:moomoo:v1",
       "availability_status": "available",
-      "source_evidence_status": "verified"
+      "source_evidence_status": "verified",
+      "analysts": []
     }
   }
 }
