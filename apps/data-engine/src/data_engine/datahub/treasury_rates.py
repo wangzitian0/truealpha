@@ -32,7 +32,10 @@ log = logging.getLogger(__name__)
 SOURCE = DataSource.US_TREASURY
 REGISTRATION: MacroSourceRegistration = next(item for item in MACRO_REGISTRATIONS if item.ledger_seat == SOURCE.value)
 ENDPOINT = "daily_treasury_yield_curve"
-BASE_URL = "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv"
+BASE_URL = "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rate-archives"
+ARCHIVE_FILE_PREFIX = "par-yield-curve-rates"
+HISTORICAL_BUNDLE_LAST_YEAR = 2023
+HISTORICAL_BUNDLE_RANGE = "1990-2023"
 USER_AGENT = "TrueAlpha-DataEngine/1.0"
 REQUEST_TIMEOUT_SECONDS = 30
 DATE_COLUMN = "Date"
@@ -87,7 +90,9 @@ class YearResult:
 
 
 def year_url(year: int) -> str:
-    return f"{BASE_URL}/{year}/all?type={ENDPOINT}&field_tdr_date_value={year}&page&_format=csv"
+    if year <= HISTORICAL_BUNDLE_LAST_YEAR:
+        return f"{BASE_URL}/{ARCHIVE_FILE_PREFIX}-{HISTORICAL_BUNDLE_RANGE}.csv"
+    return f"{BASE_URL}/{ARCHIVE_FILE_PREFIX}-{year}.csv"
 
 
 def knowable_at_of(observation_date: date) -> datetime:
@@ -122,12 +127,14 @@ def fetch_year(year: int, identity: FetchKey) -> bytes:
     return bytes(response.content)
 
 
-def _parse_date(text: str, number: int, year: int) -> date:
+def _parse_date(text: str, number: int, year: int, *, allow_other_years: bool = False) -> date | None:
     try:
         observation_date = datetime.strptime(text.strip(), DATE_FORMAT).date()
     except ValueError as error:
         raise TreasuryFormatError(f"row {number}: the date {text!r} is not {DATE_FORMAT}") from error
     if observation_date.year != year:
+        if allow_other_years:
+            return None
         raise TreasuryFormatError(f"row {number}: the date {observation_date.isoformat()} is outside {year}")
     return observation_date
 
@@ -143,8 +150,13 @@ def _parse_percent(text: str, number: int, column: str) -> Decimal:
 
 
 def parse_par_yield_csv(
-    body: bytes, *, year: int, series: Sequence[MacroSeries] = REGISTRATION.series
+    body: bytes,
+    *,
+    year: int,
+    series: Sequence[MacroSeries] = REGISTRATION.series,
+    allow_other_years: bool | None = None,
 ) -> dict[str, tuple[Observation, ...]]:
+    skip_other_years = (year <= HISTORICAL_BUNDLE_LAST_YEAR) if allow_other_years is None else allow_other_years
     try:
         text = body.decode("utf-8-sig")
     except UnicodeDecodeError as error:
@@ -153,23 +165,28 @@ def parse_par_yield_csv(
     if not rows:
         raise TreasuryFormatError(f"the {year} file is empty")
     header = rows[0]
+    header_index = {col.strip().lower(): idx for idx, col in enumerate(header)}
     wanted = [DATE_COLUMN, *(item.source_column for item in series)]
-    if missing := [name for name in wanted if name not in header]:
+    if missing := [name for name in wanted if name.lower() not in header_index]:
         raise TreasuryFormatError(f"the {year} file has no {missing} header column: {header[:6]}")
-    date_index = header.index(DATE_COLUMN)
-    index_of = {item.series_id: header.index(item.source_column) for item in series}
+    date_index = header_index[DATE_COLUMN.lower()]
+    index_of = {item.series_id: header_index[item.source_column.lower()] for item in series}
     found: dict[str, dict[date, Decimal]] = {item.series_id: {} for item in series}
     seen: set[date] = set()
     for number, row in enumerate(rows[1:], start=2):
         if len(row) != len(header):
             raise TreasuryFormatError(f"row {number}: {len(row)} fields, but the header has {len(header)}")
-        observation_date = _parse_date(row[date_index], number, year)
+        observation_date = _parse_date(row[date_index], number, year, allow_other_years=skip_other_years)
+        if observation_date is None:
+            continue
         if observation_date in seen:
             raise TreasuryFormatError(f"row {number}: the date {observation_date.isoformat()} appears twice")
         seen.add(observation_date)
         for item in series:
             if text_value := row[index_of[item.series_id]].strip():
                 found[item.series_id][observation_date] = _parse_percent(text_value, number, item.source_column)
+    if skip_other_years and not seen:
+        raise TreasuryFormatError(f"the {year} archive file contains no rows for {year}")
     return {sid: tuple(Observation(day, val) for day, val in sorted(vals.items())) for sid, vals in found.items()}
 
 
