@@ -8,11 +8,13 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from truealpha_runtime.research_report import ReportSectionKind, ResearchReportKind
 
-from llm_service.api.v1._deps import require_principal
+from llm_service.api.v1._deps import require_admin, require_principal
 from llm_service.services.auth_service import PrincipalRecord, access_context_for
 from llm_service.services.library_service import (
     CardExportRequest,
     CardExportResponse,
+    CardMaterializeRequest,
+    CardMaterializeResponse,
     CreateDocumentRequest,
     CreateDocumentResponse,
     DeleteDocumentResponse,
@@ -25,6 +27,7 @@ from llm_service.services.library_service import (
     export_or_render_card,
     get_document_detail,
     list_documents,
+    queue_card_materialization,
 )
 
 router = APIRouter(prefix="/api/v1/library", tags=["library"])
@@ -67,6 +70,22 @@ def export_card(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from None
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from None
+
+
+@router.post(
+    "/cards/materialize",
+    response_model=CardMaterializeResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    operation_id="library_card_materialize",
+)
+def materialize_card(
+    payload: CardMaterializeRequest,
+    principal: PrincipalRecord = Depends(require_admin),
+) -> CardMaterializeResponse:
+    try:
+        return queue_card_materialization(access_context_for(principal), payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
 
 
 @router.get("/documents", response_model=DocumentListResponse, operation_id="library_documents_list")

@@ -33,6 +33,8 @@ export type CreateDocumentResponse = Schemas["CreateDocumentResponse"];
 export type DeleteDocumentResponse = Schemas["DeleteDocumentResponse"];
 export type CardExportRequest = Schemas["CardExportRequest"];
 export type CardExportResponse = Schemas["CardExportResponse"];
+export type CardMaterializeRequest = Schemas["CardMaterializeRequest"];
+export type CardMaterializeResponse = Schemas["CardMaterializeResponse"];
 export type OpsOverviewResponse = Schemas["OpsOverviewResponse"];
 export type DatahubStatsResponse = Schemas["DatahubStatsResponse"];
 export type AdminSettingsResponse = Schemas["AdminSettingsResponse"];
@@ -122,6 +124,8 @@ export const api = {
   getLibraryReport: (params?: { report_kind?: string; target_entity_ids?: string; cutoff_at?: string; format?: "json" | "markdown" }, opts?: RequestOpts) =>
     apiRequest<LibraryReportResponse>(`/api/v1/library/reports${qs(params ?? {})}`, opts),
   exportCard: (body: CardExportRequest, opts?: RequestOpts) => json<CardExportResponse>("/api/v1/library/cards/export", body, opts),
+  materializeCard: (body: CardMaterializeRequest, opts?: RequestOpts) =>
+    json<CardMaterializeResponse>("/api/v1/library/cards/materialize", body, opts),
   listDocuments: (params?: { limit?: number; before_created_at?: string; before_document_id?: string }, opts?: RequestOpts) =>
     apiRequest<DocumentListResponse>(`/api/v1/library/documents${qs(params ?? {})}`, opts),
   createDocument: (body: CreateDocumentRequest, opts?: RequestOpts) => json<CreateDocumentResponse>("/api/v1/library/documents", body, opts),

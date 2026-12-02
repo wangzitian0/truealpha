@@ -26,6 +26,11 @@ from data_engine.lanes.capture import (
     UniverseTick,
 )
 from data_engine.lanes.capture import defs as capture_defs
+from data_engine.lanes.cards import (
+    CARD_MATERIALIZATION_JOB_NAME,
+    CardMaterializationConfig,
+    research_card_materialization_pipeline_job,
+)
 
 BOOT_CANARY_TAG = "truealpha/boot_canary"
 
@@ -113,7 +118,7 @@ def _tick_run_request(
 
 
 @dg.sensor(
-    jobs=[*list(capture_defs.jobs or []), nightly_backtest_pipeline_job],
+    jobs=[*list(capture_defs.jobs or []), nightly_backtest_pipeline_job, research_card_materialization_pipeline_job],
     minimum_interval_seconds=30,
     default_status=dg.DefaultSensorStatus.RUNNING,
 )
@@ -160,6 +165,30 @@ def pipeline_trigger_sensor(context: dg.SensorEvaluationContext):
                     run_key=run_key,
                     job_name=BACKTEST_JOB_NAME,
                     run_config=dg.RunConfig(ops={"run_nightly_backtest_op": op_cfg}),
+                )
+            elif job_name == CARD_MATERIALIZATION_JOB_NAME:
+                cfg = raw_config if isinstance(raw_config, dict) else {}
+                try:
+                    card_cfg = CardMaterializationConfig(
+                        executed_at=exec_iso,
+                        card_kind=str(cfg.get("card_kind") or "company"),
+                        subject_key=str(cfg.get("subject_key") or "theme:large_model_value"),
+                        convention=str(cfg.get("convention") or "historical_cagr"),
+                        universe=str(cfg.get("universe") or "all"),
+                        run_id=cfg.get("run_id"),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    context.log.warning(f"Skipping invalid card trigger request {request_id}: {exc}")
+                    connection.execute(
+                        "update ops.pipeline_trigger_requests "
+                        "set consumed_at = clock_timestamp(), launched_run_key = %s where request_id = %s",
+                        (f"invalid:{dedupe_key}", request_id),
+                    )
+                    continue
+                yield dg.RunRequest(
+                    run_key=run_key,
+                    job_name=CARD_MATERIALIZATION_JOB_NAME,
+                    run_config=dg.RunConfig(ops={"run_research_card_materialization_op": card_cfg}),
                 )
             else:
                 tick = TICK_BY_JOB.get(job_name)

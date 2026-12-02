@@ -102,8 +102,8 @@ def test_materialize_head_research_cards_enriches_paginates_ranking_and_includes
         max_entities=2,
     )
 
-    assert counts == {"written": 4, "model_glm": 4, "failed": 0, "skipped_existing": 0}
-    # 1 ranking + 2 companies + 1 ETF = 4 requests, all with explicit section_kinds and strategy_id
+    assert counts == {"written": 5, "model_glm": 5, "failed": 0, "skipped_existing": 0}
+    # 1 ranking_report reused for ranking + strategy_summary, 2 companies, 1 ETF = 4 report builds
     assert len(seen_requests) == 4
     assert seen_requests[0].section_kinds == (
         ReportSectionKind.VALUATION,
@@ -121,13 +121,15 @@ def test_materialize_head_research_cards_enriches_paginates_ranking_and_includes
         ReportSectionKind.VALUATION,
     )
 
-    # Ranking card was paginated to <= 4 subjects, and ETF card was materialized.
+    # Ranking card was paginated to <= 4 subjects, strategy_summary and ETF cards were materialized.
     ranking_card = persisted[0][1]
     assert ranking_card.card_kind == CardKind.RANKING
     assert len(ranking_card.subjects) == 4
     assert ranking_card.series_index == 1
-    assert persisted[3][0] == "etf:qqq"
-    assert persisted[3][1].card_kind == CardKind.ETF
+    assert persisted[1][0] == "theme:large_model_value"
+    assert persisted[1][1].card_kind == CardKind.STRATEGY_SUMMARY
+    assert persisted[4][0] == "etf:qqq"
+    assert persisted[4][1].card_kind == CardKind.ETF
 
 
 def test_materialize_head_research_cards_falls_back_to_governed_etf_head_and_records_red_verdict(
@@ -229,8 +231,9 @@ def test_materialize_head_research_cards_falls_back_to_governed_etf_head_and_rec
         universe="topt",
         max_entities=1,
     )
-    assert counts == {"written": 3, "model_glm": 3, "failed": 0, "skipped_existing": 0}
+    assert counts == {"written": 4, "model_glm": 4, "failed": 0, "skipped_existing": 0}
     assert persisted_runs == [
+        (equity_run, "theme:large_model_value"),
         (equity_run, "theme:large_model_value"),
         (equity_run, "company:1"),
         (etf_run, "fund-uuid-1"),
@@ -291,3 +294,132 @@ def test_materialize_head_research_cards_falls_back_to_governed_etf_head_and_rec
     assert ok is False
     assert "research_card_materialization written=0" in summary
     assert "failed=4" in summary
+
+
+def test_materialize_single_research_card_default_coverage_and_sensor_dispatch(monkeypatch: Any) -> None:
+    import inspect
+    import uuid
+
+    import dagster as dg
+    from data_engine.lanes import triggers
+    from data_engine.lanes.cards import CARD_MATERIALIZATION_JOB_NAME
+
+    sig = inspect.signature(mod.materialize_head_research_cards)
+    assert sig.parameters["max_entities"].default == 25
+    assert sig.parameters["include_strategy_summary"].default is True
+
+    cutoff = datetime(2026, 9, 30, 0, 0, tzinfo=UTC)
+    persisted: list[tuple[str, CardKind, str]] = []
+
+    class _FakeReport:
+        def __init__(self) -> None:
+            self.report_id = "report:sc"
+            self.cutoff_at = cutoff
+            self.subjects = [SimpleNamespace(subject_id="NVDA")]
+            self.sections = ()
+
+    monkeypatch.setattr(mod, "MartResearchReadRepository", lambda **_k: object())
+    monkeypatch.setattr(mod, "build_research_report", lambda _r, _repo, **_k: _FakeReport())
+    monkeypatch.setattr(
+        mod,
+        "build_card",
+        lambda report, kind: mod.ResearchCard(
+            card_kind=kind,
+            title="Supply Chain NVDA",
+            cutoff_at=cutoff,
+            generated_from_report_id=report.report_id,
+            research_risk_note="Research output only.",
+            source_attribution="fixture",
+            subjects=(
+                CardSubject(
+                    subject_id="NVDA",
+                    display_name="NVDA · NVIDIA",
+                    ticker="NVDA",
+                    availability=AvailabilityStatus.AVAILABLE,
+                    claim_class=ClaimClass.RESEARCH_HYPOTHESIS,
+                    causal_claim="scenario_only",
+                    metrics=(),
+                ),
+            ),
+        ),
+    )
+    monkeypatch.setattr(mod, "enrich_card_metadata", lambda card, _r, **_k: card)
+    monkeypatch.setattr(
+        mod,
+        "generate_xhs_card_html",
+        lambda *_a, **_k: SimpleNamespace(
+            html="<html></html>",
+            render_mode="model_glm",
+            model="glm-4.5",
+            invocation_id="inv:sc",
+            prompt_sha256="c" * 64,
+        ),
+    )
+    monkeypatch.setattr(
+        mod,
+        "persist_card_artifact",
+        lambda _conn, **kw: persisted.append((kw["run_id"], kw["card"].card_kind, kw["subject_key"])),
+    )
+
+    class _FakeResult:
+        def fetchone(self) -> None:
+            return None
+
+    class _FakeConn:
+        def execute(self, _sql: str, _params: Any = None) -> _FakeResult:
+            return _FakeResult()
+
+    out = mod.materialize_single_research_card(
+        _FakeConn(),
+        run_id="capture-run:" + "d" * 64,
+        cutoff=cutoff,
+        card_kind=CardKind.SUPPLY_CHAIN,
+        subject_key="NVDA",
+    )
+    assert out == {"written": 1, "model_glm": 1, "failed": 0, "skipped_existing": 0}
+    assert persisted == [("capture-run:" + "d" * 64, CardKind.SUPPLY_CHAIN, "NVDA")]
+
+    dedupe = str(uuid.uuid4())
+    updates: list[Any] = []
+
+    class _SensorRes:
+        def __init__(self, rows: list[Any]) -> None:
+            self._rows = rows
+
+        def fetchall(self) -> list[Any]:
+            return self._rows
+
+    class _SensorConn:
+        def execute(self, sql: str, params: Any = None) -> _SensorRes:
+            if "from ops.pipeline_trigger_requests" in sql:
+                return _SensorRes(
+                    [
+                        (
+                            88,
+                            cutoff,
+                            dedupe,
+                            CARD_MATERIALIZATION_JOB_NAME,
+                            False,
+                            {"card_kind": "company", "subject_key": "NVDA", "universe": "all"},
+                        )
+                    ]
+                )
+            if "update ops.pipeline_trigger_requests" in sql:
+                updates.append(params)
+            return _SensorRes([])
+
+        def commit(self) -> None:
+            return None
+
+        def __enter__(self) -> _SensorConn:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+    monkeypatch.setattr(triggers, "consume_head_rollback_requests", lambda _c: [])
+    monkeypatch.setattr(triggers.db, "connect", lambda: _SensorConn())
+    reqs = list(triggers.pipeline_trigger_sensor(dg.build_sensor_context()))
+    assert len(reqs) == 1
+    assert reqs[0].job_name == CARD_MATERIALIZATION_JOB_NAME
+    assert updates == [(f"manual:{dedupe}", 88)]

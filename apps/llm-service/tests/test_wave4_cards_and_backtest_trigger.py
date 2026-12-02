@@ -596,3 +596,51 @@ def test_export_card_uses_all_universe_wildcard_and_verifies_stored_card_json(
     assert resp.rendered_html == "<html><body>materialized</body></html>"
     assert lookup_calls[0]["universe"] == "all"
     assert verified_against == ["Stored Materialized Card"]
+
+
+def test_card_materialize_endpoint_requires_admin_and_inserts_trigger_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded: list[tuple[str, Any]] = []
+
+    class _FakeCur:
+        def execute(self, sql: str, params: Any = None) -> None:
+            recorded.append((sql, params))
+
+        def fetchone(self) -> dict[str, int]:
+            return {"request_id": 91}
+
+    monkeypatch.setattr(library_service, "with_app_runtime", lambda fn, **_k: fn(_FakeCur()))
+    member = auth_service.PrincipalRecord(principal_id="p:mem", tenant_id="t:1", principal_kind="member")
+    admin = auth_service.PrincipalRecord(principal_id="p:adm", tenant_id="t:1", principal_kind="administrator")
+    app.dependency_overrides[_deps.require_principal] = lambda: member
+    try:
+        denied = TestClient(app).post(
+            "/api/v1/library/cards/materialize",
+            json={"card_kind": "company", "subject_key": "NVDA"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+    assert denied.status_code == 403
+
+    app.dependency_overrides[_deps.require_admin] = lambda: admin
+    try:
+        resp = TestClient(app).post(
+            "/api/v1/library/cards/materialize",
+            json={
+                "card_kind": "company",
+                "subject_key": "NVDA",
+                "convention": "historical_cagr",
+                "universe": "all",
+                "idempotency_key": "card-mat-nvda-1",
+            },
+        )
+    finally:
+        app.dependency_overrides.clear()
+    assert resp.status_code == 202
+    body = resp.json()
+    assert body["request_id"] == 91
+    assert body["job_name"] == "research_card_materialization_pipeline"
+    assert body["dedupe_key"] == "card-mat-nvda-1"
+    assert body["subject_key"] == "NVDA"
+    assert any("ops.pipeline_trigger_requests" in sql for sql, _ in recorded)

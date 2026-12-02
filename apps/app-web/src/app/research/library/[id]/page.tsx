@@ -1,8 +1,9 @@
 import Link from "next/link";
 import { api } from "@/client/api";
 import { decodeRouteParam } from "@/client/format";
-import { loadAuthed } from "../../../_load";
+import { DocumentCardActions } from "@/components/document-card-actions";
 import { ReadStateNotice } from "@/components/read-state";
+import { loadAuthed } from "../../../_load";
 
 export const dynamic = "force-dynamic";
 
@@ -15,10 +16,15 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
 
   return (
     <section aria-labelledby="doc-detail-heading" className="space-y-6">
-      <div>
-        <Link href="/research/library" className="text-xs text-accent hover:underline">← Back to library</Link>
-        <h1 id="doc-detail-heading" className="mt-1 font-mono text-xl font-bold text-white">{detail.document.document_id}</h1>
-        <p className="text-xs text-gray-500">Created {detail.document.created_at} · {revs.length} revision(s)</p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <Link href="/research/library" className="text-xs text-accent hover:underline">← Back to library</Link>
+          <h1 id="doc-detail-heading" className="mt-1 font-mono text-xl font-bold text-white">{detail.document.document_id}</h1>
+          <p className="text-xs text-gray-500">Created {detail.document.created_at} · {revs.length} revision(s)</p>
+        </div>
+        {isHtml && detail.latest_content && (
+          <DocumentCardActions documentId={detail.document.document_id} htmlContent={detail.latest_content} />
+        )}
       </div>
       {detail.latest_content != null && (isHtml ? (
         <iframe sandbox="" srcDoc={detail.latest_content} title="Research Card HTML Preview" className="h-[720px] w-full rounded-xl border border-border bg-white" />

@@ -18,6 +18,7 @@ LANE_MODULES: tuple[str, ...] = (
     "data_engine.lanes.strategy_history",
     "data_engine.lanes.backtest",
     "data_engine.lanes.macro_data",
+    "data_engine.lanes.cards",
 )
 
 

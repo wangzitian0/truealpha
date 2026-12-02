@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { api } from "@/client/api";
+import { api, ApiError } from "@/client/api";
+import { renderCardHtmlToPngBlob, triggerBlobDownload } from "@/client/card-png";
 import type { PegGrowthConvention } from "@/client/strategy";
 import { universesWithRole } from "@/contracts/universes";
 
@@ -28,14 +29,23 @@ export function CardExportButton({
   universe = universesWithRole("strategy")[0] ?? "all",
 }: CardExportButtonProps) {
   const [downloading, setDownloading] = useState(false);
+  const [pngBusy, setPngBusy] = useState(false);
+  const [queueBusy, setQueueBusy] = useState(false);
+  const [notMaterialized, setNotMaterialized] = useState(false);
+  const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const handleExport = async () => {
-    setDownloading(true);
+  const effectiveKind = kind ?? (issuerId ? "entity" : "ranking");
+  const cardKind = effectiveKind === "entity" ? "company" : effectiveKind === "etf" ? "etf" : "ranking";
+  const fileBase = issuerId ? `truealpha-card-${cardKind}-${issuerId.replace(/[:]/g, "-")}` : `truealpha-card-${cardKind}`;
+
+  async function runExport(targetFormat: "html" | "json", asPng: boolean = false) {
+    if (asPng) setPngBusy(true);
+    else setDownloading(true);
     setErrorMessage(null);
+    setNoticeMessage(null);
+    setNotMaterialized(false);
     try {
-      const effectiveKind = kind ?? (issuerId ? "entity" : "ranking");
-      const cardKind = effectiveKind === "entity" ? "company" : effectiveKind === "etf" ? "etf" : "ranking";
       const res = await api.exportCard({
         card_kind: cardKind,
         cutoff: cutoff ?? null,
@@ -43,51 +53,113 @@ export function CardExportButton({
         convention,
         preset: null,
         universe: effectiveKind === "ranking" ? universe : null,
-        format,
-        persist: true,
+        format: targetFormat,
+        persist: targetFormat === "html",
       });
+      if (asPng) {
+        if (!res.rendered_html) {
+          throw new Error("No verified HTML returned for PNG export.");
+        }
+        const pngBlob = await renderCardHtmlToPngBlob(res.rendered_html);
+        triggerBlobDownload(pngBlob, `${fileBase}.png`);
+        return;
+      }
       const content =
-        format === "json"
+        targetFormat === "json"
           ? JSON.stringify(res.card, null, 2)
           : (res.rendered_html ?? "");
-      const mime = format === "json" ? "application/json;charset=utf-8" : "text/html;charset=utf-8";
-      const ext = format === "json" ? "json" : "html";
-      const blob = new Blob([content], { type: mime });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = issuerId
-        ? `truealpha-card-entity-${issuerId.replace(/[:]/g, "-")}.${ext}`
-        : `truealpha-card-ranking.${ext}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      const mime = targetFormat === "json" ? "application/json;charset=utf-8" : "text/html;charset=utf-8";
+      const ext = targetFormat === "json" ? "json" : "html";
+      triggerBlobDownload(new Blob([content], { type: mime }), `${fileBase}.${ext}`);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        setNotMaterialized(true);
+      }
       setErrorMessage(err instanceof Error ? err.message : "Card export failed");
     } finally {
-      setTimeout(() => setDownloading(false), 500);
+      setTimeout(() => {
+        setDownloading(false);
+        setPngBusy(false);
+      }, 300);
     }
-  };
+  }
+
+  async function queueMaterialization() {
+    setQueueBusy(true);
+    setErrorMessage(null);
+    setNoticeMessage(null);
+    try {
+      const subjectKey = issuerId?.trim() || "theme:large_model_value";
+      const res = await api.materializeCard({
+        card_kind: cardKind,
+        subject_key: subjectKey,
+        convention,
+        universe: effectiveKind === "ranking" ? universe : "all",
+      });
+      setNotMaterialized(false);
+      setNoticeMessage(`Queued materialization request #${res.request_id} (${res.run_key}).`);
+    } catch (err) {
+      setErrorMessage(err instanceof ApiError ? err.detail : err instanceof Error ? err.message : "Materialization request failed");
+    } finally {
+      setQueueBusy(false);
+    }
+  }
+
+  const busy = downloading || pngBusy || queueBusy;
 
   return (
-    <div className="inline-flex flex-col items-end gap-1">
-      <button
-        type="button"
-        onClick={handleExport}
-        disabled={downloading}
-        data-testid="card-export-button"
-        data-export-kind={kind ?? (issuerId ? "entity" : "ranking")}
-        data-export-format={format}
-        data-export-convention={convention}
-        data-export-universe={universe}
-        className="inline-flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 px-3.5 py-1.5 text-xs font-semibold text-accent transition hover:border-accent hover:bg-accent/20 focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50"
-        title="Export 1080x1440 3:4 portrait HTML card for Xiaohongshu"
-      >
-        {downloading
-          ? "Exporting..."
-          : effectiveKindLabel(kind, issuerId)}
-      </button>
+    <div className="inline-flex flex-col items-end gap-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => runExport(format, false)}
+          disabled={busy}
+          data-testid="card-export-button"
+          data-export-kind={effectiveKind}
+          data-export-format={format}
+          data-export-convention={convention}
+          data-export-universe={universe}
+          className="inline-flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 px-3.5 py-1.5 text-xs font-semibold text-accent transition hover:border-accent hover:bg-accent/20 focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50"
+          title="Export 1080x1440 3:4 portrait HTML card for Xiaohongshu"
+        >
+          {downloading ? "Exporting..." : effectiveKindLabel(kind, issuerId)}
+        </button>
+        {format === "html" && (
+          <button
+            type="button"
+            onClick={() => runExport("html", true)}
+            disabled={busy}
+            data-testid="card-export-png-button"
+            className="inline-flex items-center rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold text-gray-200 transition hover:border-accent hover:text-white disabled:opacity-50"
+            title="Download 1080x1440 PNG image"
+          >
+            {pngBusy ? "Rendering PNG..." : "Download PNG (1080×1440)"}
+          </button>
+        )}
+      </div>
+      {notMaterialized && (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => runExport("json", false)}
+            disabled={busy}
+            data-testid="card-export-json-fallback"
+            className="rounded border border-border px-2.5 py-1 text-[11px] text-gray-300 hover:border-accent"
+          >
+            Download JSON Verdict
+          </button>
+          <button
+            type="button"
+            onClick={queueMaterialization}
+            disabled={busy}
+            data-testid="card-materialize-button"
+            className="rounded border border-sky-700 bg-sky-950/60 px-2.5 py-1 text-[11px] text-sky-300 hover:border-sky-400"
+          >
+            {queueBusy ? "Queuing..." : "Queue HTML Materialization"}
+          </button>
+        </div>
+      )}
+      {noticeMessage && <span className="max-w-xs text-right text-[11px] text-emerald-300">{noticeMessage}</span>}
       {errorMessage && (
         <span role="alert" className="max-w-xs text-right text-[11px] text-amber-300">
           {errorMessage}
