@@ -5,14 +5,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from datetime import date
-from decimal import Decimal, localcontext
+from decimal import Decimal
 from typing import Any
 
 import polars as pl
 from factors.panel import (
     ALL_ISSUER_CLASSES,
     FACTOR_VARIANTS,
-    PANEL_DECIMAL_CONTEXT,
     PANEL_EXPRESSIONS,
     PANEL_METRICS,
     AliasKind,
@@ -22,9 +21,8 @@ from factors.panel import (
     PeriodSemantics,
     SignPolicy,
     UnitFamily,
-    build_wide_panel,
+    evaluate_panel_expression_decimal,
     evaluate_panel_variant,
-    evaluate_wide_panel,
     leaf_consumed_columns,
     node_id_for,
     reachable_derived_columns,
@@ -492,33 +490,6 @@ def materialize_metric_node_values(
     return inserted_count
 
 
-_DECIMAL_MARKET_RATIOS: dict[str, str] = {
-    "price_to_sales": "revenue",
-    "price_to_gross_profit": "gross_profit",
-}
-
-
-def _evaluate_decimal_market_ratio(
-    denom_key: str,
-    leaf_values: Mapping[str, Decimal | None],
-    leaf_confs: Mapping[str, Decimal],
-) -> tuple[Decimal | None, Decimal]:
-    """Compute `(price * shares_outstanding) / denom` in exact Decimal matching `PANEL_DECIMAL_CONTEXT`."""
-    price = leaf_values.get("price")
-    shares = leaf_values.get("shares_outstanding")
-    denom = leaf_values.get(denom_key)
-    if price is None or shares is None or denom is None or price <= 0 or shares <= 0 or denom <= 0:
-        return None, Decimal("0")
-    with localcontext(PANEL_DECIMAL_CONTEXT):
-        ratio = (price * shares) / denom
-    conf = min(
-        leaf_confs.get("price", Decimal("0")),
-        leaf_confs.get("shares_outstanding", Decimal("0")),
-        leaf_confs.get(denom_key, Decimal("0")),
-    )
-    return ratio, conf
-
-
 def _materialize_extra_expressions(
     connection: Connection[Any],
     *,
@@ -534,20 +505,8 @@ def _materialize_extra_expressions(
     consumed_leaves: set[str] = set()
     for expr in extra_expressions.values():
         consumed_leaves.update(leaf_consumed_columns(expr, metrics=metrics, expressions=all_expressions))
-    needs_polars = any(name not in _DECIMAL_MARKET_RATIOS for name in extra_expressions)
 
-    panel_rows: list[dict[str, Any]] = []
-    meta_by_row: dict[
-        tuple[str, str],
-        tuple[
-            CoreSnapshotInput,
-            dict[str, str],
-            MetricFreshness,
-            str,
-            dict[str, Decimal | None],
-            dict[str, Decimal],
-        ],
-    ] = {}
+    count = 0
     for factor_input in factor_inputs:
         if factor_input.primary_listing_undeclared:
             continue
@@ -559,12 +518,7 @@ def _materialize_extra_expressions(
         period_date = periods[0] or periods[1]
         period_str = (period_date or factor_input.cutoff.date()).isoformat()
         period_tag = "FY" if period_date is not None else "cutoff"
-        row: dict[str, Any] = {
-            "issuer_id": factor_input.issuer_id,
-            "period": period_str,
-            "issuer_class": issuer_class.value,
-        }
-        reasons: dict[str, str] = {}
+        input_reasons: dict[str, str] = {}
         leaf_values: dict[str, Decimal | None] = {}
         leaf_confs: dict[str, Decimal] = {}
         for col in sorted(consumed_leaves):
@@ -576,69 +530,36 @@ def _materialize_extra_expressions(
                 financial_payload=financial_payload,
             )
             leaf_values[col] = val
-            eff_conf = conf if conf is not None else base_conf
-            leaf_confs[col] = eff_conf
-            if needs_polars:
-                row[col] = float(val) if val is not None else None
-                row[f"conf__{col}"] = float(eff_conf)
+            leaf_confs[col] = conf if conf is not None else base_conf
             if reason is not None:
-                reasons[col] = reason
-        if needs_polars:
-            panel_rows.append(row)
-        meta_by_row[(factor_input.issuer_id, period_str)] = (
-            factor_input,
-            reasons,
-            freshness,
-            period_tag,
-            leaf_values,
-            leaf_confs,
-        )
+                input_reasons[col] = reason
 
-    if not meta_by_row:
-        return 0
-    polars_by_row: dict[tuple[str, str], dict[str, Any]] = {}
-    if needs_polars:
-        evaluated = evaluate_wide_panel(
-            build_wide_panel(panel_rows),
-            targets=tuple(extra_expressions),
-            expressions=all_expressions,
-            include_confidence=True,
-        )
-        polars_by_row = {
-            (str(eval_row["issuer_id"]), str(eval_row["period"])): eval_row
-            for eval_row in evaluated.iter_rows(named=True)
-        }
-    count = 0
-    for (issuer_id, period_str), meta in meta_by_row.items():
-        factor_input, input_reasons, freshness, period_tag, leaf_values, leaf_confs = meta
-        eval_row = polars_by_row.get((issuer_id, period_str), {})
         source_evidence = evidence_by_listing.get(factor_input.listing_id, InputEvidenceStatus.DEGRADED)
         for name, expr in extra_expressions.items():
             spec = _spec_for_column(name, metrics, all_expressions)
-            leaves = leaf_consumed_columns(expr, metrics=metrics, expressions=all_expressions)
+            leaves = leaf_consumed_columns(
+                expr, issuer_class=issuer_class, metrics=metrics, expressions=all_expressions
+            )
             node_reasons = [input_reasons[k] for k in leaves if k in input_reasons]
-            if denom_key := _DECIMAL_MARKET_RATIOS.get(name):
-                dec_val, dec_conf = _evaluate_decimal_market_ratio(denom_key, leaf_values, leaf_confs)
-                if dec_val is None or node_reasons:
-                    persisted_val, avail_str, node_conf = None, "unavailable", Decimal("0")
-                    if not node_reasons:
-                        node_reasons.append("undefined_operand")
-                else:
-                    persisted_val, avail_str, node_conf = dec_val, "available", dec_conf
+            dec_val = evaluate_panel_expression_decimal(
+                expr,
+                leaf_values,
+                issuer_class=issuer_class,
+                metrics=metrics,
+                expressions=all_expressions,
+            )
+            if dec_val is None or node_reasons:
+                persisted_val, avail_str, node_conf = None, "unavailable", Decimal("0")
+                if not node_reasons:
+                    node_reasons.append("undefined_operand")
             else:
-                raw_val, conf_val = eval_row.get(name), eval_row.get(f"conf__{name}")
-                if raw_val is None or node_reasons:
-                    persisted_val, avail_str, node_conf = None, "unavailable", Decimal("0")
-                    if not node_reasons:
-                        node_reasons.append("undefined_operand")
-                else:
-                    persisted_val = Decimal(str(raw_val))
-                    avail_str = "available"
-                    node_conf = Decimal(str(conf_val if conf_val is not None else 0.0))
+                persisted_val = dec_val
+                avail_str = "available"
+                node_conf = min((leaf_confs.get(k, Decimal("0")) for k in leaves), default=base_conf)
             count += _insert_metric_node_value(
                 connection,
                 run_id=factor_input.run_id,
-                issuer_id=issuer_id,
+                issuer_id=factor_input.issuer_id,
                 node_id=node_id_for(name),
                 node_key=name,
                 period=period_str,

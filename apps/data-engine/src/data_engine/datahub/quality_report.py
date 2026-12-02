@@ -17,7 +17,7 @@ from factors.panel import (
     GPPE_V0_SPEC,
     AliasKind,
     IssuerClass,
-    bound_tree,
+    bound_variant,
     operating_numerator_node,
     required_inputs,
 )
@@ -99,7 +99,7 @@ _CORE_COMPLETE_LISTINGS_SQL = (
 
 def _operating_numerator_field(branch: OperatingBranch) -> str:
     issuer_class = IssuerClass(branch.value)
-    node = operating_numerator_node(bound_tree(load_live_strategy_definition(), issuer_class), issuer_class)
+    node = operating_numerator_node(bound_variant(load_live_strategy_definition(), issuer_class), issuer_class)
     field = node.alias(AliasKind.CORE_SNAPSHOT_FIELD)
     assert field is not None, f"the numerator {node.key} names no snapshot field"
     return field
@@ -145,7 +145,7 @@ def _core_payload_fields(branch: OperatingBranch) -> tuple[str, ...]:
     definition = load_live_strategy_definition()
     fields = (
         node.alias(AliasKind.CORE_SNAPSHOT_FIELD)
-        for node in required_inputs(bound_tree(definition, issuer_class), issuer_class)
+        for node in required_inputs(bound_variant(definition, issuer_class), issuer_class)
     )
     extra = (
         ("revenue", "shares_outstanding")

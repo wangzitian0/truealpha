@@ -36,7 +36,7 @@ from factors.panel import (
     FactorVariantSpec,
     IssuerClass,
     PanelMetricSpec,
-    bound_tree,
+    bound_variant,
     definition_pins,
     input_key_of,
     operating_numerator_node,
@@ -119,7 +119,7 @@ def required_input_keys(
     pinned = definition_pins(definition) if pins is None else pins
     classes = [IssuerClass(name) for name in pinned] if issuer_class is None else [issuer_class]
     return _consumed_input_keys(
-        metrics, {each: bound_tree(definition, each, metrics=metrics, pins=pins) for each in classes}
+        metrics, {each: bound_variant(definition, each, metrics=metrics, pins=pins) for each in classes}
     )
 
 
@@ -606,7 +606,8 @@ def evaluate_cutoff(
 ) -> list[EvaluatedDecision]:
     pins = definition_pins(definition) if tree_pins is None else tree_pins
     trees = {
-        IssuerClass(name): bound_tree(definition, IssuerClass(name), metrics=metrics, pins=tree_pins) for name in pins
+        IssuerClass(name): bound_variant(definition, IssuerClass(name), metrics=metrics, pins=tree_pins)
+        for name in pins
     }
     decisions = [
         _withheld_peg(_excluded(issuer.issuer_id, plausibility_refusals[issuer.issuer_id]))
