@@ -753,7 +753,9 @@ def materialize_supply_chain_exposure(
 ) -> int:
     """Materialize exposure rows into `mart.issuer_supply_chain_exposure`."""
     as_of, source_status = unbacked_status_values(cutoff)
-    store_breakdowns = has_column(connection, "mart", "issuer_supply_chain_exposure", "partners_json")
+    store_breakdowns = has_column(connection, "mart", "issuer_supply_chain_exposure", "partners_json") and has_column(
+        connection, "mart", "issuer_supply_chain_exposure", "scenario_exposures_json"
+    )
     rows = []
     for item in exposure_data:
         issuer_id, *fields = _exposure_params(item, as_of=as_of, default_extractor=default_extractor)
