@@ -2,26 +2,38 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+from data_engine.datahub import treasury_rates
 from data_engine.datahub.treasury_rates import (
     BASE_URL,
     TreasuryFormatError,
+    fetch_key_of,
     parse_par_yield_csv,
+    refresh_macro_series,
     year_url,
 )
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "treasury"
 
 
-def test_year_url_uses_static_s3_archives() -> None:
+def test_year_url_and_fetch_key_use_static_s3_archives() -> None:
     assert year_url(2026) == f"{BASE_URL}/par-yield-curve-rates-2026.csv"
     assert year_url(2024) == f"{BASE_URL}/par-yield-curve-rates-2024.csv"
     assert year_url(2023) == f"{BASE_URL}/par-yield-curve-rates-1990-2023.csv"
     assert year_url(2000) == f"{BASE_URL}/par-yield-curve-rates-1990-2023.csv"
+
+    day = date(2026, 12, 2)
+    key_2023 = fetch_key_of(2023, on=day)
+    key_2020 = fetch_key_of(2020, on=day)
+    key_2026 = fetch_key_of(2026, on=day)
+    assert key_2023 == key_2020
+    assert key_2023.canonical_entity_id == "archive:1990-2023"
+    assert key_2026.canonical_entity_id == "year:2026"
 
 
 def test_parse_par_yield_csv_single_year_2026() -> None:
@@ -59,3 +71,47 @@ def test_parse_par_yield_csv_multi_year_archive_filters_and_accepts_lowercase_he
 
     with pytest.raises(TreasuryFormatError, match="contains no rows for 2022"):
         parse_par_yield_csv(archive_body, year=2022)
+
+
+def test_refresh_macro_series_fetches_historical_bundle_once_across_years(monkeypatch: pytest.MonkeyPatch) -> None:
+    archive_body = (
+        b"date,1 mo,2 mo,3 mo,4 mo,6 mo,1 yr,2 yr,3 yr,5 yr,7 yr,10 yr,20 yr,30 yr\n"
+        b"12/30/2022,4.12,4.36,4.42,4.69,4.76,4.73,4.41,4.22,3.99,3.96,3.88,4.14,3.97\n"
+        b"12/29/2023,5.6,5.59,5.4,5.41,5.26,4.79,4.23,4.01,3.84,3.88,3.88,4.2,4.03\n"
+    )
+    fetched_years: list[int] = []
+    inserted_fetches: list[str] = []
+    persisted_years: list[int] = []
+
+    def fake_fetch(year: int, _key: object) -> bytes:
+        fetched_years.append(year)
+        return archive_body
+
+    def fake_insert_fetch(_conn: object, **kwargs: object) -> int:
+        inserted_fetches.append(str(kwargs["source_record_id"]))
+        return 77
+
+    def fake_persist(_conn: object, obs: dict[str, object], *, year: int, fetch_id: int, fetched_at: datetime) -> int:
+        assert fetch_id == 77
+        persisted_years.append(year)
+        return sum(len(v) for v in obs.values())  # type: ignore[arg-type]
+
+    monkeypatch.setattr(treasury_rates, "register_series", lambda *_a, **_kw: None)
+    monkeypatch.setattr(treasury_rates, "years_to_fetch", lambda *_a, **_kw: [2023, 2022])
+    monkeypatch.setattr(treasury_rates, "has_landed", lambda *_a, **_kw: False)
+    monkeypatch.setattr(treasury_rates.raw_store, "insert_fetch", fake_insert_fetch)
+    monkeypatch.setattr(treasury_rates, "persist_observations", fake_persist)
+
+    conn = MagicMock()
+    results = refresh_macro_series(
+        conn,
+        today=date(2026, 12, 2),
+        fetch=fake_fetch,
+        clock=lambda: datetime(2026, 12, 2, 12, 0, tzinfo=UTC),
+    )
+
+    assert fetched_years == [2023]
+    assert len(inserted_fetches) == 1
+    assert persisted_years == [2023, 2022]
+    assert [r.year for r in results] == [2023, 2022]
+    assert [r.inserted for r in results] == [3, 3]
