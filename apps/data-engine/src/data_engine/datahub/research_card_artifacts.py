@@ -100,6 +100,183 @@ def persist_card_artifact(
     )
 
 
+def _artifact_exists(
+    connection: Connection[Any],
+    *,
+    run_id: str,
+    card_kind: CardKind,
+    subject_key: str,
+    convention: str,
+    universe: str,
+) -> bool:
+    if card_kind is CardKind.ETF:
+        existing = connection.execute(
+            """
+            select 1 from mart.research_card_artifacts
+            where run_id = %s and card_kind = %s and subject_key = %s and convention = %s
+            """,
+            (run_id, card_kind.value, subject_key, convention),
+        ).fetchone()
+    else:
+        existing = connection.execute(
+            """
+            select 1 from mart.research_card_artifacts
+            where run_id = %s and card_kind = %s and subject_key = %s and convention = %s and universe = %s
+            """,
+            (run_id, card_kind.value, subject_key, convention, universe),
+        ).fetchone()
+    return existing is not None
+
+
+def _materialize_card_list(
+    connection: Connection[Any],
+    cards_to_generate: list[tuple[str, str, ResearchCard]],
+    *,
+    convention: str,
+    universe: str,
+    now: datetime,
+    transport: Transport | None = None,
+) -> dict[str, int]:
+    written = 0
+    model_rendered = 0
+    failed_count = 0
+    skipped_existing = 0
+
+    for card_run_id, subject_key, card in cards_to_generate:
+        if _artifact_exists(
+            connection,
+            run_id=card_run_id,
+            card_kind=card.card_kind,
+            subject_key=subject_key,
+            convention=convention,
+            universe=universe,
+        ):
+            skipped_existing += 1
+            continue
+        try:
+            outcome = generate_xhs_card_html(
+                connection,
+                card=card,
+                transport=transport,
+                now=lambda: now,
+            )
+        except Exception as exc:  # noqa: BLE001
+            failed_count += 1
+            logger.warning(
+                "research_card_artifacts failed LLM card generation for %s (%s): %s",
+                subject_key,
+                card.card_kind.value,
+                exc,
+            )
+            continue
+        persist_card_artifact(
+            connection,
+            run_id=card_run_id,
+            card=card,
+            subject_key=subject_key,
+            convention=convention,
+            universe=universe,
+            html=outcome.html,
+            render_mode=outcome.render_mode,
+            model=outcome.model,
+            model_invocation_ref=outcome.invocation_id,
+            prompt_sha256=outcome.prompt_sha256,
+        )
+        written += 1
+        if outcome.render_mode == "model_glm":
+            model_rendered += 1
+
+    return {
+        "written": written,
+        "model_glm": model_rendered,
+        "failed": failed_count,
+        "skipped_existing": skipped_existing,
+    }
+
+
+def _single_card_report_spec(
+    card_kind: CardKind,
+    subject_key: str,
+) -> tuple[ResearchReportKind, tuple[str, ...], tuple[ReportSectionKind, ...], str]:
+    clean_subject = subject_key.strip() or "theme:large_model_value"
+    if card_kind is CardKind.COMPANY:
+        return (
+            ResearchReportKind.COMPANY,
+            (clean_subject,),
+            (ReportSectionKind.OPERATING_EFFICIENCY, ReportSectionKind.VALUATION, ReportSectionKind.STRATEGY_SUMMARY),
+            clean_subject,
+        )
+    if card_kind is CardKind.SUPPLY_CHAIN:
+        return (
+            ResearchReportKind.COMPANY,
+            (clean_subject,),
+            (ReportSectionKind.SUPPLY_CHAIN, ReportSectionKind.STRATEGY_SUMMARY),
+            clean_subject,
+        )
+    if card_kind is CardKind.ETF:
+        return (
+            ResearchReportKind.ETF,
+            (clean_subject,),
+            (ReportSectionKind.ETF_VIRTUAL_COMPANY, ReportSectionKind.VALUATION),
+            clean_subject,
+        )
+    return (
+        ResearchReportKind.THEME_RANKING,
+        ("theme:large_model_value",),
+        (ReportSectionKind.VALUATION, ReportSectionKind.STRATEGY_SUMMARY, ReportSectionKind.RANKING),
+        "theme:large_model_value",
+    )
+
+
+def materialize_single_research_card(
+    connection: Connection[Any],
+    *,
+    run_id: str,
+    cutoff: datetime,
+    card_kind: CardKind,
+    subject_key: str,
+    convention: str = "historical_cagr",
+    universe: str = "all",
+    database_url: str | None = None,
+    transport: Transport | None = None,
+) -> dict[str, int]:
+    """Materialize one governed Xiaohongshu HTML card through the verified LLM path."""
+    db_url = database_url or settings.database_url
+    repository = MartResearchReadRepository(database_url=db_url)
+    now = datetime.now(UTC)
+    context = _service_access_context(now)
+    strategy_id = "large_model_value_v0"
+
+    report_kind, targets, sections, effective_subject = _single_card_report_spec(card_kind, subject_key)
+    req = ResearchReportRequest(
+        report_kind=report_kind,
+        target_entity_ids=targets,
+        cutoff_at=cutoff,
+        section_kinds=sections,
+        strategy_id=strategy_id,
+    )
+    report = build_research_report(req, repository, context=context)
+    card = build_card(report, card_kind)
+    strategy_ctx = (
+        build_strategy_context_from_report(report, strategy_id=strategy_id)
+        if card_kind in (CardKind.RANKING, CardKind.STRATEGY_SUMMARY, CardKind.COMPARISON)
+        else None
+    )
+    card = enrich_card_metadata(card, report, strategy_context=strategy_ctx)
+    if card_kind is CardKind.RANKING:
+        pages = paginate_card_series(card)
+        if pages:
+            card = pages[0]
+    return _materialize_card_list(
+        connection,
+        [(run_id, effective_subject, card)],
+        convention=convention,
+        universe=universe,
+        now=now,
+        transport=transport,
+    )
+
+
 def materialize_head_research_cards(
     connection: Connection[Any],
     *,
@@ -107,12 +284,13 @@ def materialize_head_research_cards(
     cutoff: datetime,
     universe: str,
     convention: str = "historical_cagr",
-    max_entities: int = 3,
+    max_entities: int = 25,
+    include_strategy_summary: bool = True,
     database_url: str | None = None,
     transport: Transport | None = None,
 ) -> dict[str, int]:
-    """Build and materialize governed Xiaohongshu 1080x1440 HTML cards (`ranking` + top `company` cards)
-    for `run_id` using the configured model seat through `sources/llm.py` and `verify_card_html`.
+    """Build and materialize governed Xiaohongshu 1080x1440 HTML cards (`ranking`,
+    `strategy_summary`, top `company`, and `etf` cards) for `run_id` using `sources/llm.py`.
     """
     db_url = database_url or settings.database_url
     repository = MartResearchReadRepository(database_url=db_url)
@@ -137,6 +315,11 @@ def materialize_head_research_cards(
     if ranking_pages:
         ranking_card = ranking_pages[0]
     cards_to_generate.append((run_id, "theme:large_model_value", ranking_card))
+
+    if include_strategy_summary:
+        summary_card = build_card(ranking_report, CardKind.STRATEGY_SUMMARY)
+        summary_card = enrich_card_metadata(summary_card, ranking_report, strategy_context=ranking_ctx)
+        cards_to_generate.append((run_id, "theme:large_model_value", summary_card))
 
     top_subject_ids = [s.subject_id for s in ranking_report.subjects[:max_entities] if s.subject_id]
     for subject_id in top_subject_ids:
@@ -210,67 +393,11 @@ def materialize_head_research_cards(
         etf_card = enrich_card_metadata(etf_card, etf_report)
         cards_to_generate.append((etf_run_id, fund_id, etf_card))
 
-    written = 0
-    model_rendered = 0
-    failed_count = 0
-    skipped_existing = 0
-
-    for card_run_id, subject_key, card in cards_to_generate:
-        if card.card_kind is CardKind.ETF:
-            existing = connection.execute(
-                """
-                select 1 from mart.research_card_artifacts
-                where run_id = %s and card_kind = %s and subject_key = %s and convention = %s
-                """,
-                (card_run_id, card.card_kind.value, subject_key, convention),
-            ).fetchone()
-        else:
-            existing = connection.execute(
-                """
-                select 1 from mart.research_card_artifacts
-                where run_id = %s and card_kind = %s and subject_key = %s and convention = %s and universe = %s
-                """,
-                (card_run_id, card.card_kind.value, subject_key, convention, universe),
-            ).fetchone()
-        if existing is not None:
-            skipped_existing += 1
-            continue
-        try:
-            outcome = generate_xhs_card_html(
-                connection,
-                card=card,
-                transport=transport,
-                now=lambda: now,
-            )
-        except Exception as exc:  # noqa: BLE001
-            failed_count += 1
-            logger.warning(
-                "research_card_artifacts failed LLM card generation for %s (%s): %s",
-                subject_key,
-                card.card_kind.value,
-                exc,
-            )
-            continue
-        persist_card_artifact(
-            connection,
-            run_id=card_run_id,
-            card=card,
-            subject_key=subject_key,
-            convention=convention,
-            universe=universe,
-            html=outcome.html,
-            render_mode=outcome.render_mode,
-            model=outcome.model,
-            model_invocation_ref=outcome.invocation_id,
-            prompt_sha256=outcome.prompt_sha256,
-        )
-        written += 1
-        if outcome.render_mode == "model_glm":
-            model_rendered += 1
-
-    return {
-        "written": written,
-        "model_glm": model_rendered,
-        "failed": failed_count,
-        "skipped_existing": skipped_existing,
-    }
+    return _materialize_card_list(
+        connection,
+        cards_to_generate,
+        convention=convention,
+        universe=universe,
+        now=now,
+        transport=transport,
+    )

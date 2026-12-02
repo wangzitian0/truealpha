@@ -1,9 +1,10 @@
 import { api } from "@/client/api";
 import { formatCell, formatNumberMagnitude, formatRatio, formatUsdMagnitude } from "@/client/format";
 import { valuationBasisLabel } from "@/client/strategy";
+import { CardExportButton } from "@/components/card-export-button";
+import { ReadStateNotice } from "@/components/read-state";
 import { ResearchTable } from "@/components/research-table";
 import { loadAuthed } from "../../_load";
-import { ReadStateNotice } from "@/components/read-state";
 
 export const dynamic = "force-dynamic";
 
@@ -38,6 +39,7 @@ export default async function HoldingsPage() {
                     : ""}
                 </span>
               </div>
+              <CardExportButton kind="etf" issuerId={fund.fund_id} />
             </div>
             <ResearchTable caption={`Holdings for ${fund.fund_name}`} headers={["Holding", "Ticker", "Weight", "P/S", "P/GP", "Target mid", "Gap", "GPPE tier"]}>
               {(fund.lines ?? []).map((line, index) => {

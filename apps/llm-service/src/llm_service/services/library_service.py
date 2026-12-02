@@ -7,7 +7,7 @@ import json
 import re
 import threading
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from infra2_sdk.storage import create_s3_client, is_not_found, put_object_bytes, read_object_bytes
@@ -36,7 +36,7 @@ from truealpha_runtime.research_report_mart import MartResearchReadRepository
 from truealpha_runtime.strategy_run_postgres import PostgresStrategyRunRepository
 
 from llm_service.config import settings
-from llm_service.services._db import with_mart_readonly, with_owner_scoped_runtime
+from llm_service.services._db import with_app_runtime, with_mart_readonly, with_owner_scoped_runtime
 from llm_service.services.strategy_service import (
     DASHBOARD_STRATEGY_ID,
     normalize_peg_convention,
@@ -45,6 +45,7 @@ from llm_service.services.strategy_service import (
 
 CARD_EXPORT_CACHE_CONTROL = "public, max-age=300"
 _ISO_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
+_IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9._:@-]+$")
 
 
 def assert_non_empty_text(value: str, label: str) -> str:
@@ -150,6 +151,26 @@ class CardExportResponse(BaseModel):
     document_id: str | None = None
     rendered_html: str | None = None
     card: dict[str, Any]
+
+
+class CardMaterializeRequest(BaseModel):
+    card_kind: CardKind = CardKind.COMPANY
+    subject_key: str = "theme:large_model_value"
+    convention: str = "historical_cagr"
+    universe: str | None = "all"
+    run_id: str | None = None
+    idempotency_key: str | None = None
+
+
+class CardMaterializeResponse(BaseModel):
+    request_id: int
+    dedupe_key: str
+    job_name: str = "research_card_materialization_pipeline"
+    run_key: str
+    card_kind: str
+    subject_key: str
+    convention: str
+    universe: str
 
 
 class LibraryReportResponse(BaseModel):
@@ -704,7 +725,8 @@ def export_or_render_card(
     pre = _lookup_governed_card_artifact(**lookup_kwargs) if req.page is None and postgres_db_url is not None else None
     if pre is None:
         raise LookupError(
-            "No verified LLM HTML card artifact exists for this governed run; export JSON or wait for card materialization."
+            "No verified LLM HTML card artifact exists for this governed run; "
+            "export JSON or queue materialization via POST /api/v1/library/cards/materialize."
         )
     if len(pre) == 2:
         html, render_mode = pre
@@ -737,11 +759,76 @@ def export_or_render_card(
     )
 
 
+def queue_card_materialization(
+    context: AccessContext,
+    req: CardMaterializeRequest,
+    *,
+    database_url: str | None = None,
+) -> CardMaterializeResponse:
+    """Queue an on-demand Dagster XHS HTML card materialization via `ops.pipeline_trigger_requests`."""
+    subject_key = assert_non_empty_text(req.subject_key, "subject_key")
+    norm_convention = normalize_peg_convention(req.convention)
+    norm_universe = (
+        "all"
+        if req.card_kind != CardKind.RANKING and not (req.universe or "").strip()
+        else (normalize_ranking_universe(req.universe) or "all")
+    )
+    raw_idem = (req.idempotency_key or "").strip()
+    if req.idempotency_key is not None and raw_idem and not _IDEMPOTENCY_KEY_RE.fullmatch(raw_idem):
+        raise ValueError("invalid idempotency_key format")
+    dedupe_key = raw_idem if raw_idem else str(uuid.uuid4())
+    executed_at = datetime.now(UTC).replace(microsecond=0)
+    cfg: dict[str, Any] = {
+        "card_kind": req.card_kind.value,
+        "subject_key": subject_key,
+        "convention": norm_convention,
+        "universe": norm_universe,
+    }
+    if req.run_id and req.run_id.strip():
+        cfg["run_id"] = req.run_id.strip()
+    config_json = json.dumps(cfg, sort_keys=True)
+
+    def _q(cur: Any) -> int:
+        cur.execute(
+            """
+            with inserted as (
+                insert into ops.pipeline_trigger_requests (
+                    job_name, executed_at, requested_by, dedupe_key, force_fetch, config_json
+                )
+                values ('research_card_materialization_pipeline', %s, %s, %s, false, %s::jsonb)
+                on conflict (dedupe_key) do nothing
+                returning request_id
+            )
+            select request_id from inserted
+            union all
+            select request_id from ops.pipeline_trigger_requests where dedupe_key = %s
+            limit 1
+            """,
+            (executed_at, context.principal_id, dedupe_key, config_json, dedupe_key),
+        )
+        row = cur.fetchone()
+        return int(row["request_id"] if isinstance(row, dict) else row[0])
+
+    request_id = with_app_runtime(_q, database_url=database_url)
+    return CardMaterializeResponse(
+        request_id=request_id,
+        dedupe_key=dedupe_key,
+        job_name="research_card_materialization_pipeline",
+        run_key=f"manual:{dedupe_key}",
+        card_kind=req.card_kind.value,
+        subject_key=subject_key,
+        convention=norm_convention,
+        universe=norm_universe,
+    )
+
+
 __all__ = [
     "CARD_EXPORT_CACHE_CONTROL",
     "CardExportRequest",
     "CardExportResponse",
     "CardKind",
+    "CardMaterializeRequest",
+    "CardMaterializeResponse",
     "CreateDocumentRequest",
     "CreateDocumentResponse",
     "DeleteDocumentResponse",
@@ -763,5 +850,6 @@ __all__ = [
     "list_documents",
     "parse_before_cursor",
     "put_object_bytes",
+    "queue_card_materialization",
     "read_object_bytes",
 ]

@@ -854,6 +854,47 @@
         }
       }
     },
+    "/api/v1/library/cards/materialize": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Materialize Card",
+        "operationId": "library_card_materialize",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CardMaterializeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CardMaterializeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/library/documents": {
       "get": {
         "tags": [
@@ -2116,6 +2157,108 @@
           "strategy_summary"
         ],
         "title": "CardKind"
+      },
+      "CardMaterializeRequest": {
+        "properties": {
+          "card_kind": {
+            "$ref": "#/components/schemas/CardKind",
+            "default": "company"
+          },
+          "subject_key": {
+            "type": "string",
+            "title": "Subject Key",
+            "default": "theme:large_model_value"
+          },
+          "convention": {
+            "type": "string",
+            "title": "Convention",
+            "default": "historical_cagr"
+          },
+          "universe": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Universe",
+            "default": "all"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          }
+        },
+        "type": "object",
+        "title": "CardMaterializeRequest"
+      },
+      "CardMaterializeResponse": {
+        "properties": {
+          "request_id": {
+            "type": "integer",
+            "title": "Request Id"
+          },
+          "dedupe_key": {
+            "type": "string",
+            "title": "Dedupe Key"
+          },
+          "job_name": {
+            "type": "string",
+            "title": "Job Name",
+            "default": "research_card_materialization_pipeline"
+          },
+          "run_key": {
+            "type": "string",
+            "title": "Run Key"
+          },
+          "card_kind": {
+            "type": "string",
+            "title": "Card Kind"
+          },
+          "subject_key": {
+            "type": "string",
+            "title": "Subject Key"
+          },
+          "convention": {
+            "type": "string",
+            "title": "Convention"
+          },
+          "universe": {
+            "type": "string",
+            "title": "Universe"
+          }
+        },
+        "type": "object",
+        "required": [
+          "request_id",
+          "dedupe_key",
+          "run_key",
+          "card_kind",
+          "subject_key",
+          "convention",
+          "universe"
+        ],
+        "title": "CardMaterializeResponse"
       },
       "CheckDetail": {
         "properties": {
