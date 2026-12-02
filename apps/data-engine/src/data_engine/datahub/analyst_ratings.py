@@ -14,8 +14,8 @@ from typing import Any
 from factors.base.analyst_track_record import (
     AnalystRatingItem,
     AnalystTrackRecord,
-    _score_matured_rating,
     analyst_track_record,
+    score_matured_rating,
 )
 from psycopg import Connection
 from psycopg.types.json import Jsonb
@@ -527,7 +527,7 @@ def compute_per_analyst_summaries(
         )
         matured_calls = len(matured)
         if matured:
-            hits = sum((_score_matured_rating(m) for m in matured), Decimal("0"))
+            hits = sum((score_matured_rating(m) for m in matured), Decimal("0"))
             hit_rate: str | None = str(
                 (hits / Decimal(matured_calls)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
             )
@@ -584,7 +584,7 @@ def _summaries_from_rating_items(rating_items: Sequence[AnalystRatingItem], *, a
         ]
         matured_calls = len(matured)
         if matured:
-            hits = sum((_score_matured_rating(m) for m in matured), Decimal("0"))
+            hits = sum((score_matured_rating(m) for m in matured), Decimal("0"))
             hit_rate: str | None = str(
                 (hits / Decimal(matured_calls)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
             )

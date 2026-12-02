@@ -41,13 +41,17 @@ class AnalystTrackRecord:
         return self.result.value
 
 
-def _score_matured_rating(item: AnalystRatingItem) -> Decimal:
+def score_matured_rating(item: AnalystRatingItem) -> Decimal:
+    """Return `1` if `item`'s rating aligns with `item.realized_return`, else `0`."""
     assert item.realized_return is not None
     if item.rating >= 4:
         return Decimal(1) if item.realized_return > _ZERO else _ZERO
     if item.rating <= 2:
         return Decimal(1) if item.realized_return < _ZERO else _ZERO
     return Decimal(1) if abs(item.realized_return) <= _HOLD_BAND else _ZERO
+
+
+_score_matured_rating = score_matured_rating
 
 
 @factor("analyst_track_record", kind="base", module=4)
@@ -94,7 +98,7 @@ def analyst_track_record(
     matured = [
         r for r in valid if r.outcome_end is not None and r.outcome_end <= as_of and r.realized_return is not None
     ]
-    track_score = sum((_score_matured_rating(r) for r in matured), _ZERO) / Decimal(len(matured)) if matured else None
+    track_score = sum((score_matured_rating(r) for r in matured), _ZERO) / Decimal(len(matured)) if matured else None
     confidences = [r.confidence for r in valid if r.confidence > _ZERO]
     composite_confidence = min(confidences, default=_ZERO)
     return AnalystTrackRecord(
