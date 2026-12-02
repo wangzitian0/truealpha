@@ -29,7 +29,7 @@ The implementation had already forked away from that contract:
   into the Dagster composition root, and no contract document was amended.
 - An agent session on 2026-09-21 recorded in its own memory that it had purged Qlib and written
   `ADR-004-polars-vectorbt-stack.md`. Neither happened in this repository: the ADR directory has
-  only ever contained A0–A4, and `libs/factors/src/factors/qlib_engine.py` had exactly one commit <!-- doc-drift: history -->
+  only ever contained A0–A4, and formerly `libs/factors/src/factors/qlib_engine.py` (deleted; see #956) had exactly one commit <!-- doc-drift: history -->
   in its entire history (`a767053`, 2026-07-17) and was never deleted.
 
 So by 2026-09-23 the repository held two expression engines with the same six operators, a contract
@@ -97,8 +97,8 @@ The mandated reproducibility proof was nominally required and effectively dorman
   instead.
 - The `ExecutionEvidence` type that recorded which exact build produced a cross-check goes with the
   Qlib module. The cross-check itself survives as an ordinary test assertion.
-- The S8/S9 Qlib records in `governance/batches/`, `governance/leases/` and <!-- doc-drift: history -->
-  `governance/evidence/` were frozen history. #1061 deleted them from the tree because nothing <!-- doc-drift: history -->
+- The S8/S9 Qlib records formerly under governance/batches, governance/leases and <!-- doc-drift: history -->
+  governance/evidence were frozen history. #1061 deleted them from the tree because nothing <!-- doc-drift: history -->
   read them. They stay in git history (`governance/README.md`). This ADR does not rewrite what
   happened.
 

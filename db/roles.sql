@@ -19,12 +19,7 @@ declare
 begin
     foreach tbl in array array[
         'mart.current_pointer',
-        'mart.current_pointer_head',
-        'mart.nightly_verdicts',
-        'mart.output_invariant_results',
-        'mart.data_engine_identity',
-        'mart.capture_status',
-        'mart.capture_meta_info'
+        'mart.current_pointer_head'
     ] loop
         if to_regclass(tbl) is not null and has_table_privilege('mart_readonly', tbl, 'select') then
             execute format('revoke select on %s from mart_readonly', tbl);
@@ -50,21 +45,7 @@ grant usage on schema app to app_runtime;
 grant usage on schema ops to app_runtime;
 grant select, insert on ops.pipeline_trigger_requests to app_runtime;
 grant select, insert on ops.head_rollback_requests to app_runtime;
-do $$
-declare
-    tbl text;
-begin
-    foreach tbl in array array[
-        'staging.pipeline_trigger_requests',
-        'staging.head_rollback_requests'
-    ] loop
-        if to_regclass(tbl) is not null and (
-            has_table_privilege('app_runtime', tbl, 'select')
-            or has_table_privilege('app_runtime', tbl, 'insert')
-        ) then
-            execute format('revoke all on %s from app_runtime', tbl);
-        end if;
-    end loop;
+do $$ begin
     if exists (select 1 from pg_namespace where nspname = 'staging')
        and has_schema_privilege('app_runtime', 'staging', 'usage') then
         revoke all on schema staging from app_runtime;

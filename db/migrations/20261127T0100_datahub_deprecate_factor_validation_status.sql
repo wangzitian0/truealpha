@@ -15,7 +15,13 @@ begin
         'mart.metric_node_values'
     ] loop
         rel := to_regclass(tbl);
-        if rel is not null then
+        if rel is not null and exists (
+            select 1
+            from pg_attribute a
+            where a.attrelid = rel
+              and a.attname = 'factor_validation_status'
+              and not a.attisdropped
+        ) then
             select exists (
                 select 1
                 from pg_attribute a
