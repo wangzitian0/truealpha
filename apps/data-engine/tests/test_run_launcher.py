@@ -343,19 +343,60 @@ def test_the_launch_keeps_an_operator_bound_and_renews_a_copied_contract_bound(
     assert bound_tags_to_write(BOUNDED_JOB, run_tags, instance=instance) == expected
 
 
-def test_decimal_market_ratio_avoids_binary_float_rounding_and_respects_min_confidence() -> None:
+def test_decimal_market_ratio_avoids_binary_float_rounding_and_respects_min_confidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import date
     from decimal import Decimal
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
 
-    from data_engine.datahub.capture_core.metric_node_values import _evaluate_decimal_market_ratio
+    from data_engine.datahub.capture_core import metric_node_values as mnv
+    from factors.panel import EXPR_PRICE_TO_SALES, PANEL_METRICS, evaluate_panel_expression_decimal
+    from factors.snapshot_inputs import GppeV0Definition, MetricFreshness, OperatingBranch
+    from truealpha_contracts.execution import InputEvidenceStatus
 
-    ratio, conf = _evaluate_decimal_market_ratio(
-        "revenue",
+    ratio = evaluate_panel_expression_decimal(
+        EXPR_PRICE_TO_SALES,
         {"price": Decimal("100.10"), "shares_outstanding": Decimal("3"), "revenue": Decimal("1000")},
-        {"price": Decimal("0.95"), "shares_outstanding": Decimal("0.80"), "revenue": Decimal("0.90")},
     )
     # Pure Decimal gives exact 0.3003 rather than binary float 0.30030000000000004.
     assert ratio == Decimal("0.3003")
-    assert conf == Decimal("0.80")
+
+    inserted: list[dict[str, object]] = []
+    values = {"price": Decimal("100.10"), "shares_outstanding": Decimal("3"), "revenue": Decimal("1000")}
+    confs = {"price": Decimal("0.95"), "shares_outstanding": Decimal("0.80"), "revenue": Decimal("0.90")}
+    monkeypatch.setattr(mnv, "_snapshot_freshness", lambda _fi: MetricFreshness.FRESH)
+    monkeypatch.setattr(mnv, "_snapshot_leaf_confidence", lambda _fi: Decimal("0.95"))
+    monkeypatch.setattr(
+        mnv,
+        "_resolve_input_value",
+        lambda spec, **_kw: (values[spec.key], None, confs[spec.key]),
+    )
+    monkeypatch.setattr(mnv, "_insert_metric_node_value", lambda _conn, **kw: inserted.append(kw) or 1)
+
+    fi = SimpleNamespace(
+        primary_listing_undeclared=False,
+        operating_branch=OperatingBranch.NON_FINANCIAL,
+        listing_id="listing:xnas:test",
+        issuer_id="issuer:cik:0000000001",
+        run_id=f"capture-run:{'1' * 64}",
+        cutoff=datetime(2026, 12, 1, tzinfo=UTC),
+        observation_ids=("obs:1",),
+    )
+    count = mnv._materialize_extra_expressions(
+        MagicMock(),
+        factor_inputs=(fi,),  # type: ignore[arg-type]
+        gppe_definition=GppeV0Definition(risk_free_rate=Decimal("0.04")),
+        periods_by_listing={fi.listing_id: (date(2026, 9, 30), None, None)},
+        evidence_by_listing={fi.listing_id: InputEvidenceStatus.VERIFIED},
+        financial_by_listing={},
+        metrics=PANEL_METRICS,
+        extra_expressions={"price_to_sales": EXPR_PRICE_TO_SALES},
+    )
+    assert count == 1
+    assert inserted[0]["value"] == Decimal("0.3003")
+    assert inserted[0]["confidence"] == Decimal("0.80")
 
 
 def test_financial_input_rows_records_skipped_undated_keys_in_one_pass() -> None:
