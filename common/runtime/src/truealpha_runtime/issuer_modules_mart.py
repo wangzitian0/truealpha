@@ -47,12 +47,50 @@ class _ModuleRow(FrozenModel):
     source_evidence_status: InputEvidenceStatus
 
 
+class SupplyChainPartnerDetail(FrozenModel):
+    partner_id: str
+    partner_name: str
+    relation_type: str
+    revenue_share: str | None = None
+    confidence: str = "0"
+    evidence_quote: str | None = None
+    raw_ref: str | None = None
+
+
+class SupplyChainScenarioExposure(FrozenModel):
+    scenario_id: str
+    shock_label: str
+    target_role: str
+    shock_magnitude: str
+    exposure_score: str | None = None
+    propagated_shock: str | None = None
+    affected_partners: int = 0
+    shock_model_version: str = "supply-chain-shock:v1"
+    claim_class: str = "scenario_only"
+
+
+class AnalystSummaryDetail(FrozenModel):
+    analyst_id: str
+    analyst_name: str
+    institution: str | None = None
+    latest_rating: int
+    latest_date: str | None = None
+    latest_target_price: str | None = None
+    matured_calls: int = 0
+    hit_rate: str | None = None
+    avg_realized_return: str | None = None
+    confidence: str = "0"
+    vendor_timestamp: bool = True
+
+
 class SupplyChainExposure(_ModuleRow):
     exposure_score: str | None
     direct_partners: int
     suppliers_count: int
     customers_count: int
     max_partner_share: str
+    partners: tuple[SupplyChainPartnerDetail, ...] = ()
+    scenario_exposures: tuple[SupplyChainScenarioExposure, ...] = ()
 
 
 class AnalystRatings(_ModuleRow):
@@ -63,6 +101,7 @@ class AnalystRatings(_ModuleRow):
     buy_count: int
     hold_count: int
     sell_count: int
+    analysts: tuple[AnalystSummaryDetail, ...] = ()
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -83,6 +122,7 @@ class IssuerModuleReader(Protocol):
 __all__ = [
     "ANALYST_RATINGS_SQL",
     "AnalystRatings",
+    "AnalystSummaryDetail",
     "IssuerModuleReader",
     "IssuerModuleUnavailable",
     "KNOWN_ENTITY_DISPLAY",
@@ -90,6 +130,8 @@ __all__ = [
     "PostgresIssuerModuleReader",
     "SUPPLY_CHAIN_EXPOSURE_SQL",
     "SupplyChainExposure",
+    "SupplyChainPartnerDetail",
+    "SupplyChainScenarioExposure",
     "_display_keys_for_row",
     "issuer_identity_sql",
     "load_entity_display_map",
@@ -206,13 +248,19 @@ def _module_sql(table: str, alias: str, cols: str, *, where_issuer: str | None =
     )
 
 
-_SUPPLY_CHAIN_COLS = "s.exposure_score::text as exposure_score, s.direct_partners, s.suppliers_count, s.customers_count, s.max_partner_share::text as max_partner_share"
+_SUPPLY_CHAIN_COLS = (
+    "s.exposure_score::text as exposure_score, s.direct_partners, s.suppliers_count, "
+    "s.customers_count, s.max_partner_share::text as max_partner_share, "
+    "coalesce(to_jsonb(s) -> 'partners_json', '[]'::jsonb) as partners, "
+    "coalesce(to_jsonb(s) -> 'scenario_exposures_json', '[]'::jsonb) as scenario_exposures"
+)
 _ANALYST_RATINGS_COLS = (
     "r.consensus_rating::text as consensus_rating, "
     "coalesce(to_jsonb(r) ->> 'target_price', "
     "(select substring(rc from '^target_price:([0-9.]+)$') from unnest(r.reason_codes) as rc where rc like 'target_price:%%' limit 1)) as target_price, "
     "to_jsonb(r) ->> 'track_record_score' as track_record_score, "
-    "r.analysts_count, r.buy_count, r.hold_count, r.sell_count"
+    "r.analysts_count, r.buy_count, r.hold_count, r.sell_count, "
+    "coalesce(to_jsonb(r) -> 'analysts_json', '[]'::jsonb) as analysts"
 )
 SUPPLY_CHAIN_EXPOSURE_SQL = _module_sql("mart.issuer_supply_chain_exposure", "s", _SUPPLY_CHAIN_COLS)
 ANALYST_RATINGS_SQL = _module_sql("mart.issuer_analyst_ratings", "r", _ANALYST_RATINGS_COLS)
