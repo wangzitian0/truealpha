@@ -29,7 +29,9 @@ from data_engine import raw_store
 from data_engine.datahub._helpers import (
     CAPTURE_OBSERVATION_JOIN,
     execute_many,
+    has_table,
     require_registered_input_key,
+    safe_fetchall,
 )
 from data_engine.datahub.capture_core.concept_mapping import resolve_ruleset
 from data_engine.datahub.capture_core.executor import SERVED_BY_FAILOVER
@@ -318,6 +320,7 @@ def run_strategy_replay_for_cutoff(
         )
         for item in issuer_inputs_from_rows(snapshot_rows)
     ]
+    issuer_inputs = _with_company_guidance(connection, issuer_inputs, cutoff=cutoff)
     seeded = {item.issuer_id for item in issuer_inputs}
     issuer_inputs += [
         IssuerInput(issuer_id=iid, records={}, knowable_at={})
@@ -349,6 +352,71 @@ def run_strategy_replay_for_cutoff(
     return run_id, len(decision_ids), snapshot_id
 
 
+def _with_company_guidance(
+    connection: psycopg.Connection[Any],
+    issuer_inputs: Sequence[IssuerInput],
+    *,
+    cutoff: datetime,
+) -> list[IssuerInput]:
+    if not issuer_inputs or not has_table(connection, "staging.company_guidance_facts"):
+        return list(issuer_inputs)
+    guidance_rows = safe_fetchall(
+        connection,
+        "select distinct on (cik) cik, growth_pct, confidence, knowable_at "
+        "from staging.company_guidance_facts "
+        "where knowable_at <= %s "
+        "order by cik, knowable_at desc, id desc",
+        (cutoff,),
+    )
+    if not guidance_rows:
+        return list(issuer_inputs)
+    by_cik: dict[int, tuple[Decimal, Decimal, datetime]] = {}
+    for row in guidance_rows:
+        if len(row) >= 4 and row[1] is not None and row[2] is not None and isinstance(row[3], datetime):
+            by_cik[int(row[0])] = (Decimal(str(row[1])), Decimal(str(row[2])), row[3])
+    if not by_cik:
+        return list(issuer_inputs)
+    cik_by_issuer: dict[str, int] = {}
+    for item in issuer_inputs:
+        if item.issuer_id.startswith("issuer:cik:"):
+            raw_digits = item.issuer_id.removeprefix("issuer:cik:")
+            if raw_digits.isdigit():
+                cik_by_issuer[item.issuer_id] = int(raw_digits)
+    uuid_ids = [item.issuer_id for item in issuer_inputs if item.issuer_id not in cik_by_issuer]
+    if uuid_ids and has_table(connection, "staging.entity_aliases"):
+        for eid, cik_val in safe_fetchall(
+            connection,
+            "select entity_id::text, value from staging.entity_aliases "
+            "where entity_id::text = any(%s) and scheme = 'cik' and transaction_time <= %s "
+            "order by confidence desc, transaction_time desc",
+            (uuid_ids, cutoff),
+        ):
+            if cik_val and str(cik_val).isdigit():
+                cik_by_issuer.setdefault(str(eid), int(str(cik_val)))
+    updated: list[IssuerInput] = []
+    for item in issuer_inputs:
+        cik = cik_by_issuer.get(item.issuer_id)
+        found = by_cik.get(cik) if cik is not None else None
+        if found is None:
+            updated.append(item)
+            continue
+        growth_pct, conf, known_at = found
+        records = dict(item.records)
+        knowable = dict(item.knowable_at)
+        records["company_guidance_growth"] = (growth_pct, conf)
+        knowable["company_guidance_growth"] = known_at
+        updated.append(
+            IssuerInput(
+                issuer_id=item.issuer_id,
+                records=records,
+                knowable_at=knowable,
+                periodic_records=item.periodic_records,
+                issuer_class=item.issuer_class,
+            )
+        )
+    return updated
+
+
 def _persist_peg_consensus_nodes(
     connection: psycopg.Connection[Any],
     *,
@@ -360,6 +428,7 @@ def _persist_peg_consensus_nodes(
     specs = (
         ("peg_consensus", "peg_consensus_rank", "analyst_consensus", "peg_consensus"),
         ("peg_geometric_cagr", "peg_geometric_cagr_rank", "geometric_cagr", "peg_geometric_cagr"),
+        ("peg_guidance", "peg_guidance_rank", "company_guidance", "peg_guidance"),
     )
     rows: list[tuple[Any, ...]] = []
     for item in evaluated:

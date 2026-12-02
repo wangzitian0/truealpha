@@ -627,57 +627,48 @@ def _fetch_issuer_basic_info_from_cursor(cur: Any, candidates: list[str]) -> Iss
     )
 
 
+_PEG_NODE_TARGETS: dict[str, tuple[str, str]] = {
+    "consensus": ("peg_consensus", "growth_convention_unsourced:analyst_consensus"),
+    "geometric_cagr": ("peg_geometric_cagr", "insufficient_earnings_history"),
+    "guidance": ("peg_guidance", "growth_convention_unsourced:company_guidance"),
+}
+
+
 def _apply_entity_peg_convention(
     decisions: list[StrategyDecisionItemDto],
     node_values: list[TraceNodeValueDto],
     convention: str | None,
 ) -> list[StrategyDecisionItemDto]:
     norm = normalize_peg_convention(convention)
-    if not decisions or norm == "historical_cagr":
+    if not decisions or norm not in _PEG_NODE_TARGETS:
         return decisions
     d = decisions[0]
-    if norm == "guidance":
+    target_key, fallback_reason = _PEG_NODE_TARGETS[norm]
+    rank_key = f"{target_key}_rank"
+    node = next((n for n in node_values if n.node_key == target_key), None)
+    node_rank = next((n for n in node_values if n.node_key == rank_key and n.value is not None), None)
+    if node is not None and node.value is not None:
         return [
             d.model_copy(
                 update={
-                    "peg": None,
-                    "peg_rank": None,
-                    "peg_reason_codes": ["growth_convention_unsourced:company_guidance"],
+                    "peg": node.value,
+                    "peg_rank": int(Decimal(node_rank.value)) if node_rank and node_rank.value else None,
+                    "peg_reason_codes": [],
                 }
             ),
             *decisions[1:],
         ]
-    if norm in {"consensus", "geometric_cagr"}:
-        target_key = "peg_consensus" if norm == "consensus" else "peg_geometric_cagr"
-        rank_key = f"{target_key}_rank"
-        fallback_reason = (
-            "growth_convention_unsourced:analyst_consensus" if norm == "consensus" else "insufficient_earnings_history"
-        )
-        node = next((n for n in node_values if n.node_key == target_key), None)
-        node_rank = next((n for n in node_values if n.node_key == rank_key and n.value is not None), None)
-        if node is not None and node.value is not None:
-            return [
-                d.model_copy(
-                    update={
-                        "peg": node.value,
-                        "peg_rank": int(Decimal(node_rank.value)) if node_rank and node_rank.value else None,
-                        "peg_reason_codes": [],
-                    }
-                ),
-                *decisions[1:],
-            ]
-        reasons = list(node.reason_codes) if node is not None and node.reason_codes else [fallback_reason]
-        return [
-            d.model_copy(
-                update={
-                    "peg": None,
-                    "peg_rank": None,
-                    "peg_reason_codes": reasons,
-                }
-            ),
-            *decisions[1:],
-        ]
-    return decisions
+    reasons = list(node.reason_codes) if node is not None and node.reason_codes else [fallback_reason]
+    return [
+        d.model_copy(
+            update={
+                "peg": None,
+                "peg_rank": None,
+                "peg_reason_codes": reasons,
+            }
+        ),
+        *decisions[1:],
+    ]
 
 
 def get_entity_detail(

@@ -46,6 +46,15 @@ begin
     if not found or default_expression is not null then
         raise exception 'market_prices_daily.transaction_time must exist and be explicit';
     end if;
+
+    select column_default into default_expression
+    from information_schema.columns
+    where table_schema = 'staging'
+      and table_name = 'company_guidance_facts'
+      and column_name = 'knowable_at';
+    if not found or default_expression is not null then
+        raise exception 'company_guidance_facts.knowable_at must exist and be explicit';
+    end if;
 end;
 $$;
 

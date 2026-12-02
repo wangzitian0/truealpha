@@ -109,6 +109,49 @@ def single_origin_confidence(
     return confidence
 
 
+def multi_origin_confidence(
+    *,
+    case_id: str,
+    sources: Sequence[tuple[str, str, str, Decimal, str | None]],
+    agreement: Decimal = Decimal("1"),
+    semantic_mapping_quality: Decimal = Decimal("1"),
+    extra_reason_codes: tuple[str, ...] = (),
+    policy: ContinuousConfidencePolicy = DEFAULT_CONFIDENCE_POLICY,
+) -> Decimal:
+    """Evaluate continuous confidence over multiple independent origin groups."""
+    evidences = []
+    for provider_id, lineage, evidence_id, freshness, fallback_prior_id in sources:
+        prior = source_reliability_prior(provider_id)
+        if prior is None and fallback_prior_id is not None:
+            prior = source_reliability_prior(fallback_prior_id)
+        origin_group = lineage if lineage.startswith("lineage:") else f"lineage:{lineage}"
+        evidences.append(
+            SourceConfidenceEvidence(
+                provider_id=sanitize_stable_id(provider_id, fallback="provider"),
+                origin_group_id=sanitize_stable_id(origin_group, fallback="lineage"),
+                independence_weight=Decimal("1"),
+                reliability_prior=prior,
+                successful_outcome_mass=Decimal("0"),
+                failed_outcome_mass=Decimal("0"),
+                freshness=freshness,
+                sample_conformance=Decimal("1"),
+                transport_integrity=Decimal("1"),
+                evidence_ids=(sanitize_stable_id(evidence_id, fallback="evidence"),),
+                reason_codes=(f"corroboration:{origin_group}",),
+            )
+        )
+    return evaluate_cell_confidence(
+        case_id=case_id,
+        sources=tuple(evidences),
+        agreement=agreement,
+        semantic_mapping_quality=semantic_mapping_quality,
+        lineage_completeness=Decimal("1"),
+        required_component_completeness=Decimal("1"),
+        extra_reason_codes=extra_reason_codes,
+        policy=policy,
+    ).confidence
+
+
 def calibrated_confidence_for(
     policy_id: str,
     extractor: str,

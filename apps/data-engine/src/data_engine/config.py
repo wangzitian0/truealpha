@@ -47,6 +47,7 @@ class Settings(RuntimeSettings):
     )
     llm_base_url: str = _f(_LLM_DEFAULTS.base_url, "code", "llm")
     llm_small_model: str = _f(_LLM_DEFAULTS.small_model, "code", "llm")
+    llm_strong_model: str = _f("", "code", "llm", empty_ok=True)
     llm_provider: str = _f(_LLM_DEFAULTS.provider, "code", "llm")
     # Dagster reads these two names itself; the Settings model only declares them in the manifest.
     # The image sets DAGSTER_HOME (Dockerfile). The infra2 entrypoint derives DAGSTER_POSTGRES_URL

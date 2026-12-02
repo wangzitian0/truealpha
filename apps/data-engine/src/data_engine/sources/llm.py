@@ -214,6 +214,50 @@ def is_configured() -> bool:
     return bool(settings.llm_api_key)
 
 
+def strong_model() -> str:
+    """Return escalated reasoning model name, falling back to `llm_small_model`."""
+    return settings.llm_strong_model.strip() or settings.llm_small_model
+
+
+_WS_NORM_RE = re.compile(r"\s+")
+
+
+def _quote_is_anchored(quote: str, text: str) -> bool:
+    norm_quote = _WS_NORM_RE.sub(" ", quote).strip().lower()
+    return bool(norm_quote) and norm_quote in _WS_NORM_RE.sub(" ", text).strip().lower()
+
+
+def _extract_anchor_windows(
+    text: str,
+    pattern: re.Pattern[str],
+    *,
+    before: int = 1_200,
+    after: int = 2_400,
+    max_chars: int = 48_000,
+) -> str:
+    if len(text) <= max_chars:
+        return text
+    spans: list[tuple[int, int]] = []
+    used = 0
+    for match in pattern.finditer(text):
+        start = max(0, match.start() - before)
+        end = min(len(text), match.end() + after)
+        if spans and start <= spans[-1][1]:
+            prev_s, prev_e = spans[-1]
+            added = max(0, end - prev_e)
+            if used + added <= max_chars:
+                spans[-1] = (prev_s, max(prev_e, end))
+                used += added
+            continue
+        if used + (end - start) > max_chars:
+            break
+        spans.append((start, end))
+        used += end - start
+    if not spans:
+        return text[:max_chars]
+    return "\n...\n".join(text[s:e] for s, e in spans)
+
+
 def build_chat_request(
     task: ModelTask,
     user_content: str,
@@ -411,15 +455,18 @@ def invoke(
     transport: Transport | None = None,
     now: Callable[[], datetime] = _utcnow,
     subject_key: str | None = None,
+    model: str | None = None,
+    decoding: DecodingSpec | None = None,
+    exact_decoding_replay: bool = False,
 ) -> ModelInvocation:
     """Invoke seated model with locked replay and append-only persistence."""
     if not is_configured():
         raise ModelNotConfigured(f"{settings.llm_api_key_env} is not set; no provider seated (#70 scope 1)")
     resolved_cik = cik if cik is not None and cik > 0 else None
     resolved_key = subject_key or (accession if resolved_cik is None else None)
-    model = settings.llm_small_model
-    decoding = model_decoding.for_environment(gateway.capacity_environment())
-    request_body = build_chat_request(task, user_content, model=model, decoding=decoding)
+    resolved_model = (model or "").strip() or settings.llm_small_model
+    resolved_decoding = decoding or model_decoding.for_environment(gateway.capacity_environment())
+    request_body = build_chat_request(task, user_content, model=resolved_model, decoding=resolved_decoding)
     active_conn = connection if persist and connection is not None else None
     if active_conn is not None and resolved_cik is None and not resolved_key:
         raise ValueError("either positive cik or subject_key/accession must be provided when persist=True")
@@ -430,7 +477,14 @@ def invoke(
     )
     with tx_ctx:
         if active_conn is not None:
-            known = [build_chat_request(task, user_content, model=model, decoding=v) for v in model_decoding.KNOWN]
+            known = (
+                [request_body]
+                if exact_decoding_replay
+                else [
+                    build_chat_request(task, user_content, model=resolved_model, decoding=v)
+                    for v in model_decoding.KNOWN
+                ]
+            )
             _lock_question(
                 active_conn,
                 cik=resolved_cik,
@@ -445,7 +499,7 @@ def invoke(
                     cik=resolved_cik,
                     subject_key=resolved_key,
                     accession=accession,
-                    model=model,
+                    model=resolved_model,
                     requests=known,
                 )
             ) is not None:
@@ -454,7 +508,7 @@ def invoke(
             provider=settings.llm_provider,
             base_url=settings.llm_base_url,
             api_key=settings.llm_api_key,
-            small_model=model,
+            small_model=resolved_model,
         )
         request_sha256 = _request_sha256(request_body)
         started_at = now()
@@ -489,7 +543,7 @@ def invoke(
                 llm_cfg,
                 user_content,
                 request_body,
-                decoding,
+                resolved_decoding,
                 task,
                 caller,
                 _model_key(standard, resolved_cik, resolved_key, accession, request_sha256),
@@ -512,7 +566,7 @@ def invoke(
         invocation_id = "model-invocation:" + canonical_sha256(
             {
                 "provider": llm_cfg.provider,
-                "model": model,
+                "model": resolved_model,
                 "prompt_sha256": task.prompt_sha256,
                 "request_sha256": request_sha256,
                 "response_sha256": response_sha256,
@@ -522,7 +576,7 @@ def invoke(
         )
         invocation = ModelInvocation(
             decision,
-            model,
+            resolved_model,
             llm_cfg.provider,
             task.prompt_sha256,
             request_sha256,
@@ -639,6 +693,9 @@ def select_headcount(
     persist: bool = True,
     transport: Transport | None = None,
     now: Callable[[], datetime] = _utcnow,
+    model: str | None = None,
+    decoding: DecodingSpec | None = None,
+    exact_decoding_replay: bool = False,
 ) -> ModelSelection:
     """Select company-wide headcount from enumerated candidates."""
     inv = invoke(
@@ -654,6 +711,9 @@ def select_headcount(
         persist=persist,
         transport=transport,
         now=now,
+        model=model,
+        decoding=decoding,
+        exact_decoding_replay=exact_decoding_replay,
     )
     decision = inv.decision
     meta = {k: getattr(inv, k) for k in ModelInvocation.__dataclass_fields__ if k != "decision"}
@@ -863,6 +923,9 @@ def as_selector(
     transport: Transport | None = None,
     now: Callable[[], datetime] = _utcnow,
     on_model_selection: Callable[[ModelSelection], None] | None = None,
+    model: str | None = None,
+    decoding: DecodingSpec | None = None,
+    exact_decoding_replay: bool = False,
 ) -> extraction_primitive.Selector:
     """Bind replay context into a `Selector` callable."""
 
@@ -880,6 +943,9 @@ def as_selector(
             persist=persist,
             transport=transport,
             now=now,
+            model=model,
+            decoding=decoding,
+            exact_decoding_replay=exact_decoding_replay,
         )
         if on_model_selection is not None:
             on_model_selection(selection)
@@ -1051,6 +1117,9 @@ def identify_supply_chain_partners(
     persist: bool = True,
     transport: Transport | None = None,
     now: Callable[[], datetime] = _utcnow,
+    model: str | None = None,
+    decoding: DecodingSpec | None = None,
+    exact_decoding_replay: bool = False,
 ) -> SupplyChainExtraction:
     """Extract named third-party suppliers and customers from 10-K text."""
     bounded = _bound_supply_chain_filing_text(filing_text)
@@ -1068,6 +1137,9 @@ def identify_supply_chain_partners(
         persist=persist,
         transport=transport,
         now=now,
+        model=model,
+        decoding=decoding,
+        exact_decoding_replay=exact_decoding_replay,
     )
     partners = tuple(p for item in inv.decision.get("partners") or [] if (p := _as_partner(item)) is not None)
     return SupplyChainExtraction(partners=partners, invocation=inv)
@@ -1149,4 +1221,331 @@ def generate_xhs_card_html(
         invocation.served_model or invocation.model,
         invocation.invocation_id,
         invocation.replayed,
+    )
+
+
+HEADCOUNT_FILING_PROMPT_VERSION = "headcount-filing-extract:v1"
+HEADCOUNT_FILING_INSTRUCTIONS = (
+    "You extract an issuer's company-wide total employee headcount directly from SEC filing text "
+    "when regex pre-extraction found no clean candidate. Rules: "
+    "1. Return ONLY an explicit company-wide workforce figure stated for the whole issuer (not a segment, "
+    "subsidiary, region, or part-time/contractor slice). "
+    "2. Provide the exact verbatim evidence_quote (<=240 chars) from the filing containing that figure. "
+    "3. If no clear company-wide figure appears, set value to null. "
+    'Respond ONLY with a JSON object: {"value": <integer|null>, "as_of": <"YYYY-MM-DD"|null>, '
+    '"evidence_quote": <str>, "reason": <one short sentence>}'
+)
+HEADCOUNT_FILING_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "value": {"type": ["integer", "null"]},
+        "as_of": {"type": ["string", "null"]},
+        "evidence_quote": {"type": "string"},
+        "reason": {"type": "string"},
+    },
+    "required": ["value", "evidence_quote", "reason"],
+}
+HEADCOUNT_FILING_TASK = ModelTask(
+    prompt_version=HEADCOUNT_FILING_PROMPT_VERSION,
+    instructions=HEADCOUNT_FILING_INSTRUCTIONS,
+    response_schema=HEADCOUNT_FILING_SCHEMA,
+    max_tokens=400,
+    timeout_seconds=120,
+)
+_HEADCOUNT_EXCERPT_RE = re.compile(
+    r"employees?|headcount|workforce|human\s+capital|full[- ]time|associates|team\s+members",
+    re.IGNORECASE,
+)
+_SCALED_NUM_RE = re.compile(r"([\d,]+(?:\.\d+)?)\s*(thousand|million)", re.IGNORECASE)
+_PLAIN_NUM_RE = re.compile(r"(?<![.\d])(\d{1,3}(?:,\d{3})+|\d{2,7})(?![.\d])")
+
+
+@dataclass(frozen=True)
+class FilingHeadcountExtraction:
+    value: int | None
+    as_of: str | None
+    evidence_quote: str
+    reason: str
+    invocation: ModelInvocation
+
+    @property
+    def extractor(self) -> str:
+        return self.invocation.extractor
+
+
+def _quote_mentions_headcount(quote: str, expected: int) -> bool:
+    for match in _PLAIN_NUM_RE.finditer(quote):
+        try:
+            if int(match.group(1).replace(",", "")) == expected:
+                return True
+        except ValueError:
+            continue
+    exp_dec = Decimal(expected)
+    for match in _SCALED_NUM_RE.finditer(quote):
+        try:
+            num = Decimal(match.group(1).replace(",", ""))
+        except Exception:  # noqa: BLE001
+            continue
+        mult = Decimal(1_000) if match.group(2).lower() == "thousand" else Decimal(1_000_000)
+        if exp_dec > 0 and abs(num * mult - exp_dec) / exp_dec <= Decimal("0.005"):
+            return True
+    return False
+
+
+def _parse_filing_headcount(content: str, filing_text: str) -> dict[str, Any]:
+    def _null(reason: str, quote: str = "") -> dict[str, Any]:
+        return {"value": None, "as_of": None, "evidence_quote": quote, "reason": reason}
+
+    parsed = _parse_json_payload(content)
+    if not isinstance(parsed, dict):
+        return _null(f"unparseable model answer: {content[:120]!r}")
+    raw_val = parsed.get("value")
+    quote = str(parsed.get("evidence_quote") or "").strip()[:240]
+    reason = str(parsed.get("reason") or "")[:400]
+    raw_as_of = parsed.get("as_of")
+    as_of = str(raw_as_of).strip()[:32] if isinstance(raw_as_of, str) and raw_as_of.strip() else None
+    if raw_val is None:
+        return _null(reason or "model answered null", quote)
+    if isinstance(raw_val, bool):
+        return _null(f"invalid boolean value {raw_val!r}", quote)
+    try:
+        value = int(raw_val)
+    except (TypeError, ValueError):
+        return _null(f"non-integer headcount {raw_val!r}", quote)
+    if not 10 <= value <= 5_000_000:
+        return _null(f"headcount {value} outside plausible [10, 5_000_000]", quote)
+    if not _quote_is_anchored(quote, filing_text):
+        return _null("evidence_quote not anchored verbatim in filing text", quote)
+    if not _quote_mentions_headcount(quote, value):
+        return _null(f"headcount {value} not supported numerically by evidence_quote", quote)
+    return {"value": value, "as_of": as_of, "evidence_quote": quote, "reason": reason}
+
+
+def extract_headcount_from_filing_text(
+    connection: Any | None,
+    *,
+    cik: int,
+    accession: str,
+    form: str,
+    issuer_label: str,
+    filing_text: str,
+    caller: str = "headcount_filing_fallback",
+    standard: str = "employees_total",
+    persist: bool = True,
+    transport: Transport | None = None,
+    now: Callable[[], datetime] = _utcnow,
+    model: str | None = None,
+    decoding: DecodingSpec | None = None,
+    exact_decoding_replay: bool = False,
+) -> FilingHeadcountExtraction:
+    """Fallback full-filing headcount extraction with verbatim quote verification."""
+    excerpt = _extract_anchor_windows(filing_text, _HEADCOUNT_EXCERPT_RE)
+    user = f"Issuer: {issuer_label} (CIK {cik:010d}), form {form}, accession {accession}.\nExcerpts:\n{excerpt}"
+    inv = invoke(
+        connection,
+        task=HEADCOUNT_FILING_TASK,
+        cik=cik,
+        accession=accession,
+        user_content=user,
+        caller=caller,
+        standard=standard,
+        parse=lambda c: _parse_filing_headcount(c, filing_text),
+        refusal=lambda d: {"value": None, "as_of": None, "evidence_quote": "", "reason": d},
+        persist=persist,
+        transport=transport,
+        now=now,
+        model=model,
+        decoding=decoding,
+        exact_decoding_replay=exact_decoding_replay,
+    )
+    val = inv.decision.get("value")
+    return FilingHeadcountExtraction(
+        value=int(val) if isinstance(val, int) and not isinstance(val, bool) else None,
+        as_of=inv.decision.get("as_of"),
+        evidence_quote=str(inv.decision.get("evidence_quote") or ""),
+        reason=str(inv.decision.get("reason") or ""),
+        invocation=inv,
+    )
+
+
+COMPANY_GUIDANCE_PROMPT_VERSION = "company-guidance-extract:v1"
+COMPANY_GUIDANCE_INSTRUCTIONS = (
+    "You extract management's stated full-year annual earnings, net income, EPS, or revenue growth guidance "
+    "rate (in percentage points, e.g., 18.5 for 18.5% YoY growth; use the midpoint if a range is stated) "
+    "verbatim from an issuer's SEC filing text. Rules: "
+    "1. Prefer eps_growth or net_income_growth; use revenue_growth only when earnings guidance is absent. "
+    "2. Provide the exact verbatim evidence_quote (<=240 chars) stating the percentage guidance. "
+    "3. If management states no quantitative growth percentage guidance, answer null. "
+    'Respond ONLY with a JSON object: {"growth_pct": <number|null>, '
+    '"metric_basis": <"eps_growth"|"net_income_growth"|"revenue_growth"|null>, '
+    '"fiscal_period": <"FY2026"|null>, "evidence_quote": <str>, "reason": <one short sentence>}'
+)
+COMPANY_GUIDANCE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "growth_pct": {"type": ["number", "null"]},
+        "metric_basis": {
+            "type": ["string", "null"],
+            "enum": ["eps_growth", "net_income_growth", "revenue_growth", None],
+        },
+        "fiscal_period": {"type": ["string", "null"]},
+        "evidence_quote": {"type": "string"},
+        "reason": {"type": "string"},
+    },
+    "required": ["growth_pct", "metric_basis", "evidence_quote", "reason"],
+}
+COMPANY_GUIDANCE_TASK = ModelTask(
+    prompt_version=COMPANY_GUIDANCE_PROMPT_VERSION,
+    instructions=COMPANY_GUIDANCE_INSTRUCTIONS,
+    response_schema=COMPANY_GUIDANCE_SCHEMA,
+    max_tokens=500,
+    timeout_seconds=120,
+)
+_GUIDANCE_EXCERPT_RE = re.compile(
+    r"guidance|outlook|expect(?:s|ed)?|forecast|anticipate|full[- ]year|fiscal\s+20\d{2}|growth",
+    re.IGNORECASE,
+)
+_PCT_RANGE_RE = re.compile(
+    r"([-+]?\d+(?:\.\d+)?)\s*%?\s*(?:to|and|-|–|—)\s*([-+]?\d+(?:\.\d+)?)\s*(?:%|percent)",
+    re.IGNORECASE,
+)
+_PCT_SINGLE_RE = re.compile(r"([-+]?\d+(?:\.\d+)?)\s*(?:%|percent)", re.IGNORECASE)
+_ALLOWED_GUIDANCE_BASES = frozenset({"eps_growth", "net_income_growth", "revenue_growth"})
+
+
+@dataclass(frozen=True)
+class CompanyGuidanceExtraction:
+    growth_pct: Decimal | None
+    metric_basis: str | None
+    fiscal_period: str | None
+    evidence_quote: str
+    reason: str
+    invocation: ModelInvocation
+
+    @property
+    def extractor(self) -> str:
+        return self.invocation.extractor
+
+
+def _quote_mentions_guidance_pct(quote: str, expected_pct: Decimal) -> bool:
+    for match in _PCT_RANGE_RE.finditer(quote):
+        try:
+            lo, hi = Decimal(match.group(1)), Decimal(match.group(2))
+        except Exception:  # noqa: BLE001
+            continue
+        low, high = min(lo, hi), max(lo, hi)
+        if low - Decimal("0.25") <= expected_pct <= high + Decimal("0.25"):
+            return True
+    for match in _PCT_SINGLE_RE.finditer(quote):
+        try:
+            val = Decimal(match.group(1))
+        except Exception:  # noqa: BLE001
+            continue
+        if abs(val - expected_pct) <= Decimal("0.5"):
+            return True
+    return False
+
+
+def _parse_company_guidance(content: str, filing_text: str) -> dict[str, Any]:
+    def _null(reason: str, quote: str = "") -> dict[str, Any]:
+        return {
+            "growth_pct": None,
+            "metric_basis": None,
+            "fiscal_period": None,
+            "evidence_quote": quote,
+            "reason": reason,
+        }
+
+    parsed = _parse_json_payload(content)
+    if not isinstance(parsed, dict):
+        return _null(f"unparseable model answer: {content[:120]!r}")
+    raw_growth = parsed.get("growth_pct")
+    basis = parsed.get("metric_basis")
+    quote = str(parsed.get("evidence_quote") or "").strip()[:240]
+    reason = str(parsed.get("reason") or "")[:400]
+    raw_fp = parsed.get("fiscal_period")
+    fiscal_period = str(raw_fp).strip()[:24] if isinstance(raw_fp, str) and raw_fp.strip() else None
+    if raw_growth is None:
+        return _null(reason or "model answered null", quote)
+    if isinstance(raw_growth, bool):
+        return _null(f"invalid boolean growth_pct {raw_growth!r}", quote)
+    try:
+        growth_pct = Decimal(str(raw_growth))
+    except Exception:  # noqa: BLE001
+        return _null(f"non-numeric growth_pct {raw_growth!r}", quote)
+    if not growth_pct.is_finite() or growth_pct <= Decimal("-99") or growth_pct > Decimal("500"):
+        return _null(f"growth_pct {growth_pct} outside (-99, 500]", quote)
+    clean_basis = str(basis).strip().lower() if isinstance(basis, str) else ""
+    if clean_basis not in _ALLOWED_GUIDANCE_BASES:
+        return _null(f"invalid metric_basis {basis!r}", quote)
+    if not _quote_is_anchored(quote, filing_text):
+        return _null("evidence_quote not anchored verbatim in filing text", quote)
+    if not _quote_mentions_guidance_pct(quote, growth_pct):
+        return _null(f"growth_pct {growth_pct}% not supported by percentages in evidence_quote", quote)
+    return {
+        "growth_pct": str(growth_pct),
+        "metric_basis": clean_basis,
+        "fiscal_period": fiscal_period,
+        "evidence_quote": quote,
+        "reason": reason,
+    }
+
+
+def extract_company_guidance(
+    connection: Any | None,
+    *,
+    cik: int,
+    accession: str,
+    form: str,
+    issuer_label: str,
+    filing_text: str,
+    caller: str = "company_guidance_extract",
+    standard: str = "company_guidance",
+    persist: bool = True,
+    transport: Transport | None = None,
+    now: Callable[[], datetime] = _utcnow,
+    model: str | None = None,
+    decoding: DecodingSpec | None = None,
+    exact_decoding_replay: bool = False,
+) -> CompanyGuidanceExtraction:
+    """Extract verbatim-verified annual management growth guidance from filing text."""
+    excerpt = _extract_anchor_windows(filing_text, _GUIDANCE_EXCERPT_RE)
+    user = f"Issuer: {issuer_label} (CIK {cik:010d}), form {form}, accession {accession}.\nExcerpts:\n{excerpt}"
+    inv = invoke(
+        connection,
+        task=COMPANY_GUIDANCE_TASK,
+        cik=cik,
+        accession=accession,
+        user_content=user,
+        caller=caller,
+        standard=standard,
+        parse=lambda c: _parse_company_guidance(c, filing_text),
+        refusal=lambda d: {
+            "growth_pct": None,
+            "metric_basis": None,
+            "fiscal_period": None,
+            "evidence_quote": "",
+            "reason": d,
+        },
+        persist=persist,
+        transport=transport,
+        now=now,
+        model=model,
+        decoding=decoding,
+        exact_decoding_replay=exact_decoding_replay,
+    )
+    raw_g = inv.decision.get("growth_pct")
+    parsed_g: Decimal | None = None
+    if raw_g is not None:
+        try:
+            parsed_g = Decimal(str(raw_g))
+        except Exception:  # noqa: BLE001
+            parsed_g = None
+    return CompanyGuidanceExtraction(
+        growth_pct=parsed_g,
+        metric_basis=inv.decision.get("metric_basis"),
+        fiscal_period=inv.decision.get("fiscal_period"),
+        evidence_quote=str(inv.decision.get("evidence_quote") or ""),
+        reason=str(inv.decision.get("reason") or ""),
+        invocation=inv,
     )

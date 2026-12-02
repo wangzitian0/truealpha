@@ -244,6 +244,12 @@
       false
     ],
     [
+      "company_guidance_growth",
+      "percentage",
+      "Management annual profit or earnings growth guidance (#1994).",
+      false
+    ],
+    [
       "gross_profit_per_employee",
       "per_employee",
       "Gross profit per employee (#1523).",

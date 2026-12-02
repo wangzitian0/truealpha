@@ -186,6 +186,19 @@ def test_entity_detail_reads_materialized_geometric_cagr_peg_node() -> None:
     assert out[0].peg_rank == 3
     assert out[0].peg_reason_codes == []
 
+    # Guidance present uses peg_guidance; guidance absent fails closed cleanly.
+    g_nodes = [
+        entities_service.TraceNodeValueDto(node_key="peg_guidance", value="0.9120", confidence="0.72"),
+        entities_service.TraceNodeValueDto(node_key="peg_guidance_rank", value="2", confidence="0.72"),
+    ]
+    g_out = entities_service._apply_entity_peg_convention([decision], g_nodes, "guidance")
+    assert g_out[0].peg == "0.9120"
+    assert g_out[0].peg_rank == 2
+    assert g_out[0].peg_reason_codes == []
+    g_miss = entities_service._apply_entity_peg_convention([decision], [], "guidance")
+    assert g_miss[0].peg is None
+    assert g_miss[0].peg_reason_codes == ["growth_convention_unsourced:company_guidance"]
+
 
 def test_backtest_trigger_endpoint_requires_admin_and_inserts_into_pipeline_trigger_requests(
     monkeypatch: pytest.MonkeyPatch,

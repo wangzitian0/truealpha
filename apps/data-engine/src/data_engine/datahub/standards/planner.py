@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Literal
 
 from data_engine.contracts.standards import MetricStandard
-from data_engine.datahub._helpers import OBSERVATION_VINTAGE_JOIN
+from data_engine.datahub._helpers import OBSERVATION_VINTAGE_JOIN, has_table, safe_fetchall
 from data_engine.datahub.canonical_issuer import signed_predecessor_ciks
 from data_engine.datahub.capture_core.headcount import is_eligible_headcount_row
 from data_engine.datahub.capture_core.universe_corpus import TOPT_CORPUS_FILENAME, load_corpus
@@ -183,3 +185,128 @@ def open_cells(
         elif row[1] < stale_before or _has_newer_annual_filing(connection, issuer.cik, row[1], cutoff):
             cells.append(OpenCell(issuer, "stale", row[0], row[1]))
     return cells
+
+
+DeepeningReason = Literal["oracle_disagree", "v1_declined", "low_confidence", "missing_guidance"]
+
+
+@dataclass(frozen=True)
+class DeepeningCandidate:
+    issuer: UniverseIssuer
+    standard: str
+    reason: DeepeningReason
+    detail: str = ""
+    confidence: Decimal | None = None
+
+
+def deepening_cells(
+    connection: Any,
+    issuers: Sequence[UniverseIssuer],
+    *,
+    cutoff: datetime,
+    confidence_threshold: Decimal = Decimal("0.60"),
+    max_cells: int = 10,
+) -> list[DeepeningCandidate]:
+    """Identify uncertain or incomplete `(issuer, standard)` cells for escalated token deepening."""
+    if cutoff.tzinfo is None or cutoff.utcoffset() is None:
+        raise ValueError("cutoff must be timezone-aware")
+    if max_cells <= 0 or not issuers:
+        return []
+
+    by_subject: dict[str, UniverseIssuer] = {}
+    for iss in issuers:
+        by_subject[iss.issuer_id] = iss
+        if iss.listing_id:
+            by_subject.setdefault(iss.listing_id, iss)
+    by_cik = {iss.cik: iss for iss in issuers if iss.cik is not None}
+    candidates: list[DeepeningCandidate] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(
+        issuer: UniverseIssuer | None,
+        standard: str,
+        reason: DeepeningReason,
+        detail: str = "",
+        conf: Decimal | None = None,
+    ) -> None:
+        if issuer is None or issuer.cik is None or len(candidates) >= max_cells:
+            return
+        key = (issuer.issuer_id, standard)
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append(
+            DeepeningCandidate(issuer=issuer, standard=standard, reason=reason, detail=detail, confidence=conf)
+        )
+
+    if has_table(connection, "mart.oracle_outcomes"):
+        rows = safe_fetchall(
+            connection,
+            "select o.subject_id, coalesce(o.field, 'employees_total'), o.oracle_kind "
+            "from mart.oracle_outcomes o "
+            "where o.result = 'disagree' and o.compared_at <= %s "
+            "order by o.compared_at desc limit %s",
+            (cutoff, max_cells * 3),
+        )
+        for subject_id, field_name, oracle_kind in rows:
+            raw_field = str(field_name or "employees_total")
+            std = "employees_total" if raw_field in ("headcount", "employees_total") else raw_field
+            _add(by_subject.get(str(subject_id)), std, "oracle_disagree", f"oracle_kind={oracle_kind}")
+
+    if len(candidates) < max_cells and has_table(connection, "staging.model_invocations"):
+        rows = safe_fetchall(
+            connection,
+            "select distinct on (subject_cik, standard) subject_cik, standard, model, accession "
+            "from staging.model_invocations "
+            "where subject_cik is not null and completed_at <= %s "
+            "and coalesce(request->'thinking'->>'type', 'disabled') = 'disabled' "
+            "and ("
+            "  (decision ? 'value' and decision->'value' = 'null'::jsonb) "
+            "  or (decision ? 'partners' and jsonb_array_length(coalesce(decision->'partners', '[]'::jsonb)) = 0)"
+            ") "
+            "and not exists ("
+            "  select 1 from staging.model_invocations v2 "
+            "  where v2.subject_cik = staging.model_invocations.subject_cik "
+            "    and v2.standard = staging.model_invocations.standard "
+            "    and coalesce(v2.request->'thinking'->>'type', 'disabled') = 'enabled'"
+            ") "
+            "order by subject_cik, standard, id desc limit %s",
+            (cutoff, max_cells * 3),
+        )
+        for cik_val, std, model_name, accession in rows:
+            matched_iss = by_cik.get(int(cik_val)) if cik_val is not None else None
+            _add(matched_iss, str(std or "employees_total"), "v1_declined", f"model={model_name} accession={accession}")
+
+    if len(candidates) < max_cells and has_table(connection, "mart.cell_confidence"):
+        rows = safe_fetchall(
+            connection,
+            "select subject_id, metric, confidence "
+            "from mart.cell_confidence "
+            "where confidence < %s and recorded_at <= %s "
+            "order by confidence asc, recorded_at desc limit %s",
+            (confidence_threshold, cutoff, max_cells * 3),
+        )
+        for subject_id, metric_name, conf_val in rows:
+            raw_std = str(metric_name or "supply_chain")
+            std = "employees_total" if raw_std in ("headcount", "employees_total") else raw_std
+            conf_dec = Decimal(str(conf_val)) if conf_val is not None else None
+            _add(by_subject.get(str(subject_id)), std, "low_confidence", f"metric={raw_std}", conf_dec)
+
+    if len(candidates) < max_cells and has_table(connection, "staging.company_guidance_facts"):
+        ciks = sorted(by_cik)
+        present_ciks = {
+            int(row[0])
+            for row in safe_fetchall(
+                connection,
+                "select distinct cik from staging.company_guidance_facts where cik = any(%s) and knowable_at <= %s",
+                (ciks, cutoff),
+            )
+            if row and row[0] is not None
+        }
+        for cik_int in ciks:
+            if len(candidates) >= max_cells:
+                break
+            if cik_int not in present_ciks:
+                _add(by_cik.get(cik_int), "company_guidance", "missing_guidance", "no guidance fact at cutoff")
+
+    return candidates[:max_cells]
