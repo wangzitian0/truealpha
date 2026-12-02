@@ -1,6 +1,7 @@
 """Core strategy backtest split events and simulation (#758)."""
 
 from factors.backtest.corporate_actions import (
+    DividendEvent,
     SeriesBar,
     SplitDerivationError,
     SplitEvent,
@@ -10,9 +11,11 @@ from factors.backtest.corporate_actions import (
 from factors.backtest.engine import (
     BENCHMARK_RULE,
     CLAIM_CEILING,
+    CLAIM_CEILING_TOTAL_RETURN,
     ENGINE_ID,
     MIN_ORDER_NOTIONAL,
     PRICE_BASIS,
+    AppliedDividend,
     Bar,
     DeferredFill,
     ExecutionRules,
@@ -31,15 +34,27 @@ from factors.backtest.engine import (
     performance,
     simulate,
 )
+from factors.backtest.statistics import (
+    BootstrapConfidenceInterval,
+    DeflatedSharpeSummary,
+    StatisticalValidation,
+    WalkForwardSplit,
+    evaluate_backtest_statistics,
+)
 
 __all__ = [
     "BENCHMARK_RULE",
     "CLAIM_CEILING",
+    "CLAIM_CEILING_TOTAL_RETURN",
     "ENGINE_ID",
     "MIN_ORDER_NOTIONAL",
     "PRICE_BASIS",
+    "AppliedDividend",
     "Bar",
+    "BootstrapConfidenceInterval",
     "DeferredFill",
+    "DeflatedSharpeSummary",
+    "DividendEvent",
     "ExecutionRules",
     "Performance",
     "PriceBook",
@@ -47,12 +62,15 @@ __all__ = [
     "Simulation",
     "SplitDerivationError",
     "SplitEvent",
+    "StatisticalValidation",
     "TargetPortfolio",
     "UnsupportedRuleError",
+    "WalkForwardSplit",
     "benchmark_rules",
     "derive_split_events",
     "equal_weight_target",
     "equal_weights",
+    "evaluate_backtest_statistics",
     "execution_rules",
     "fill_session",
     "month_end_valuations",

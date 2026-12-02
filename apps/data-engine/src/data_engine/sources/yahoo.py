@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -61,7 +62,7 @@ def fetch_daily_chart(
         "period1": str(_epoch(start)),
         "period2": str(_epoch(end + timedelta(days=1))),
         "interval": "1d",
-        "events": "splits",
+        "events": "div,splits",
     }
     key = FetchKey.for_request(
         "yahoo",
@@ -71,7 +72,7 @@ def fetch_daily_chart(
             "interval": "1d",
             "period_days": str(period_days),
             "end": end.isoformat(),
-            "events": "splits",
+            "events": "div,splits",
         },
         entity_param="symbol",
         as_of_params=("end",),
@@ -286,3 +287,64 @@ def parse_yahoo_daily_series(
             PriceBarRecord(symbol, bar_date, unadj_open, unadj_high, unadj_low, unadj_close, vol, "yahoo", "1D")
         )
     return split_adjusted_records, unadjusted_records
+
+
+_DIVIDEND_QUANTUM = Decimal("0.000001")
+
+
+@dataclass(frozen=True)
+class DividendRecord:
+    symbol: str
+    ex_date: date
+    amount_per_share: Decimal
+    currency: str
+    source: str = "yahoo"
+
+
+def parse_yahoo_dividend_events(
+    symbol: str,
+    payload: dict[str, Any],
+    min_date: date | None = None,
+    *,
+    now: datetime,
+) -> list[DividendRecord]:
+    """Decode settled Yahoo cash dividends unadjusted back to historical share basis."""
+    from data_engine.datahub.market_prices import xnys_session_close_utc
+
+    result = payload.get("chart", {}).get("result")
+    if not result or not isinstance(result[0], dict):
+        return []
+    r = result[0]
+    raw_divs = (r.get("events") or {}).get("dividends")
+    if not isinstance(raw_divs, dict):
+        return []
+    currency = _chart_currency(r.get("meta")) or "USD"
+    splits = _parse_split_events(symbol, payload)
+    through = max(
+        [now.date(), *(split.ex_date for split in splits if now >= xnys_session_close_utc(split.ex_date))],
+        default=now.date(),
+    )
+    records_by_date: dict[date, DividendRecord] = {}
+    for item in raw_divs.values():
+        if not isinstance(item, dict):
+            continue
+        raw_ts, raw_amt = item.get("date"), item.get("amount")
+        if raw_ts is None or raw_amt is None:
+            continue
+        amt = raw_amt if isinstance(raw_amt, Decimal) else Decimal(str(raw_amt))
+        if amt <= 0:
+            continue
+        ex_date = datetime.fromtimestamp(int(raw_ts), tz=UTC).date()
+        if now < xnys_session_close_utc(ex_date) or (min_date is not None and ex_date < min_date):
+            continue
+        factor = split_factor_between(splits, after=ex_date, through=through)
+        unadjusted_amt = (amt * Decimal(factor.numerator) / Decimal(factor.denominator)).quantize(_DIVIDEND_QUANTUM)
+        if unadjusted_amt > 0:
+            records_by_date[ex_date] = DividendRecord(
+                symbol=symbol,
+                ex_date=ex_date,
+                amount_per_share=unadjusted_amt,
+                currency=currency,
+                source="yahoo",
+            )
+    return [records_by_date[d] for d in sorted(records_by_date)]

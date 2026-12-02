@@ -14,6 +14,8 @@ const PRICE_BASIS_LABELS: Record<string, string> = {
 
 const CLAIM_CEILING_LABELS: Record<string, string> = {
   price_return_no_dividends: "Price return only. Dividends are not included.",
+  total_return_explicit_splits_and_cash_dividends:
+    "Total return with explicit stock splits and split-unadjusted cash dividends credited on ex-date.",
 };
 
 const BENCHMARK_LABELS: Record<string, string> = {
@@ -59,6 +61,85 @@ export function benchmarkNeverFilled(run: BacktestRunRecord): string[] {
       ? (benchmark as Record<string, unknown>)["never_filled"]
       : undefined;
   return Array.isArray(stored) ? stored.map((item) => String(item)) : [];
+}
+
+/** Dynamic Sharpe risk-free subtitle from `metrics_payload.sharpe_risk_free`. */
+export function sharpeRiskFreeSubtitle(run: BacktestRunRecord): string {
+  const rfObj = (run.metrics_payload ?? {})["sharpe_risk_free"];
+  if (rfObj !== null && typeof rfObj === "object") {
+    const rec = rfObj as Record<string, unknown>;
+    const rawVal = rec["value"];
+    const seriesId = rec["series_id"];
+    const num = typeof rawVal === "string" || typeof rawVal === "number" ? Number(rawVal) : Number.NaN;
+    if (Number.isFinite(num) && num > 0) {
+      const pct = `${(num * 100).toFixed(2)}%`;
+      return seriesId ? `PIT 3M Treasury ${pct} (${String(seriesId)})` : `PIT Treasury ${pct}`;
+    }
+  }
+  return "Risk-adjusted (rf=0)";
+}
+
+/** Total cash dividends received string if recorded in `metrics_payload`. */
+export function totalDividendsReceived(run: BacktestRunRecord): string | null {
+  const raw = (run.metrics_payload ?? {})["total_dividends_received"];
+  if (typeof raw !== "string" && typeof raw !== "number") return null;
+  const num = Number(raw);
+  return Number.isFinite(num) && num > 0 ? String(raw) : null;
+}
+
+export interface BacktestStatisticalValidationView {
+  observations: number;
+  tStat: string | null;
+  pValue: string | null;
+  isCagr: string | null;
+  oosCagr: string | null;
+  isSharpe: string | null;
+  oosSharpe: string | null;
+  isMaxDrawdown: string | null;
+  oosMaxDrawdown: string | null;
+  oosSharpeRetention: string | null;
+  sharpeCiLow: string | null;
+  sharpeCiHigh: string | null;
+  cagrCiLow: string | null;
+  cagrCiHigh: string | null;
+  probabilisticSharpe: string | null;
+  deflatedSharpe: string | null;
+  expectedMaxNullSharpe: string | null;
+  trialCount: number;
+}
+
+function asStr(val: unknown): string | null {
+  return typeof val === "string" || typeof val === "number" ? String(val) : null;
+}
+
+/** Parse persisted `metrics_payload.statistical_validation` safely for display. */
+export function statisticalValidationSummary(run: BacktestRunRecord): BacktestStatisticalValidationView | null {
+  const raw = (run.metrics_payload ?? {})["statistical_validation"];
+  if (raw === null || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const wf = obj["walk_forward"] && typeof obj["walk_forward"] === "object" ? (obj["walk_forward"] as Record<string, unknown>) : null;
+  const ci = obj["bootstrap_95_ci"] && typeof obj["bootstrap_95_ci"] === "object" ? (obj["bootstrap_95_ci"] as Record<string, unknown>) : null;
+  const dsr = obj["deflated_sharpe"] && typeof obj["deflated_sharpe"] === "object" ? (obj["deflated_sharpe"] as Record<string, unknown>) : null;
+  return {
+    observations: typeof obj["observations"] === "number" ? obj["observations"] : 0,
+    tStat: asStr(obj["t_stat"]),
+    pValue: asStr(obj["p_value"]),
+    isCagr: wf ? asStr(wf["is_cagr"]) : null,
+    oosCagr: wf ? asStr(wf["oos_cagr"]) : null,
+    isSharpe: wf ? asStr(wf["is_sharpe"]) : null,
+    oosSharpe: wf ? asStr(wf["oos_sharpe"]) : null,
+    isMaxDrawdown: wf ? asStr(wf["is_max_drawdown"]) : null,
+    oosMaxDrawdown: wf ? asStr(wf["oos_max_drawdown"]) : null,
+    oosSharpeRetention: wf ? asStr(wf["oos_sharpe_retention"]) : null,
+    sharpeCiLow: ci ? asStr(ci["sharpe_ci_low"]) : null,
+    sharpeCiHigh: ci ? asStr(ci["sharpe_ci_high"]) : null,
+    cagrCiLow: ci ? asStr(ci["cagr_ci_low"]) : null,
+    cagrCiHigh: ci ? asStr(ci["cagr_ci_high"]) : null,
+    probabilisticSharpe: dsr ? asStr(dsr["probabilistic_sharpe"]) : null,
+    deflatedSharpe: dsr ? asStr(dsr["deflated_sharpe"]) : null,
+    expectedMaxNullSharpe: dsr ? asStr(dsr["expected_max_null_sharpe"]) : null,
+    trialCount: dsr && typeof dsr["trial_count"] === "number" ? dsr["trial_count"] : 1,
+  };
 }
 
 export function BacktestBasis({ run }: { run: BacktestRunRecord }) {

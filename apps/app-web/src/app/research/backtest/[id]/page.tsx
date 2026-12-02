@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { api } from "@/client/api";
 import { decodeRouteParam, formatCell, formatPercentFromFraction, formatRatio, formatUsdMagnitude } from "@/client/format";
-import { BacktestBasis, backtestStatusStyle } from "@/components/backtest-basis";
+import { BacktestBasis, backtestStatusStyle, sharpeRiskFreeSubtitle, statisticalValidationSummary, totalDividendsReceived } from "@/components/backtest-basis";
 import { BacktestChart } from "@/components/backtest-chart";
 import { ResearchTable } from "@/components/research-table";
 import { loadAuthed } from "../../../_load";
@@ -15,6 +15,11 @@ export default async function BacktestDetailPage({ params }: { params: Promise<{
   const { data: detail, error } = await loadAuthed("/research/backtest", (opts) => api.getBacktest(runId, opts), { notFoundOn404: true });
   if (!detail) return error ? <ReadStateNotice state={{ kind: "error", message: error }} /> : <p className="text-sm text-red-400">Failed to load backtest.</p>;
   const { run, valuations = [], trades = [] } = detail;
+  const sharpeSub = sharpeRiskFreeSubtitle(run);
+  const dividendsTotal = totalDividendsReceived(run);
+  const stats = statisticalValidationSummary(run);
+  const dsrNum = stats?.deflatedSharpe ? Number(stats.deflatedSharpe) : null;
+  const lowDsrWarning = dsrNum !== null && Number.isFinite(dsrNum) && dsrNum < 0.5;
 
   return (
     <section aria-labelledby="backtest-detail-heading" className="space-y-6">
@@ -42,8 +47,15 @@ export default async function BacktestDetailPage({ params }: { params: Promise<{
       )}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
         {[
-          ["CAGR", formatCell(formatPercentFromFraction(run.cagr_monthly)), `Benchmark ${formatCell(formatPercentFromFraction(run.benchmark_cagr))}`, "text-emerald-400"],
-          ["Sharpe (daily)", formatCell(formatRatio(run.sharpe_daily)), "Risk-adjusted (rf=0)", "text-white"],
+          [
+            "CAGR",
+            formatCell(formatPercentFromFraction(run.cagr_monthly)),
+            dividendsTotal
+              ? `Benchmark ${formatCell(formatPercentFromFraction(run.benchmark_cagr))} • Div ${formatUsdMagnitude(dividendsTotal)}`
+              : `Benchmark ${formatCell(formatPercentFromFraction(run.benchmark_cagr))}`,
+            "text-emerald-400",
+          ],
+          ["Sharpe (daily)", formatCell(formatRatio(run.sharpe_daily)), sharpeSub, "text-white"],
           ["Max Drawdown", formatCell(formatPercentFromFraction(run.max_dd_daily)), `Benchmark ${formatCell(formatPercentFromFraction(run.benchmark_max_dd))}`, "text-rose-400"],
           ["Turnover", formatCell(formatRatio(run.turnover_monthly)), "Monthly", "text-gray-200"],
         ].map(([label, val, sub, cls]) => (
@@ -54,6 +66,64 @@ export default async function BacktestDetailPage({ params }: { params: Promise<{
           </div>
         ))}
       </div>
+      {stats && (
+        <section
+          aria-labelledby="statistical-validation-heading"
+          data-testid="backtest-statistical-validation"
+          className="rounded-xl border border-border bg-card p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 id="statistical-validation-heading" className="text-sm font-semibold text-white">
+                Statistical Validation &amp; Anti-Overfitting
+              </h2>
+              <p className="text-xs text-gray-400">
+                Walk-Forward IS/OOS stability, seeded 95% bootstrap intervals, and Deflated Sharpe across {stats.trialCount} trial(s).
+              </p>
+            </div>
+            {lowDsrWarning && (
+              <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
+                Overfitting Risk (DSR &lt; 0.50)
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-3 text-xs md:grid-cols-4">
+            <div className="rounded-lg border border-border/60 bg-background/50 p-3">
+              <div className="text-gray-400">Deflated Sharpe (DSR)</div>
+              <div className="mt-1 font-mono text-base font-bold text-white">{formatCell(formatRatio(stats.deflatedSharpe))}</div>
+              <div className="text-[10px] text-gray-500">
+                PSR {formatCell(formatRatio(stats.probabilisticSharpe))} • Null max {formatCell(formatRatio(stats.expectedMaxNullSharpe))}
+              </div>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-background/50 p-3">
+              <div className="text-gray-400">Excess t-stat / p-value</div>
+              <div className="mt-1 font-mono text-base font-bold text-white">
+                {formatCell(formatRatio(stats.tStat))} / {formatCell(stats.pValue)}
+              </div>
+              <div className="text-[10px] text-gray-500">{stats.observations} daily observations</div>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-background/50 p-3">
+              <div className="text-gray-400">Bootstrap 95% CI</div>
+              <div className="mt-1 font-mono text-xs text-white">
+                Sharpe [{formatCell(formatRatio(stats.sharpeCiLow))}, {formatCell(formatRatio(stats.sharpeCiHigh))}]
+              </div>
+              <div className="mt-0.5 font-mono text-[11px] text-gray-400">
+                CAGR [{formatCell(formatPercentFromFraction(stats.cagrCiLow))}, {formatCell(formatPercentFromFraction(stats.cagrCiHigh))}]
+              </div>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-background/50 p-3">
+              <div className="text-gray-400">Walk-Forward IS vs OOS</div>
+              <div className="mt-1 font-mono text-xs text-white">
+                CAGR {formatCell(formatPercentFromFraction(stats.isCagr))} → {formatCell(formatPercentFromFraction(stats.oosCagr))}
+              </div>
+              <div className="mt-0.5 font-mono text-[11px] text-gray-400">
+                Sharpe {formatCell(formatRatio(stats.isSharpe))} → {formatCell(formatRatio(stats.oosSharpe))}
+                {stats.oosSharpeRetention ? ` (${formatPercentFromFraction(stats.oosSharpeRetention)} ret.)` : ""}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
       <BacktestChart valuationsMonthly={valuations.filter((v) => v.resolution === "1M")} valuationsDaily={valuations.filter((v) => v.resolution === "1D")} />
       {trades.length > 0 && (
         <ResearchTable caption="Backtest trades" headers={["Date", "Symbol", "Side", "Shares", "Price", "Value", "Weight after"]}>
