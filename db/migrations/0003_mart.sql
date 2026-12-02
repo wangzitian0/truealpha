@@ -1426,12 +1426,12 @@ do $$ begin if not exists (select 1 from pg_trigger where tgrelid = 'mart.datahu
 do $$ begin if not exists (select 1 from pg_trigger where tgrelid = 'mart.macro_series_daily'::regclass and not tgisinternal and md5(pg_get_triggerdef(oid)) = 'e42217e1f50eb68e9d618ed3c0acc131') then drop trigger if exists reject_mutation on mart.macro_series_daily; CREATE TRIGGER reject_mutation BEFORE DELETE OR UPDATE ON mart.macro_series_daily FOR EACH ROW EXECUTE FUNCTION mart.reject_mutation(); end if; end $$;
 do $$ begin if not exists (select 1 from pg_trigger where tgrelid = 'mart.macro_series_daily'::regclass and not tgisinternal and md5(pg_get_triggerdef(oid)) = '80ea72b8d54b6e59b77365f89addbc47') then drop trigger if exists require_stored_fetch on mart.macro_series_daily; CREATE TRIGGER require_stored_fetch BEFORE INSERT ON mart.macro_series_daily FOR EACH ROW EXECUTE FUNCTION mart.require_stored_fetch('fetch_id'); end if; end $$;
 do $$ begin if not exists (select 1 from pg_trigger where tgrelid = 'mart.metric_node_values'::regclass and not tgisinternal and md5(pg_get_triggerdef(oid)) = '87be4c5c674fd7caced276389918dade') then drop trigger if exists reject_mutation on mart.metric_node_values; CREATE TRIGGER reject_mutation BEFORE DELETE OR UPDATE ON mart.metric_node_values FOR EACH ROW EXECUTE FUNCTION raw.reject_capture_control_mutation(); end if; end $$;
-do $$ begin if exists (select 1 from pg_class where oid = to_regclass('mart.nightly_verdicts') and relkind = 'r') and not exists (select 1 from pg_trigger where tgrelid = 'mart.nightly_verdicts'::regclass and not tgisinternal and md5(pg_get_triggerdef(oid)) = '91f17ade1c36c49bd44a8723a9c9f0a7') then drop trigger if exists reject_mutation on mart.nightly_verdicts; CREATE TRIGGER reject_mutation BEFORE DELETE OR UPDATE ON mart.nightly_verdicts FOR EACH ROW EXECUTE FUNCTION mart.reject_mutation(); end if; end $$;
+do $$ begin if exists (select 1 from pg_class where oid = to_regclass('mart.nightly_verdicts') and relkind = 'r') and not exists (select 1 from pg_trigger where tgrelid = to_regclass('mart.nightly_verdicts') and not tgisinternal and md5(pg_get_triggerdef(oid)) = '91f17ade1c36c49bd44a8723a9c9f0a7') then drop trigger if exists reject_mutation on mart.nightly_verdicts; CREATE TRIGGER reject_mutation BEFORE DELETE OR UPDATE ON mart.nightly_verdicts FOR EACH ROW EXECUTE FUNCTION mart.reject_mutation(); end if; end $$;
 do $$ begin
   if exists (select 1 from pg_class where oid = to_regclass('mart.output_invariant_results') and relkind = 'r')
      and not exists (
     select 1 from pg_trigger
-    where tgrelid = 'mart.output_invariant_results'::regclass
+    where tgrelid = to_regclass('mart.output_invariant_results')
       and not tgisinternal
       and tgname = 'reject_mutation'
   ) then
