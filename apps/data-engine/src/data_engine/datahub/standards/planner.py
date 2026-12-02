@@ -274,8 +274,8 @@ def deepening_cells(
             (cutoff, max_cells * 3),
         )
         for cik_val, std, model_name, accession in rows:
-            iss = by_cik.get(int(cik_val)) if cik_val is not None else None
-            _add(iss, str(std or "employees_total"), "v1_declined", f"model={model_name} accession={accession}")
+            matched_iss = by_cik.get(int(cik_val)) if cik_val is not None else None
+            _add(matched_iss, str(std or "employees_total"), "v1_declined", f"model={model_name} accession={accession}")
 
     if len(candidates) < max_cells and has_table(connection, "mart.cell_confidence"):
         rows = safe_fetchall(

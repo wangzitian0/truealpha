@@ -1,29 +1,35 @@
 -- Append-only company guidance facts + allow deepen_uncertain_cells_pipeline trigger (#1994).
 -- Catalog-guarded so boot replays under lock_timeout take zero locks.
 
-create table if not exists staging.company_guidance_facts (
-    id bigserial primary key,
-    cik integer not null,
-    metric_basis text not null,
-    growth_pct numeric not null,
-    fiscal_period text,
-    knowable_at timestamptz not null,
-    evidence_ref text not null,
-    evidence_quote text not null,
-    extractor text not null,
-    confidence numeric(7,6) not null,
-    recorded_at timestamptz not null default clock_timestamp()
-);
-
-create index if not exists idx_company_guidance_facts_cik_knowable
-    on staging.company_guidance_facts (cik, knowable_at desc, id desc);
-
 do $$
 declare
     guidance_rel oid := to_regclass('staging.company_guidance_facts');
+    guidance_idx oid := to_regclass('staging.idx_company_guidance_facts_cik_knowable');
     trigger_rel oid := to_regclass('ops.pipeline_trigger_requests');
     cdef text;
 begin
+    if guidance_rel is null then
+        create table staging.company_guidance_facts (
+            id bigserial primary key,
+            cik integer not null,
+            metric_basis text not null,
+            growth_pct numeric not null,
+            fiscal_period text,
+            knowable_at timestamptz not null,
+            evidence_ref text not null,
+            evidence_quote text not null,
+            extractor text not null,
+            confidence numeric(7,6) not null,
+            recorded_at timestamptz not null default clock_timestamp()
+        );
+        guidance_rel := to_regclass('staging.company_guidance_facts');
+    end if;
+
+    if guidance_idx is null then
+        create index idx_company_guidance_facts_cik_knowable
+            on staging.company_guidance_facts (cik, knowable_at desc, id desc);
+    end if;
+
     if guidance_rel is not null and not exists (
         select 1 from pg_trigger
         where tgrelid = guidance_rel and not tgisinternal and tgname = 'trg_company_guidance_facts_append_only'
