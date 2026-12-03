@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { api, ApiError } from "@/client/api";
+import { sanitizeRedirectPath } from "@/client/redirect";
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -15,7 +16,7 @@ export default function LoginPage() {
     setError(null);
     try {
       await api.login({ email, password });
-      const redirectTo = new URLSearchParams(window.location.search).get("from") || "/research";
+      const redirectTo = sanitizeRedirectPath(new URLSearchParams(window.location.search).get("from"));
       window.location.assign(redirectTo);
     } catch (err) {
       setError(

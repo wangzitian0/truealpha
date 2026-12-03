@@ -57,7 +57,7 @@ export default async function EntityDetailPage({
       ? sp.convention
       : "historical_cagr";
   const issuerId = decodeRouteParam(id);
-  const { data: detail, error } = await loadAuthed("/research/entities", (opts) =>
+  const { data: detail, error, principal } = await loadAuthed(`/research/entities/${encodeURIComponent(issuerId)}`, (opts) =>
     api.getEntity(issuerId, opts, convention),
   );
   const supplyExposure: Record<string, unknown> | null = detail?.supply_chain_exposure ?? null;
@@ -81,7 +81,12 @@ export default async function EntityDetailPage({
             {PEG_GROWTH_CONVENTIONS.map((c) => <Link key={c} href={`/research/entities/${encodeURIComponent(issuerId)}?convention=${c}`} className={`rounded px-2 py-0.5 border ${c === convention ? "border-sky-500 text-sky-300" : "border-border text-gray-400"}`}>{PEG_CONVENTION_LABELS[c]}</Link>)}
           </div>
         </div>
-        <CardExportButton issuerId={detail?.issuer_id ?? issuerId} cutoff={latest?.cutoff_at} convention={convention} />
+        <CardExportButton
+          issuerId={detail?.issuer_id ?? issuerId}
+          cutoff={latest?.cutoff_at}
+          convention={convention}
+          isAdmin={principal?.principalKind === "administrator"}
+        />
       </div>
       {error && <ReadStateNotice state={{ kind: "error", message: error }} />}
       {detail && (

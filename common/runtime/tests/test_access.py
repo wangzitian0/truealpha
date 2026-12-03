@@ -4,20 +4,14 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
-from truealpha_runtime.access import AccessContext, ActiveEntitlementGrant, AuthenticationMethod, PrincipalKind
+from truealpha_runtime.access import AccessContext, AuthenticationMethod, PrincipalKind
 
 pytestmark = pytest.mark.gate
 
 
-def test_access_context_grants_and_validation() -> None:
+def test_access_context_validation() -> None:
     issued = datetime(2026, 6, 30, 12, 0, tzinfo=UTC)
     expires = issued + timedelta(hours=1)
-    g2 = ActiveEntitlementGrant(
-        grant_id="grant:two", entitlement_id="entitlement:research-pro:v1", publication_policy_set_id="pub-policy:v1"
-    )
-    g1 = ActiveEntitlementGrant(
-        grant_id="grant:one", entitlement_id="entitlement:research-base:v1", publication_policy_set_id="pub-policy:v1"
-    )
     ctx = AccessContext(
         context_id="ctx:1",
         principal_id="principal:member:1",
@@ -27,15 +21,11 @@ def test_access_context_grants_and_validation() -> None:
         principal_kind=PrincipalKind.MEMBER,
         issued_at=issued,
         expires_at=expires,
-        active_entitlement_grants=(g2, g1),
         delegated_by_service_principal_id="service:mcp-gateway",
         delegation_id="delegation:1",
     )
-    assert [g.grant_id for g in ctx.active_entitlement_grants] == ["grant:one", "grant:two"]
-    with pytest.raises(ValidationError, match="mutable"):
-        ActiveEntitlementGrant(
-            grant_id="grant:latest", entitlement_id="entitlement:v1", publication_policy_set_id="policy:v1"
-        )
+    assert ctx.principal_kind is PrincipalKind.MEMBER
+    assert ctx.authentication_method is AuthenticationMethod.DELEGATED_MCP_OAUTH
     with pytest.raises(ValidationError, match="delegated MCP"):
         AccessContext(
             context_id="ctx:1",

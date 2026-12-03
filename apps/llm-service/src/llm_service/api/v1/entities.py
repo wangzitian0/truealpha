@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
+from truealpha_runtime.access import AccessContext
 
-from llm_service.api.v1._deps import require_principal
-from llm_service.services.auth_service import PrincipalRecord, access_context_for
+from llm_service.api.v1._deps import require_access_context, require_principal
 from llm_service.services.entities_service import (
     AnalystRatings,
     EntityDetailResponse,
@@ -22,16 +22,16 @@ from llm_service.services.entities_service import (
     load_supply_chain_exposure,
 )
 
-router = APIRouter(prefix="/api/v1/entities", tags=["entities"])
+router = APIRouter(prefix="/api/v1/entities", tags=["entities"], dependencies=[Depends(require_principal)])
 
 
 @router.get("/holdings", response_model=FundValuationsResponse, operation_id="entities_holdings")
-def holdings(_principal: PrincipalRecord = Depends(require_principal)) -> FundValuationsResponse:
+def holdings() -> FundValuationsResponse:
     return get_fund_valuations()
 
 
 @router.get("/themes", response_model=ThemesResponse, operation_id="entities_themes")
-def themes(_principal: PrincipalRecord = Depends(require_principal)) -> ThemesResponse:
+def themes() -> ThemesResponse:
     return get_themes_overview()
 
 
@@ -39,9 +39,9 @@ def themes(_principal: PrincipalRecord = Depends(require_principal)) -> ThemesRe
 def trace(
     issuer_id: str = Query(..., min_length=1),
     cutoff: str | None = Query(default=None),
-    principal: PrincipalRecord = Depends(require_principal),
+    context: AccessContext = Depends(require_access_context),
 ) -> TraceResponse:
-    return get_trace(access_context_for(principal), issuer_id=issuer_id, cutoff=cutoff)
+    return get_trace(context, issuer_id=issuer_id, cutoff=cutoff)
 
 
 @router.get(
@@ -51,7 +51,6 @@ def trace(
 )
 def supply_chain(
     issuer_id: str,
-    _principal: PrincipalRecord = Depends(require_principal),
 ) -> SupplyChainExposure | IssuerModuleUnavailable:
     return load_supply_chain_exposure(issuer_id=issuer_id)
 
@@ -63,7 +62,6 @@ def supply_chain(
 )
 def analyst_ratings(
     issuer_id: str,
-    _principal: PrincipalRecord = Depends(require_principal),
 ) -> AnalystRatings | IssuerModuleUnavailable:
     return load_analyst_ratings(issuer_id=issuer_id)
 
@@ -72,6 +70,6 @@ def analyst_ratings(
 def entity_detail(
     issuer_id: str,
     convention: str | None = Query(default=None),
-    principal: PrincipalRecord = Depends(require_principal),
+    context: AccessContext = Depends(require_access_context),
 ) -> EntityDetailResponse:
-    return get_entity_detail(access_context_for(principal), issuer_id=issuer_id, convention=convention)
+    return get_entity_detail(context, issuer_id=issuer_id, convention=convention)

@@ -13,6 +13,7 @@ interface CardExportButtonProps {
   format?: "html" | "json";
   convention?: PegGrowthConvention;
   universe?: string;
+  isAdmin?: boolean;
 }
 
 function effectiveKindLabel(kind?: "ranking" | "entity" | "etf", issuerId?: string): string {
@@ -27,6 +28,7 @@ export function CardExportButton({
   format = "html",
   convention = "historical_cagr",
   universe = universesWithRole("strategy")[0] ?? "all",
+  isAdmin = false,
 }: CardExportButtonProps) {
   const [downloading, setDownloading] = useState(false);
   const [pngBusy, setPngBusy] = useState(false);
@@ -148,15 +150,17 @@ export function CardExportButton({
           >
             Download JSON Verdict
           </button>
-          <button
-            type="button"
-            onClick={queueMaterialization}
-            disabled={busy}
-            data-testid="card-materialize-button"
-            className="rounded border border-sky-700 bg-sky-950/60 px-2.5 py-1 text-[11px] text-sky-300 hover:border-sky-400"
-          >
-            {queueBusy ? "Queuing..." : "Queue HTML Materialization"}
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={queueMaterialization}
+              disabled={busy}
+              data-testid="card-materialize-button"
+              className="rounded border border-sky-700 bg-sky-950/60 px-2.5 py-1 text-[11px] text-sky-300 hover:border-sky-400"
+            >
+              {queueBusy ? "Queuing..." : "Queue HTML Materialization"}
+            </button>
+          )}
         </div>
       )}
       {noticeMessage && <span className="max-w-xs text-right text-[11px] text-emerald-300">{noticeMessage}</span>}

@@ -23,7 +23,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ]
       }
     },
     "/api/v1/panel/coverage": {
@@ -33,6 +41,14 @@
         ],
         "summary": "Panel Coverage",
         "operationId": "panel_coverage",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ],
         "parameters": [
           {
             "name": "strategy_id",
@@ -163,7 +179,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ]
       }
     },
     "/api/v1/strategy/rankings": {
@@ -173,6 +197,14 @@
         ],
         "summary": "Rankings",
         "operationId": "strategy_rankings",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ],
         "parameters": [
           {
             "name": "strategy_id",
@@ -277,6 +309,14 @@
         ],
         "summary": "Backtests List",
         "operationId": "strategy_backtests",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ],
         "parameters": [
           {
             "name": "limit",
@@ -376,7 +416,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ]
       }
     },
     "/api/v1/strategy/backtests/{run_id}": {
@@ -386,6 +434,14 @@
         ],
         "summary": "Backtest Detail",
         "operationId": "strategy_backtest_detail",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ],
         "parameters": [
           {
             "name": "run_id",
@@ -439,7 +495,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ]
       }
     },
     "/api/v1/entities/themes": {
@@ -460,7 +524,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ]
       }
     },
     "/api/v1/entities/trace": {
@@ -470,6 +542,14 @@
         ],
         "summary": "Trace",
         "operationId": "entities_trace",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ],
         "parameters": [
           {
             "name": "issuer_id",
@@ -529,6 +609,14 @@
         ],
         "summary": "Supply Chain",
         "operationId": "entities_supply_chain",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ],
         "parameters": [
           {
             "name": "issuer_id",
@@ -579,6 +667,14 @@
         ],
         "summary": "Analyst Ratings",
         "operationId": "entities_analyst_ratings",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ],
         "parameters": [
           {
             "name": "issuer_id",
@@ -629,6 +725,14 @@
         ],
         "summary": "Entity Detail",
         "operationId": "entities_detail",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ],
         "parameters": [
           {
             "name": "issuer_id",
@@ -687,6 +791,14 @@
         ],
         "summary": "Reports",
         "operationId": "library_report",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ],
         "parameters": [
           {
             "name": "report_kind",
@@ -851,7 +963,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ]
       }
     },
     "/api/v1/library/cards/materialize": {
@@ -892,7 +1012,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ]
       }
     },
     "/api/v1/library/documents": {
@@ -902,6 +1030,14 @@
         ],
         "summary": "Documents List",
         "operationId": "library_documents_list",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ],
         "parameters": [
           {
             "name": "limit",
@@ -983,6 +1119,14 @@
         ],
         "summary": "Documents Create",
         "operationId": "library_documents_create",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -1024,6 +1168,14 @@
         ],
         "summary": "Documents Detail",
         "operationId": "library_document_detail",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ],
         "parameters": [
           {
             "name": "document_id",
@@ -1064,6 +1216,14 @@
         ],
         "summary": "Documents Delete",
         "operationId": "library_document_delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ],
         "parameters": [
           {
             "name": "document_id",
@@ -1179,7 +1339,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ]
       }
     },
     "/api/v1/admin/ops": {
@@ -1200,7 +1368,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ]
       }
     },
     "/api/v1/admin/triggers": {
@@ -1241,7 +1417,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ]
       }
     },
     "/api/v1/admin/datahub": {
@@ -1262,7 +1446,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ]
       }
     },
     "/api/v1/admin/settings": {
@@ -1283,7 +1475,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ]
       }
     },
     "/api/v1/admin/head-rollback": {
@@ -1324,7 +1524,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "APIKeyCookie": []
+          }
+        ]
       }
     },
     "/livez": {
@@ -3536,13 +3744,7 @@
             "title": "Tenant Id"
           },
           "principal_kind": {
-            "type": "string",
-            "enum": [
-              "member",
-              "administrator",
-              "service"
-            ],
-            "title": "Principal Kind"
+            "$ref": "#/components/schemas/PrincipalKind"
           }
         },
         "type": "object",
@@ -3956,6 +4158,15 @@
         ],
         "title": "PanelCoverageResponse"
       },
+      "PrincipalKind": {
+        "type": "string",
+        "enum": [
+          "member",
+          "administrator",
+          "service"
+        ],
+        "title": "PrincipalKind"
+      },
       "ProbeResponse": {
         "properties": {
           "status": {
@@ -4182,18 +4393,12 @@
           "principal_kind": {
             "anyOf": [
               {
-                "type": "string",
-                "enum": [
-                  "member",
-                  "administrator",
-                  "service"
-                ]
+                "$ref": "#/components/schemas/PrincipalKind"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Principal Kind"
+            ]
           }
         },
         "type": "object",
@@ -5510,6 +5715,17 @@
           "node_key"
         ],
         "title": "WidePanelCellDto"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "APIKeyCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "truealpha_session"
       }
     }
   }

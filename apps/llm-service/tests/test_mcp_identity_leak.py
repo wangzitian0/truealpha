@@ -337,6 +337,9 @@ async def test_every_registered_tool_is_covered() -> None:
 
 @pytest.mark.anyio
 async def test_no_tool_response_carries_a_bare_uuid_identity(seeded_entity) -> None:
+    from llm_service.mcp_auth import bind_mcp_principal_kind
+    from truealpha_runtime.access import PrincipalKind
+
     server = build_mcp_server()
     registered = {tool.name for tool in await server.list_tools()}
     assert registered == set(_TOOL_CALLS), "tool coverage drifted; see test_every_registered_tool_is_covered"
@@ -344,7 +347,8 @@ async def test_no_tool_response_carries_a_bare_uuid_identity(seeded_entity) -> N
     violations: list[str] = []
     resolved_sightings = 0
     for name in sorted(registered):
-        _content, structured = await server.call_tool(name, _TOOL_CALLS[name])  # type: ignore[misc]
+        with bind_mcp_principal_kind(PrincipalKind.ADMINISTRATOR):
+            _content, structured = await server.call_tool(name, _TOOL_CALLS[name])  # type: ignore[misc]
         payload = json.loads(json.dumps(structured, default=str))
         for path, field, value in _walk(payload, ""):
             if field in _EXEMPT_IDENTITY_FIELDS:
