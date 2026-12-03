@@ -426,13 +426,15 @@ def test_cf8_append_only_triggers_block_update_delete_and_deepening_schedule_see
         with conn.transaction():
             conn.execute(
                 "insert into staging.sec_filing_covers "
-                "(cik, accession, parser_version, form_type, filing_date, primary_doc, sections, section_titles, source_registry) "
-                "values (320193, '0000320193-26-999999', 'test-v1', '10-K', '2026-01-01', 'a.htm', '{}'::jsonb, '{}'::jsonb, '{}'::jsonb) "
+                "(cik, accession, parser_version, form, filing_date, primary_document, "
+                "securities_json, titles_json, registrants_json) "
+                "values (320193, '0000320193-26-999999', 'test-v1', '10-K', '2026-01-01', "
+                "'a.htm', '{}'::jsonb, '{}'::jsonb, '{}'::jsonb) "
                 "on conflict do nothing"
             )
             with pytest.raises(psycopg.errors.RaiseException), conn.transaction():
                 conn.execute(
-                    "update staging.sec_filing_covers set primary_doc = 'tampered.htm' "
+                    "update staging.sec_filing_covers set primary_document = 'tampered.htm' "
                     "where cik = 320193 and accession = '0000320193-26-999999' and parser_version = 'test-v1'"
                 )
             with pytest.raises(psycopg.errors.RaiseException), conn.transaction():
