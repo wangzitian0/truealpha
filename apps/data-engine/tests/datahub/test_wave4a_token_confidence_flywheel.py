@@ -329,7 +329,8 @@ def test_deepening_cells_priority_and_budget_and_dagster_defs(monkeypatch: pytes
     def _resolve(sql: str, _params: Any) -> _DummyCursor:
         low = " ".join(sql.lower().split())
         if "to_regclass" in low:
-            return _DummyCursor((sql.split("'")[1],))
+            target = _params[0] if _params else sql.split("'")[1]
+            return _DummyCursor((target,))
         if "from mart.oracle_outcomes" in low:
             return _DummyCursor(rows=[("lst:1", "headcount", "sec_10k")])
         if "from staging.model_invocations" in low:

@@ -91,9 +91,9 @@ def database(monkeypatch: pytest.MonkeyPatch):
     try:
         connection = psycopg.connect(url, connect_timeout=3, autocommit=False)
     except psycopg.OperationalError as error:
-        if os.environ.get("DATABASE_URL") or os.environ.get("TRUEALPHA_REQUIRE_RUNTIME"):
+        if os.environ.get("DATABASE_URL"):
             pytest.fail(f"configured Postgres is unreachable: {error}", pytrace=False)
-        pytest.skip("no local Postgres; ci-python runs this against a real database")
+        skip_or_fail("no local Postgres; ci-python runs this against a real database")
     try:
         monkeypatch.setattr(psycopg, "connect", lambda *args, **kwargs: _BorrowedConnection(connection))
         yield connection

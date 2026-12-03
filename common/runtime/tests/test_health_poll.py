@@ -8,7 +8,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 
+import pytest
 from infra2_sdk.delivery import RuntimeHooksManifest
+
+pytestmark = pytest.mark.smoke
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 

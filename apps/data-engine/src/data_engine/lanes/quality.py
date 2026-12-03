@@ -161,8 +161,15 @@ _sleep = time.sleep
 def _await_settled(context: dg.OpExecutionContext) -> None:
     deadline = time.monotonic() + SURFACE_SETTLE_TIMEOUT.total_seconds()
     while True:
-        with db.connect() as connection:
-            pending = settling(connection, context.instance, now=datetime.now(UTC))
+        try:
+            with db.connect() as connection:
+                pending = settling(connection, context.instance, now=datetime.now(UTC))
+        except psycopg.Error as exc:
+            context.log.warning(f"transient database error while waiting to settle ({type(exc).__name__}); retrying")
+            if time.monotonic() >= deadline:
+                return
+            _sleep(SURFACE_SETTLE_POLL_SECONDS)
+            continue
         if not pending:
             return
         described = "; ".join(f"{universe}: {why}" for universe, why in sorted(pending.items()))

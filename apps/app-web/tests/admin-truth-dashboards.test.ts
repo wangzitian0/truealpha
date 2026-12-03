@@ -134,7 +134,7 @@ __setApiFetch(async (input) => {
               { universe_id: "universe:topt-us-v1", universe_version: "2026-11-01", factor_id: "gross_profit_per_employee", sequence: 4, freshness: "fresh", availability: "available", age_hours: 14.5, limit_hours: 72.0, run_id: RUN_ID, head_run_id: RUN_ID, served_to: "/research/rankings", bound_strategy_run_id: "strategy-run:" + "c".repeat(64), staleness_reason: null },
             ],
             served_artifacts: [
-              { artifact_key: "topt_gppe", lane: "capture", schedule_name: "topt_daily", universe_like: "universe:topt-%", family: "daily_capture", served_to: "/research/rankings", wired: true },
+              { artifact_key: "head:topt", lane: "capture", schedule_name: "topt_daily", universe_like: "universe:topt-%", family: "daily_capture", served_to: "/research/rankings", wired: true },
             ],
             output_invariants: [
               { invariant_id: "selected-weights-close", kind: "critical", population: 20, violation_count: 0, deferred: false, sample_rows: [], checked_at: "2026-11-25T01:00:00Z" },
@@ -490,7 +490,7 @@ try {
     "Oracle disagreements (sample)",
     "Backup not_recorded",
     "Pipeline artifacts &amp; head diff",
-    "topt_gppe",
+    "head:topt",
     "Output invariants &amp; validation",
     "selected-weights-close",
     "critical",

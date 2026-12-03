@@ -411,3 +411,49 @@ def test_non_numeric_knobs_are_refused(empty_database: str, tmp_path: Path) -> N
     completed, _ = run_runner(empty_database, db_dir, TRUEALPHA_MIGRATION_LOCK_ATTEMPTS="0")
     assert completed.returncode != 0
     assert "at least 1" in completed.stderr
+
+
+def test_cf8_append_only_triggers_block_update_delete_and_deepening_schedule_seeded(migrated_database: str) -> None:
+    """CF-8: staging.sec_filing_covers & ops.data_engine_boot_heartbeats refuse UPDATE/DELETE,
+    deepen_uncertain_cells_schedule is seeded in mart.served_artifact, and double replay succeeds lock-free."""
+    with psycopg.connect(migrated_database) as conn:
+        seeded = conn.execute(
+            "select artifact_key, lane, family from mart.served_artifact where schedule_name = %s",
+            ("deepen_uncertain_cells_schedule",),
+        ).fetchone()
+        assert seeded == ("deepen-uncertain-cells", "deepening", "daily")
+
+        with conn.transaction():
+            conn.execute(
+                "insert into staging.sec_filing_covers "
+                "(cik, accession, parser_version, form_type, filing_date, primary_doc, sections, section_titles, source_registry) "
+                "values (320193, '0000320193-26-999999', 'test-v1', '10-K', '2026-01-01', 'a.htm', '{}'::jsonb, '{}'::jsonb, '{}'::jsonb) "
+                "on conflict do nothing"
+            )
+            with pytest.raises(psycopg.errors.RaiseException), conn.transaction():
+                conn.execute(
+                    "update staging.sec_filing_covers set primary_doc = 'tampered.htm' "
+                    "where cik = 320193 and accession = '0000320193-26-999999' and parser_version = 'test-v1'"
+                )
+            with pytest.raises(psycopg.errors.RaiseException), conn.transaction():
+                conn.execute(
+                    "delete from staging.sec_filing_covers "
+                    "where cik = 320193 and accession = '0000320193-26-999999' and parser_version = 'test-v1'"
+                )
+
+            conn.execute(
+                "insert into ops.data_engine_boot_heartbeats (git_sha, image_digest) values ('abc1234', 'sha256:0000')"
+            )
+            with pytest.raises(psycopg.errors.RaiseException), conn.transaction():
+                conn.execute(
+                    "update ops.data_engine_boot_heartbeats set git_sha = 'tampered' where git_sha = 'abc1234'"
+                )
+            with pytest.raises(psycopg.errors.RaiseException), conn.transaction():
+                conn.execute("delete from ops.data_engine_boot_heartbeats where git_sha = 'abc1234'")
+            raise psycopg.Rollback
+
+    for _ in range(2):
+        completed, elapsed = run_runner(migrated_database, **STRICT)
+        assert completed.returncode == 0, _output(completed)[-4000:]
+        assert "LOCK TIMEOUT" not in _output(completed)
+        assert elapsed < 60, f"replay took {elapsed:.1f}s"

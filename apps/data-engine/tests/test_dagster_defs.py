@@ -674,10 +674,12 @@ def test_every_declared_tick_is_deployed_under_its_own_names_and_is_a_trigger_ta
     for tick in capture.TICKS:
         job = defs.get_job_def(tick.job_name)
         assert {node.name for node in job.graph.node_defs} == {tick.op_name}, tick.key
-        if tick.cron is not None:
-            schedule = defs.get_schedule_def(tick.schedule_name)
-            assert schedule.cron_schedule == tick.cron and schedule.job.name == tick.job_name
         assert tick.job_name in sensor_targets, f"{tick.key} is not a manual-trigger target"
+    scheduled = [tick for tick in capture.TICKS if tick.cron is not None]
+    assert scheduled
+    for tick in scheduled:
+        schedule = defs.get_schedule_def(tick.schedule_name)
+        assert schedule.cron_schedule == tick.cron and schedule.job.name == tick.job_name
     assert capture.TICK_BY_JOB == {tick.job_name: tick for tick in capture.TICKS}
 
 

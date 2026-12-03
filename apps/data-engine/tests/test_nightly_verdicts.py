@@ -846,8 +846,7 @@ def test_the_probe_classifies_every_outcome_and_leaks_nothing(
     assert health.ok is (outcome == "answered")
     for secret in (FAKE_KEY, FAKE_KEY[-10:], "provider.example", "token expired"):
         assert secret not in health.summary, "the verdict is public: no key, no host, no vendor text"
-    if status is not None:
-        assert f"HTTP {status}" in health.summary
+    assert (f"HTTP {status}" in health.summary) if status is not None else ("HTTP " not in health.summary)
     # One ledger row, under the watchdog's caller, attributed to the run that asked (#729).
     ((row),) = call_ledger
     assert (row.source, row.caller, row.run_key) == (llm.SOURCE, model_key_health.CALLER, "dagster:probe-run")
@@ -963,9 +962,9 @@ def _connection() -> psycopg.Connection:
     try:
         connection = psycopg.connect(settings.database_url, connect_timeout=3, autocommit=False)
     except psycopg.OperationalError:
-        if os.environ.get("DATABASE_URL") or os.environ.get("TRUEALPHA_REQUIRE_RUNTIME"):
+        if os.environ.get("DATABASE_URL"):
             raise
-        pytest.skip("no local Postgres")
+        skip_or_fail("no local Postgres")
     (table,) = connection.execute("select to_regclass('ops.nightly_verdicts')").fetchone() or (None,)
     if table is None:
         connection.close()

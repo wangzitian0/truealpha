@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
+import pytest
 from data_engine.datahub._helpers import calibrated_confidence_for
 from data_engine.datahub.capture_core.issuer_registry import (
     IssuerClassification,
@@ -26,6 +27,8 @@ from factors.snapshot_inputs import (
     MetricFreshness,
 )
 from truealpha_contracts.execution import InputEvidenceStatus
+
+pytestmark = pytest.mark.contract
 
 
 def test_calibrated_confidence_for_routes_through_cell_confidence_evaluator() -> None:

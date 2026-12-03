@@ -10,6 +10,8 @@ import psycopg
 import pytest
 from llm_service.services import entities_service
 
+pytestmark = pytest.mark.deps
+
 
 def test_get_fund_valuations_passes_join_run_id_twice(monkeypatch: pytest.MonkeyPatch) -> None:
     """Smoke unit check: lines_sql binds join_run_id for priority ranking and scope filtering."""

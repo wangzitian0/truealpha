@@ -18,6 +18,8 @@ from data_engine.datahub.treasury_rates import (
     year_url,
 )
 
+pytestmark = pytest.mark.contract
+
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "treasury"
 
 

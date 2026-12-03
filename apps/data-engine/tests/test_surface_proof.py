@@ -535,15 +535,15 @@ def _db():
     import os
 
     import psycopg
-    import pytest
     from data_engine.config import settings
+    from truealpha_runtime.testing import skip_or_fail
 
     try:
         return psycopg.connect(settings.database_url, connect_timeout=3, autocommit=False)
     except psycopg.OperationalError:
-        if os.environ.get("DATABASE_URL") or os.environ.get("TRUEALPHA_REQUIRE_RUNTIME"):
+        if os.environ.get("DATABASE_URL"):
             raise
-        pytest.skip("no local Postgres")
+        skip_or_fail("no local Postgres")
 
 
 def _seed_head(
@@ -839,3 +839,40 @@ def test_a_stored_report_of_other_reason_rules_is_compared_on_answered_only() ->
     assert _drift({**stored, "reason_registry_sha256": "a" * 64}, fresh).startswith("q6: unavailable")
     moved = {"questions": {"q6": {**stored["questions"]["q6"], "answered": 2}}}
     assert _drift(moved, fresh) == "q6: stored 2 answered, tables say 3"
+
+
+def test_cf12_await_settled_recovers_from_transient_db_error(monkeypatch) -> None:
+    """CF-12: transient psycopg.Error during settling poll warns and retries rather than failing output_invariants_check."""
+    from types import SimpleNamespace
+
+    import psycopg
+    from data_engine.lanes import quality
+
+    calls = 0
+    slept: list[float] = []
+    warnings: list[str] = []
+
+    class _Conn:
+        def __enter__(self) -> _Conn:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise psycopg.OperationalError("transient drop")
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+    monkeypatch.setattr(quality.db, "connect", lambda: _Conn())
+    monkeypatch.setattr(quality, "settling", lambda *_a, **_k: {})
+    monkeypatch.setattr(quality, "_sleep", lambda s: slept.append(s))
+    ctx = SimpleNamespace(
+        instance=object(),
+        log=SimpleNamespace(warning=warnings.append, info=lambda *_a: None),
+    )
+
+    quality._await_settled(ctx)  # type: ignore[arg-type]
+
+    assert calls == 2
+    assert slept == [quality.SURFACE_SETTLE_POLL_SECONDS]
+    assert len(warnings) == 1 and "OperationalError" in warnings[0]

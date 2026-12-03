@@ -7,12 +7,15 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+import pytest
 from data_engine.datahub.standards.supply_chain_extraction import (
     SupplyChainPartner,
     _build_supply_chain_breakdowns,
     materialize_supply_chain_exposure,
 )
 from truealpha_runtime.issuer_modules_mart import AnalystRatings, SupplyChainExposure
+
+pytestmark = pytest.mark.contract
 
 
 def test_build_supply_chain_breakdowns_computes_partners_and_shock_scenarios() -> None:

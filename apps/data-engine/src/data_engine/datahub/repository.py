@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import Any
 
 from psycopg import Connection, sql
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from truealpha_contracts.common import canonical_sha256
 
@@ -425,17 +426,42 @@ class PostgresCaptureControlRepository:
     def meta_info(self, run_id: str, *, limit: int = 100, offset: int = 0) -> tuple[CaptureMetaInfo, ...]:
         if not 1 <= limit <= 500 or offset < 0:
             raise ValueError("meta_info pagination is outside the bounded range")
-        rows = self._connection.execute(
-            "select run_id, obligation_id, logical_obligation_id, subject_kind, subject_id, capture_requirement_id, "
-            "partition_key, work_item_id, source_request_id, source_registry_entry_id, source_policy_id, "
-            "request_fingerprint_version, terminal_state, reason_codes, completed_at, attempt_count, final_status_code, "
-            "observation_id, semantic_version, parser_version, mapping_version, confidence, freshness_state, "
-            "knowable_at, recorded_at from ops.capture_meta_info where run_id = %s order by obligation_id limit %s offset %s",
-            (run_id, limit, offset),
-        ).fetchall()
+        with self._connection.cursor(row_factory=dict_row) as cur:
+            rows = cur.execute(
+                "select run_id, obligation_id, logical_obligation_id, subject_kind, subject_id, capture_requirement_id, "
+                "partition_key, work_item_id, source_request_id, source_registry_entry_id, source_policy_id, "
+                "request_fingerprint_version, terminal_state, reason_codes, completed_at, attempt_count, final_status_code, "
+                "observation_id, semantic_version, parser_version, mapping_version, confidence, freshness_state, "
+                "knowable_at, recorded_at from ops.capture_meta_info where run_id = %s order by obligation_id limit %s offset %s",
+                (run_id, limit, offset),
+            ).fetchall()
         return tuple(
             CaptureMetaInfo(
-                *(list(row[:13]) + [tuple(row[13]) if row[13] is not None else None] + list(row[14:]))  # type: ignore[arg-type]
+                run_id=row["run_id"],
+                obligation_id=row["obligation_id"],
+                logical_obligation_id=row["logical_obligation_id"],
+                subject_kind=row["subject_kind"],
+                subject_id=row["subject_id"],
+                capture_requirement_id=row["capture_requirement_id"],
+                partition_key=row["partition_key"],
+                work_item_id=row["work_item_id"],
+                source_request_id=row["source_request_id"],
+                source_registry_entry_id=row["source_registry_entry_id"],
+                source_policy_id=row["source_policy_id"],
+                request_fingerprint_version=row["request_fingerprint_version"],
+                terminal_state=row["terminal_state"],
+                reason_codes=tuple(row["reason_codes"]) if row["reason_codes"] is not None else None,
+                completed_at=row["completed_at"],
+                attempt_count=row["attempt_count"],
+                final_status_code=row["final_status_code"],
+                observation_id=row["observation_id"],
+                semantic_version=row["semantic_version"],
+                parser_version=row["parser_version"],
+                mapping_version=row["mapping_version"],
+                confidence=row["confidence"],
+                freshness_state=row["freshness_state"],
+                knowable_at=row["knowable_at"],
+                recorded_at=row["recorded_at"],
             )
             for row in rows
         )

@@ -39,6 +39,7 @@ from truealpha_contracts.question_requirements import (
     QuestionRequirement,
 )
 from truealpha_contracts.reasons import REGISTRY_SHA256
+from truealpha_runtime.testing import skip_or_fail
 
 pytestmark = pytest.mark.deps
 
@@ -168,9 +169,9 @@ def _connection():
     try:
         return psycopg.connect(settings.database_url, connect_timeout=3, autocommit=False)
     except psycopg.OperationalError:
-        if os.environ.get("DATABASE_URL") or os.environ.get("TRUEALPHA_REQUIRE_RUNTIME"):
+        if os.environ.get("DATABASE_URL"):
             raise
-        pytest.skip("no local Postgres")
+        skip_or_fail("no local Postgres")
 
 
 def test_the_report_persists_append_only_and_reads_back() -> None:

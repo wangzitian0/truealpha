@@ -353,6 +353,21 @@ def test_python_test_durations_seed_and_lpt_sharding() -> None:
         assert isinstance(sec, (int, float)) and not isinstance(sec, bool) and sec >= 0.0
         assert (REPO_ROOT / rel).is_file(), f"stale duration entry for missing file: {rel}"
 
+    all_python_tests = {
+        p.relative_to(REPO_ROOT).as_posix()
+        for root in ("common", "apps")
+        for pat in ("test_*.py", "*_test.py")
+        for p in (REPO_ROOT / root).rglob(pat)
+    }
+    assert set(durations) == all_python_tests, f"missing duration entries: {sorted(all_python_tests - set(durations))}"
+    unmarked = sorted(
+        rel
+        for rel in all_python_tests
+        if "pytestmark" not in (REPO_ROOT / rel).read_text(encoding="utf-8")
+        and "@pytest.mark." not in (REPO_ROOT / rel).read_text(encoding="utf-8")
+    )
+    assert unmarked == [], f"python test files missing pytestmark or @pytest.mark: {unmarked}"
+
     ci_python = yaml.safe_load((WORKFLOWS / "ci-python.yml").read_text(encoding="utf-8"))
     wf_env = ci_python["env"]
     s3_declared = set(str(wf_env["S3_CORE_TEST_FILES"]).split()) | set(str(wf_env["S3_DATA_ENGINE_TEST_FILES"]).split())

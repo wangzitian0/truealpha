@@ -37,9 +37,9 @@ def database_url() -> str:
     try:
         conn = psycopg.connect(url, connect_timeout=3)
     except psycopg.OperationalError as error:
-        if os.environ.get("DATABASE_URL") or os.environ.get("TRUEALPHA_REQUIRE_RUNTIME"):
+        if os.environ.get("DATABASE_URL"):
             pytest.fail(f"configured Postgres is unreachable: {error}", pytrace=False)
-        pytest.skip("no local Postgres; CI runs the required integration coverage")
+        skip_or_fail("no local Postgres; CI runs the required integration coverage")
     else:
         conn.close()
     return url
