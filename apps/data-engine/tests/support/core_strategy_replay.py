@@ -9,12 +9,11 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from data_engine.datahub.strategy_decisions import CORPUS_SHA256, Decision, _to_decision
 from factors.composite.strategy_evaluator import IssuerInput, evaluate_cutoff
 from factors.measure import measure_for_input_key
 from factors.panel import IssuerClass, uniform_tree_pins
 from truealpha_contracts.strategy import LargeModelValueV0Definition
-
-from data_engine.datahub.strategy_decisions import CORPUS_SHA256, Decision, _to_decision
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 _GOLDEN_FIXTURE = REPOSITORY_ROOT / "common/contracts/tests/fixtures/large_model_value_v0_golden_1_0_0.json"

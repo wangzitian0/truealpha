@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import random
 import threading
@@ -9,6 +11,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from typing import Any
 
 from truealpha_contracts.environment_contract import (
     ModelRetrySpec,
@@ -22,6 +25,17 @@ from data_engine.sources import gateway
 clock = time.monotonic
 sleep = time.sleep
 jitter = random.random
+
+
+async def async_sleep(seconds: float) -> None:
+    """Await non-blocking event-loop sleep unless a test patched `model_policy.sleep`."""
+    if sleep is time.sleep:
+        await asyncio.sleep(seconds)
+        return
+    result: Any = sleep(seconds)
+    if inspect.isawaitable(result):
+        await result
+
 
 _RATE_WINDOW_SECONDS = 60.0
 _PROVIDER_CODE_LIMIT = 16

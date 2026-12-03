@@ -368,16 +368,7 @@ _IDENTITY_FUNCTIONS = frozenset(
             "_call",
             "get_analyst_consensus",
             "get_rating_summary",
-            "get_company_profile",
             "get_financials_statements",
-            "get_financials_revenue_breakdown",
-            "get_valuation_detail",
-            "get_research_morningstar_report",
-            "get_shareholders_overview",
-            "get_insider_trade_list",
-            "get_corporate_actions_dividends",
-            "get_short_interest",
-            "get_owner_plate",
             "get_earnings_calendar",
             "get_history_kline",
             "get_history_kl_quota",
@@ -560,7 +551,7 @@ _MUTATIONS = [
     ),
     (
         "datahub/x.py",
-        "from data_engine.sources import moomoo as mm\nmm.get_owner_plate(ctx, ['US.A'], caller='x')\n",
+        "from data_engine.sources import moomoo as mm\nmm.get_analyst_consensus(ctx, 'US.A', caller='x')\n",
         "names no `identity`",
     ),
     ("datahub/x.py", "client.history_kline('US.A', start=s, end=e)\n", "names no `identity`"),
@@ -1158,10 +1149,10 @@ def test_a_row_the_ledger_rejects_leaves_the_moomoo_payload_with_the_caller(ware
     with caplog.at_level(logging.ERROR, logger="data_engine.sources.gateway"):
         payload = mm._call(
             object(),
-            "get_company_profile",
+            "get_analyst_consensus",
             f"{warehouse_seat}\x00",
             lambda ctx: (mm.moomoo.RET_OK, "kept"),
-            identity=FetchKey("moomoo", "get_company_profile", "symbol:TEST", "2026-10-27"),
+            identity=FetchKey("moomoo", "get_analyst_consensus", "symbol:TEST", "2026-10-27"),
         )
 
     assert payload == "kept"

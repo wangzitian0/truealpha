@@ -93,8 +93,9 @@ def classify_error_body(http_status: int | None, body: bytes) -> TwelveDataError
     return TwelveDataVendorError(code, message, http_status=http_status)
 
 
-class NotASessionCloseError(ValueError):
-    pass
+from data_engine.datahub.capture_core.executor import (  # noqa: E402
+    NotASessionCloseError as NotASessionCloseError,
+)
 
 
 def _decode(raw_bytes: bytes) -> Mapping[str, Any]:

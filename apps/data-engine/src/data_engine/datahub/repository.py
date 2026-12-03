@@ -30,6 +30,7 @@ from data_engine.contracts.datahub import (
     SourceRequest,
     SourceVintage,
 )
+from data_engine.datahub._helpers import insert_or_verify_sha_created
 
 
 class CaptureRepositoryConflictError(RuntimeError):
@@ -132,10 +133,17 @@ class PostgresCaptureControlRepository:
     def _insert_idempotent(
         self, table: str, id_column: str, identity: str, sha: str, stmt: str, params: tuple[Any, ...]
     ) -> bool:
-        if self._connection.execute(stmt, params).fetchone():
-            return True
-        self._check_existing(table, id_column, identity, sha, require=True)
-        return False
+        return insert_or_verify_sha_created(
+            self._connection,
+            table,
+            id_column,
+            identity,
+            sha,
+            stmt,
+            params,
+            f"{identity} is already bound to different content",
+            conflict_exc=CaptureRepositoryConflictError,
+        )
 
     def _put(self, table: str, id_column: str, obj: Any, attrs: tuple[str, ...] = (), **extra: Any) -> bool:
         identity, sha = getattr(obj, id_column), obj.content_sha256

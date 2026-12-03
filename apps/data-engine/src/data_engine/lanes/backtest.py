@@ -1,6 +1,7 @@
 """Nightly backtest lane for ``large_model_value_v0`` (#758, M3)."""
 
 import dagster as dg
+from truealpha_contracts.environment_contract import load_environment_contract
 from truealpha_contracts.strategy import (
     load_strategy_definition as load_packaged_strategy_definition,
 )
@@ -14,7 +15,7 @@ from data_engine.external_op import external_op
 from data_engine.quality.nightly_verdicts import TICK_TAG, tick_from_config, tick_of, verdict
 
 BACKTEST_JOB_NAME = "nightly_backtest_pipeline"
-BACKTEST_CRON = "45 21 * * 1-5"
+BACKTEST_CRON = load_environment_contract().lane_cron("nightly_backtest_schedule")
 
 NIGHTLY_BACKTEST_VERDICT = "nightly_backtest"
 NIGHTLY_VERDICTS: tuple[str, ...] = (NIGHTLY_BACKTEST_VERDICT,)

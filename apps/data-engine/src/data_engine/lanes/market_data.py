@@ -12,6 +12,7 @@ from truealpha_contracts.calendar import (
     oldest_session_within_lag,
     settled_session_for_cutoff,
 )
+from truealpha_contracts.environment_contract import load_environment_contract
 
 from data_engine import db
 from data_engine.config import settings
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
     from data_engine.datahub.market_prices import TwelveDataClient
 
 MARKET_DATA_REFRESH_JOB_NAME = "market_data_refresh_pipeline"
-MARKET_DATA_REFRESH_CRON = "15 21 * * 1-5"
+MARKET_DATA_REFRESH_CRON = load_environment_contract().lane_cron("market_data_refresh_schedule")
 
 MARKET_DATA_VERDICT = "market_data_freshness"
 NIGHTLY_VERDICTS: tuple[str, ...] = (MARKET_DATA_VERDICT,)

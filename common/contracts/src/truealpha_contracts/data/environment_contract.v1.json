@@ -437,6 +437,23 @@
       }
     }
   },
+  "lane_schedules": {
+    "nightly_backtest_schedule": "45 21 * * 1-5",
+    "deepen_uncertain_cells_schedule": "30 22 * * 1-5",
+    "macro_data_refresh_schedule": "30 20 * * *",
+    "market_data_refresh_schedule": "15 21 * * 1-5",
+    "qqq_price_refresh_schedule": "35 21 * * 1-5",
+    "output_invariants_schedule": "30 2 * * *",
+    "datahub_confidence_report_schedule": "45 2 * * *",
+    "job_run_health_schedule": "20 6 * * *",
+    "topt_baseline_schedule": "25 6 * * *",
+    "standard_backfill_schedule": "7 9 * * 0",
+    "standard_history_schedule": "7 9 * * 1",
+    "head_reports_schedule": "0 4 * * *",
+    "strategy_history_schedule": "7 20 * * 1-5",
+    "universe_refresh_schedule": "7 8 * * 6",
+    "sp500_universe_refresh_schedule": "37 8 * * 6"
+  },
   "metric_applicability": [
     {
       "metric": "gppe",

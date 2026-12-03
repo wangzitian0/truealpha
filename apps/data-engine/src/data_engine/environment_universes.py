@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dagster as dg
 from infra2_sdk.config import resolve_tier
-from truealpha_contracts.environment_contract import load_environment_contract
+from truealpha_contracts.environment_contract import EnvironmentContract, load_environment_contract
 from truealpha_contracts.universes import lane_name
 
 from data_engine.config import settings
@@ -12,31 +12,29 @@ from data_engine.config import settings
 UNRECOGNISED_ENVIRONMENT_RULE = "staging"
 
 
-def rule_environment(environment: str | None = None) -> str:
-    contract = load_environment_contract()
-    raw = settings.environment if environment is None else environment
-    resolved = contract.normalize_environment(raw)
-    if resolved in contract.environments:
-        return resolved
+def _resolve_known_environment(contract: EnvironmentContract, raw: str) -> str | None:
+    normalized = contract.normalize_environment(raw)
+    if normalized in contract.environments:
+        return normalized
     try:
         tier = resolve_tier(raw).value
         if tier in contract.environments:
             return tier
     except ValueError:
         pass
-    return UNRECOGNISED_ENVIRONMENT_RULE
+    return None
+
+
+def rule_environment(environment: str | None = None) -> str:
+    contract = load_environment_contract()
+    raw = settings.environment if environment is None else environment
+    return _resolve_known_environment(contract, raw) or UNRECOGNISED_ENVIRONMENT_RULE
 
 
 def live_vendor_calls_enabled(environment: str | None = None) -> bool:
     contract = load_environment_contract()
     raw = settings.environment if environment is None else environment
-    normalized = contract.normalize_environment(raw)
-    if normalized not in contract.environments:
-        try:
-            normalized = resolve_tier(raw).value
-        except ValueError:
-            normalized = ""
-    if normalized in contract.environments:
+    if (normalized := _resolve_known_environment(contract, raw)) is not None:
         return bool(contract.environments[normalized].live_vendor_calls)
     if (raw or "").strip().lower() in {"dev", "ci", "test", "local", "local_dev", "local_test", "github_ci"}:
         return bool(contract.environments[UNRECOGNISED_ENVIRONMENT_RULE].live_vendor_calls)

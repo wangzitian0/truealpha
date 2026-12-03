@@ -3,6 +3,7 @@
 from datetime import datetime
 
 import dagster as dg
+from truealpha_contracts.environment_contract import load_environment_contract
 
 from data_engine import db
 from data_engine.config import settings
@@ -11,7 +12,7 @@ from data_engine.external_op import external_op
 from data_engine.lanes.backtest import schedule_status
 
 STRATEGY_HISTORY_JOB_NAME = "strategy_history_projection_pipeline"
-STRATEGY_HISTORY_CRON = "7 20 * * 1-5"
+STRATEGY_HISTORY_CRON = load_environment_contract().lane_cron("strategy_history_schedule")
 
 
 class StrategyHistoryConfig(dg.Config):

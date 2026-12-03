@@ -27,6 +27,9 @@ from data_engine.datahub.capture_core.executor import (
     RawResponse,
     build_corroboration,
 )
+from data_engine.datahub.capture_core.executor import (
+    SourceUnavailableError as SourceUnavailableError,
+)
 from data_engine.datahub.capture_core.failover_drill import FailoverDrill
 from data_engine.datahub.capture_core.parser_identity import MAPPING_VERSION, PARSER_VERSION
 from data_engine.datahub.capture_core.source_registrations import SOURCE_BY_PARSER, uses_twelve_data
@@ -93,10 +96,6 @@ class CorroboratingOrigin:
     fetch: MarketPriceFetcher
     confidence: Decimal | None = None
     raw_source: DataSource = DataSource.TWELVE_DATA
-
-
-class SourceUnavailableError(Exception):
-    pass
 
 
 FAILOVER_REASONS: frozenset[ObligationReasonCode] = frozenset(

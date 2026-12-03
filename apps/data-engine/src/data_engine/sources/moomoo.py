@@ -106,10 +106,6 @@ def get_rating_summary(
     )
 
 
-def get_company_profile(ctx, code: str, *, caller: str = "probe_moomoo_capabilities", identity: FetchKey):
-    return _call_method(ctx, "get_company_profile", code, caller=caller, identity=identity)
-
-
 def get_financials_statements(
     ctx,
     code: str,
@@ -132,56 +128,6 @@ def get_financials_statements(
         caller=caller,
         identity=identity,
     )
-
-
-def get_financials_revenue_breakdown(ctx, code: str, *, caller: str = "probe_moomoo_capabilities", identity: FetchKey):
-    return _call_method(ctx, "get_financials_revenue_breakdown", code, caller=caller, identity=identity)
-
-
-def get_valuation_detail(
-    ctx,
-    code: str,
-    *,
-    valuation_type: "moomoo.ValuationType" = None,
-    interval_type: "moomoo.ValuationIntervalType" = None,
-    caller: str = "probe_moomoo_capabilities",
-    identity: FetchKey,
-):
-    return _call_method(
-        ctx,
-        "get_valuation_detail",
-        code,
-        valuation_type=valuation_type,
-        interval_type=interval_type,
-        caller=caller,
-        identity=identity,
-    )
-
-
-def get_research_morningstar_report(ctx, code: str, *, caller: str = "probe_moomoo_capabilities", identity: FetchKey):
-    return _call_method(ctx, "get_research_morningstar_report", code, caller=caller, identity=identity)
-
-
-def get_shareholders_overview(ctx, code: str, *, caller: str = "probe_moomoo_capabilities", identity: FetchKey):
-    return _call_method(ctx, "get_shareholders_overview", code, caller=caller, identity=identity)
-
-
-def get_insider_trade_list(
-    ctx, code: str, *, num: int = 20, caller: str = "probe_moomoo_capabilities", identity: FetchKey
-):
-    return _call_method(ctx, "get_insider_trade_list", code, num=num, caller=caller, identity=identity)
-
-
-def get_corporate_actions_dividends(ctx, code: str, *, caller: str = "probe_moomoo_capabilities", identity: FetchKey):
-    return _call_method(ctx, "get_corporate_actions_dividends", code, caller=caller, identity=identity)
-
-
-def get_short_interest(ctx, code: str, *, num: int = 20, caller: str = "probe_moomoo_capabilities", identity: FetchKey):
-    return _call_method(ctx, "get_short_interest", code, num=num, caller=caller, identity=identity)
-
-
-def get_owner_plate(ctx, code_list: list[str], *, caller: str = "probe_moomoo_capabilities", identity: FetchKey):
-    return _call_method(ctx, "get_owner_plate", code_list, caller=caller, identity=identity)
 
 
 def _proto_fields(message) -> dict:
@@ -287,42 +233,3 @@ def get_history_kl_quota(ctx, *, caller: str = "moomoo_origin", identity: FetchK
         except Exception:
             logger.warning("Failed to store moomoo get_history_kl_quota reading", exc_info=True)
     return res
-
-
-FS_INCOME, FS_BALANCE_SHEET, FS_CASH_FLOW, FS_MAIN_INDEX = 1, 2, 3, 4
-VALUATION_PE = 1
-INTERVAL_YEAR10 = 7
-
-
-def _ep(fn, **defaults):
-    return lambda ctx, code, caller, identity: fn(ctx, code, **defaults, caller=caller, identity=identity)
-
-
-FUNDAMENTAL_ENDPOINTS = {
-    "company_profile": _ep(get_company_profile),
-    "financials_income": _ep(get_financials_statements, statement_type=FS_INCOME),
-    "financials_balance_sheet": _ep(get_financials_statements, statement_type=FS_BALANCE_SHEET),
-    "financials_cash_flow": _ep(get_financials_statements, statement_type=FS_CASH_FLOW),
-    "financials_main_index": _ep(get_financials_statements, statement_type=FS_MAIN_INDEX),
-    "financials_revenue_breakdown": _ep(get_financials_revenue_breakdown),
-    "valuation_pe": _ep(get_valuation_detail, valuation_type=VALUATION_PE, interval_type=INTERVAL_YEAR10),
-    "analyst_consensus": _ep(get_analyst_consensus),
-    "rating_summary": _ep(get_rating_summary, analyst_dimension=True, num=20),
-    "morningstar_report": _ep(get_research_morningstar_report),
-    "shareholders_overview": _ep(get_shareholders_overview),
-    "insider_trades": _ep(get_insider_trade_list, num=20),
-    "dividends": _ep(get_corporate_actions_dividends),
-    "short_interest": _ep(get_short_interest, num=20),
-}
-
-CORE_ENDPOINTS = (
-    "company_profile",
-    "financials_income",
-    "financials_balance_sheet",
-    "financials_cash_flow",
-    "financials_main_index",
-    "financials_revenue_breakdown",
-    "valuation_pe",
-    "analyst_consensus",
-    "rating_summary",
-)

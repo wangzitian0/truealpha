@@ -108,14 +108,24 @@ def prepare_backtest_trigger(
     )
 
 
-def enqueue_backtest_trigger(cur: Any, *, principal_id: str, prepared: PreparedBacktestTrigger) -> int:
+def enqueue_pipeline_trigger(
+    cur: Any,
+    *,
+    job_name: str,
+    executed_at: datetime,
+    requested_by: str,
+    dedupe_key: str,
+    force_fetch: bool = False,
+    config_json: str = "{}",
+) -> int:
+    """Idempotently enqueue a Dagster pipeline trigger row on `ops.pipeline_trigger_requests`."""
     cur.execute(
         """
         with inserted as (
             insert into ops.pipeline_trigger_requests (
                 job_name, executed_at, requested_by, dedupe_key, force_fetch, config_json
             )
-            values ('nightly_backtest_pipeline', %s, %s, %s, false, %s::jsonb)
+            values (%s, %s, %s, %s, %s, %s::jsonb)
             on conflict (dedupe_key) do nothing
             returning request_id
         )
@@ -124,9 +134,21 @@ def enqueue_backtest_trigger(cur: Any, *, principal_id: str, prepared: PreparedB
         select request_id from ops.pipeline_trigger_requests where dedupe_key = %s
         limit 1
         """,
-        (prepared.executed_at, principal_id, prepared.dedupe_key, prepared.config_json, prepared.dedupe_key),
+        (job_name, executed_at, requested_by, dedupe_key, force_fetch, config_json, dedupe_key),
     )
     row = cur.fetchone()
     if isinstance(row, dict):
         return int(row["request_id"])
     return int(row[0])
+
+
+def enqueue_backtest_trigger(cur: Any, *, principal_id: str, prepared: PreparedBacktestTrigger) -> int:
+    return enqueue_pipeline_trigger(
+        cur,
+        job_name="nightly_backtest_pipeline",
+        executed_at=prepared.executed_at,
+        requested_by=principal_id,
+        dedupe_key=prepared.dedupe_key,
+        force_fetch=False,
+        config_json=prepared.config_json,
+    )

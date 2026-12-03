@@ -4,19 +4,19 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from data_engine.core_strategy_replay import run
-from data_engine.strategy_replay_repository import (
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "support"))
+from core_strategy_replay import run  # noqa: E402
+from data_engine.strategy_replay_repository import (  # noqa: E402
     CLAIM_CEILING,
     write_replay,
     write_strategy_decision,
     write_strategy_run,
 )
-from truealpha_contracts.common import canonical_sha256
+from macro_seed import seed_risk_free_rate, stub_rate  # noqa: E402
+from truealpha_contracts.common import canonical_sha256  # noqa: E402
 
 pytestmark = pytest.mark.deps
-
-sys.path.insert(0, str(Path(__file__).resolve().parent / "support"))
-from macro_seed import seed_risk_free_rate, stub_rate  # noqa: E402
 
 _EXECUTED_AT = datetime(2026, 7, 18, 12, 0, 0, tzinfo=UTC)
 
@@ -186,7 +186,7 @@ def test_the_peg_reason_is_persisted_outside_the_decisions_identity(connection) 
 def test_corpus_sha256_derives_from_snapshot_id_when_provided() -> None:
     """#955: when a run binds a PIT snapshot, corpus_sha256 reflects the actual facts
     hash from the snapshot instead of the static fixture constant."""
-    from data_engine.core_strategy_replay import CORPUS_SHA256
+    from core_strategy_replay import CORPUS_SHA256
     from data_engine.strategy_replay_repository import _run_payload
 
     _, definition = run()

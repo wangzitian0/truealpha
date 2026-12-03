@@ -11,7 +11,7 @@ import dagster as dg
 import psycopg
 from pydantic import Field
 from truealpha_contracts.calendar import MAX_BAR_LAG_SESSIONS
-from truealpha_contracts.environment_contract import UTILIZATION_CEILING
+from truealpha_contracts.environment_contract import UTILIZATION_CEILING, load_environment_contract
 from truealpha_contracts.universes import lane_name
 
 from data_engine import db
@@ -33,7 +33,7 @@ from data_engine.lanes.capture import is_universe_scheduled
 from data_engine.sources import gateway
 
 QQQ_PRICE_REFRESH_JOB_NAME = "qqq_price_refresh_pipeline"
-QQQ_PRICE_REFRESH_CRON = "35 21 * * 1-5"
+QQQ_PRICE_REFRESH_CRON = load_environment_contract().lane_cron("qqq_price_refresh_schedule")
 QQQ_PRICE_CALLER = "qqq_prices.fetch_time_series"
 CREDITS_PER_SYMBOL = origin_per_key_cost("twelve-data:v1")
 REFRESH_EVERY_SESSIONS = MAX_BAR_LAG_SESSIONS + 1

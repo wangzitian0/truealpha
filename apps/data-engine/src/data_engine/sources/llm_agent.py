@@ -7,6 +7,7 @@ the Dagster code server imports `llm` at start and makes no model call.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -65,7 +66,8 @@ class _GatewayWire(httpx2.AsyncBaseTransport):
     def __init__(
         self,
         *,
-        send: Transport,
+        send: Transport | None,
+        async_http: httpx.AsyncClient | None,
         budget: model_policy.RetryBudget,
         pacer: model_policy.ModelPacer | None,
         identity: FetchKey,
@@ -76,6 +78,7 @@ class _GatewayWire(httpx2.AsyncBaseTransport):
         wire_body: bytes,
     ) -> None:
         self._send = send
+        self._async_http = async_http
         self._wire_body = wire_body
         self._budget = budget
         self._pacer = pacer
@@ -107,7 +110,15 @@ class _GatewayWire(httpx2.AsyncBaseTransport):
             ):
                 call.attempt = attempt
                 call.request_params = self._request_params
-                status, raw_body = self._send(req_url, headers, wire_body)
+                if self._send is not None:
+                    sent: Any = self._send(req_url, headers, wire_body)
+                    if inspect.isawaitable(sent):
+                        sent = await sent
+                    status, raw_body = sent
+                else:
+                    assert self._async_http is not None
+                    response = await self._async_http.post(req_url, content=wire_body, headers=headers)
+                    status, raw_body = int(response.status_code), bytes(response.content)
                 call.observe(status_code=status, body=raw_body)
                 captured.status, captured.body, captured.provider_code, captured.parsed = status, raw_body, None, None
                 if status >= 400:
@@ -154,7 +165,7 @@ class _SeatRetry(AbstractCapability[Any]):
             self._budget.attempts,
             wait,
         )
-        model_policy.sleep(wait)
+        await model_policy.async_sleep(wait)
         raise RetryModelRequest()
 
 
@@ -162,24 +173,23 @@ def _call_site(task: ModelTask) -> str:
     return "data-engine." + re.sub(r"[^a-z0-9_.-]+", "-", task.prompt_version.split(":")[0].lower())[:48]
 
 
-def _close(http_client: httpx2.AsyncClient) -> None:
-    """Close the client without letting a close error replace the call result or error."""
+def _close(*clients: httpx.AsyncClient | httpx2.AsyncClient | None) -> None:
+    """Close owned clients without letting a close error replace the call result or error."""
+    owned = [client for client in clients if client is not None]
+    if not owned:
+        return
+
+    async def _aclose_all() -> None:
+        for client in owned:
+            await client.aclose()
+
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         try:
-            asyncio.run(http_client.aclose())
+            asyncio.run(_aclose_all())
         except Exception:
             logger.warning("closing the model HTTP client failed", exc_info=True)
-
-
-def _httpx_send(timeout_seconds: int) -> Transport:
-    def _send(url: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
-        with httpx.Client(timeout=float(timeout_seconds)) as http_client:
-            response = http_client.post(url, content=body, headers=headers)
-        return int(response.status_code), bytes(response.content)
-
-    return _send
 
 
 def call_provider(
@@ -191,6 +201,7 @@ def call_provider(
     caller: str,
     identity: FetchKey,
     transport: Transport | None,
+    async_http: httpx.AsyncClient | None = None,
 ) -> tuple[int, bytes, dict[str, Any], dict[str, Any], str | None]:
     """Run one model call through the SDK agent.
 
@@ -199,8 +210,12 @@ def call_provider(
     """
     budget = model_policy.RetryBudget()
     captured = _Captured()
+    owned_async_http = (
+        httpx.AsyncClient(timeout=float(task.timeout_seconds)) if transport is None and async_http is None else None
+    )
     wire = _GatewayWire(
-        send=transport or _httpx_send(task.timeout_seconds),
+        send=transport,
+        async_http=async_http or owned_async_http,
         budget=budget,
         pacer=model_policy.pacer_for(gateway.capacity_environment()),
         identity=identity,
@@ -247,7 +262,7 @@ def call_provider(
         except Exception as failure:
             return _after_failed_run(captured, failure)
         finally:
-            _close(http_client)
+            _close(http_client, owned_async_http)
     return _answered(captured)
 
 
