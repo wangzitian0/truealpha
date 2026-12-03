@@ -220,12 +220,13 @@ The decomposition tree (step E) follows the 2026-09-08 proposal on #528:
 - A bank's `operating_capital` binding is an owner decision (§12 D2). In the forest it is a
   per-class operand binding and nothing else.
 
-### 3.1a The two named GPPE metrics (#1176, current state)
+### 3.1a The named GPPE metrics (#1176, #1518, `strategy_definition` 1.1.0+)
 
 | node | tree | applicability | capital base | sign policy | missing input gives |
 |---|---|---|---|---|---|
 | `gppe_uniform_charge_v0` | `gppe @ production-topt-v0.2.0` | every class (the pin of the non-financial classes) | total assets × risk-free rate | `sign-is-signal`, every class | the input's `missing_<field>` reason |
-| `gppe_banking_tce_v1` | `gppe_banking_tce @ v2` | FINANCIAL only (the pin of the financial class) | measured tangible common equity | `sign-is-signal`, FINANCIAL | `missing_tangible_common_equity` or `missing_preferred_stock_value`, no zero stand-in; a negative equity gives `negative_tangible_common_equity` (no value, never a credit) |
+| `gppe_banking_tce_v1` | `gppe_banking_tce @ v2` | FINANCIAL only (the pin of banking issuers) | measured tangible common equity | `sign-is-signal`, FINANCIAL | `missing_tangible_common_equity` or `missing_preferred_stock_value`, no zero stand-in; a negative equity gives `negative_tangible_common_equity` (no value, never a credit) |
+| `gppe_operating_financial_v1` | `gppe_operating_financial @ 1.0.0` | operating financial issuers | capital charge on financial operating equity | `sign-is-signal`, FINANCIAL | the input's `missing_<field>` reason |
 
 The strategy ranks a FINANCIAL issuer on `gppe_banking_tce_v1`. It ranks every other class on
 `gppe_uniform_charge_v0`. The definition pins one tree per issuer class: `labor_efficiency_tree_keys`

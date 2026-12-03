@@ -6,7 +6,7 @@
 # rounds are ~60%. Every review round costs ~10-15 min (fix, push, re-CI,
 # answer the thread), and across the 2026-08-28 and 08-31 sessions EVERY
 # actionable finding fell into one of the six categories in
-# docs/pre-push-review.md — including two found by reading that list against my
+# governance/reviews/pre-push-review.md — including two found by reading that list against my
 # own diff, one of which (a fail-open `mapfile < <(...)`) would have shipped a
 # lane that silently ran the whole suite.
 #
@@ -107,7 +107,7 @@ done
 # --- judgement: the half a script cannot do ----------------------------------
 cat <<'CATEGORIES'
 
-== read the diff against these six (docs/pre-push-review.md) ==
+== read the diff against these six (governance/reviews/pre-push-review.md) ==
   1 fragile parsing      index/split/grep-head/regex that a rename or a flag breaks
   2 names its contract    every new failure says WHICH property broke, not KeyError
   3 stale prose           comments and docstrings that describe the old behaviour

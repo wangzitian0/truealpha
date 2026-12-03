@@ -523,7 +523,7 @@ holding type.
 1. **PR-2 (#912, and the follow-up that moves the backfill into a job).** The store, the
    registries, the resolver, the export views, the backfill as a sensor-launched Dagster job,
    and tests. No reader or capture changes.
-2. **PR-3: captures write UUIDs.**
+2. **PR-3 (completed): captures write UUIDs.**
    - `resolve_coordinates` replaces the corpus trio in `plan_and_persist` for every universe.
      It mints on a miss and fails on an ambiguous alias.
    - The payload carries UUIDs (side-table `capture_entity_refs` was later retired).

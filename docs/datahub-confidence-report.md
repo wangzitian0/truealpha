@@ -32,7 +32,7 @@ first produced that content. Anything that changes a grade or a sample value is 
 
 | reason | rule |
 |---|---|
-| `independent_origins_agree` | three independent origin groups asserted a value and the family's declared, content-addressed reconciliation policy graded them `agreed` (`reconcile_source_assertions`, #343); the index-membership plane also gives it when both routes list the listing |
+| `independent_origins_agree` | three independent origin groups asserted a value and the family's declared, content-addressed reconciliation policy graded them `agreed` (`reconcile_source_assertions`, #343); note `index_membership` is single-source (`origin:nport:v1`) after `#1889` retired `origin:nasdaq-index:v1` |
 | `two_origins_agree` | two independent origins asserted a value and the policy graded them `agreed` |
 | `no_agreement_policy` | at least two independent origins asserted a value, and no agreement policy exists for the family |
 | `not_agreed_within_tolerance` | two independent origins disagree beyond tolerance and the engine abstained |

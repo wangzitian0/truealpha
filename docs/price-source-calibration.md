@@ -15,8 +15,8 @@ The reproducible protocol is recorded in
 The raw Twelve Data response bytes are not retained, so this aggregate report is
 not a replayable second-source sample and must not independently raise
 confidence. The run covers all 754 Yahoo trading dates from 2023-07-10 through 2026-07-10
-for DDOG, DUOL, NICE, and SHOP. OHLC prices are compared at 5 bps relative
-tolerance; volume at 1%. Volume disagreements are retained in the report,
+for DDOG, DUOL, NICE, and SHOP. In that initial 2026-07-14 archive check, OHLC prices were compared at 5 bps relative
+tolerance and volume at 1% (active policies in `reconciliation_policies.py` now enforce `0.1%` `CONSENSUS_RELATIVE_TOLERANCE` across `market-price-fusion:v4` and `market-volume-fusion:v2`). Volume disagreements are retained in the report,
 not hidden by shrinking the denominator. Corporate actions are compared
 separately, and both pre- and post-public-availability cutoffs are required.
 Missing rows are failures, not denominator shrinkage.
@@ -72,7 +72,6 @@ FY2023–FY2025), the standing check `test_moomoo_statements_equal_the_sec_facts
 | EPS basic / diluted | 0 | byte-equal; the primary carries no EPS yet, so it is captured but not reconciled |
 | net income | 0.70% (NICE FY2024) | moomoo reports `ProfitLoss` (before minority interest), the primary `NetIncomeLoss` |
 
-1% clears the definitional gap with margin while a wrong period, currency or units error
-lands orders of magnitude outside it. moomoo publishes no filing date, so its assertion is
+A `1%` historical tolerance (`financial-fact-fusion:v1`) cleared that gap in initial sample measurement; active `financial-fact-fusion:v2` in `reconciliation_policies.py` enforces `CONSENSUS_RELATIVE_TOLERANCE` (`0.1%`, `MEDIAN_CONSENSUS`), while wrong period, currency, or units errors land orders of magnitude outside it. moomoo publishes no filing date, so its assertion is
 knowable when served (the cutoff) and only periods that ended at/before the cutoff are
 asserted; the fusion compares only the period the primary has filed.
