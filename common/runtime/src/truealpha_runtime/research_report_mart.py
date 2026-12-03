@@ -22,7 +22,6 @@ from truealpha_runtime.issuer_modules_mart import (
     PostgresIssuerModuleReader,
     load_entity_display_map,
     resolve_issuer_id_candidates_batch,
-    resolve_static_entity_display,
 )
 from truealpha_runtime.research_report import (
     EvidenceTrace,
@@ -268,7 +267,7 @@ def _read_module_section(
 def _subject_display_name(issuer_id: str, display_map: dict[str, tuple[str, str]] | None = None) -> str:
     if display_map and (e := display_map.get(issuer_id) or display_map.get(issuer_id.upper())):
         return e[1]
-    return resolve_static_entity_display(issuer_id)[2]
+    return issuer_id.strip() or issuer_id
 
 
 class MartResearchReadRepository:
@@ -452,8 +451,8 @@ class MartResearchReadRepository:
         for d in decisions:
             by_issuer[d.issuer_id] = d
             by_issuer.setdefault(d.issuer_id.upper(), d)
-            if t := resolve_static_entity_display(d.issuer_id)[1]:
-                by_issuer.setdefault(t.upper(), d)
+            if display_map and (entry := display_map.get(d.issuer_id)) and entry[0]:
+                by_issuer.setdefault(entry[0].upper(), d)
         unmatched = [
             e for e in request.target_entity_ids if by_issuer.get(e) is None and by_issuer.get(e.upper()) is None
         ]

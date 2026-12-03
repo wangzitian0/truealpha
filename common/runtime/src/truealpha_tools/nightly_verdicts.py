@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 from infra2_sdk.config import resolve_tier
 
 HttpGet = Callable[[str], tuple[int, str]]
@@ -336,16 +337,13 @@ def judge(
 
 
 def _default_http_get(url: str) -> tuple[int, str]:
-    import urllib.error
-    import urllib.request
-
-    req = urllib.request.Request(url, method="GET", headers={"User-Agent": "truealpha-ops-audit/1.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=15.0) as resp:  # noqa: S310
-            return int(resp.status), resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        body = exc.read() if hasattr(exc, "read") else b""
-        return int(exc.code), body.decode("utf-8", errors="replace")
+    resp = httpx.get(
+        url,
+        headers={"User-Agent": "truealpha-ops-audit/1.0"},
+        timeout=15.0,
+        follow_redirects=True,
+    )
+    return int(resp.status_code), resp.content.decode("utf-8", errors="replace")
 
 
 def check_nightly_verdicts(

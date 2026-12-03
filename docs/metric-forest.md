@@ -38,7 +38,7 @@ tables were retired (#1664). Read this section as history.
     loop fills it.
   - Nothing says how metrics compose, so every new formula is new code.
 - **The two sign checks contradict the definition.**
-  - `common/runtime/src/truealpha_tools/output_invariants.py` has `gppe-not-negative`, which claims that no negative GPPE
+  - `apps/data-engine/src/data_engine/quality/output_invariants.py` has `gppe-not-negative`, which claims that no negative GPPE
     can be true.
   - `plausibility_policy.sign_per_branch` claims a financial or insurance operating metric
     cannot be negative.
@@ -354,7 +354,7 @@ entry from the retired exemptions file (formerly tools/output_invariant_exemptio
 `gppe-not-negative` until 2026-09-23.
 
 Red-proofs that #909 added against a real materialized governed head
-(now covered by `common/runtime/tests/test_output_invariants.py`):
+(now covered by `apps/data-engine/tests/test_output_invariants.py`):
 
 - the same JPM row fails under a forest whose GPPE node forbids a negative financial value;
 - a sign flip between `gppe` and `capital_adjusted_gross_profit` fails, and so does a published

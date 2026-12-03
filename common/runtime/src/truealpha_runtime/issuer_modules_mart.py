@@ -7,36 +7,12 @@ from typing import Any, Final, Literal, Protocol
 import psycopg
 from psycopg.rows import dict_row
 from pydantic import SerializerFunctionWrapHandler, model_serializer
-from truealpha_contracts.common import FrozenModel, drop_none_fields, load_data_json
+from truealpha_contracts.common import FrozenModel, drop_none_fields
 from truealpha_contracts.execution import AvailabilityStatus, InputEvidenceStatus
 
 from truealpha_runtime.db_pool import pooled_connection
 
 NO_SERVED_ROW: Final = "no_row_in_served_head"
-KNOWN_ENTITY_DISPLAY: Final[dict[str, tuple[str, str]]] = {
-    k: (v[0], v[1]) for k, v in load_data_json("registries.v1.json")["known_entity_display"].items()
-}
-_TICKER_DISPLAY_INDEX: Final[dict[str, tuple[str, str, str]]] = {
-    t.upper(): (eid, t, n) for eid, (t, n) in KNOWN_ENTITY_DISPLAY.items()
-}
-
-
-def resolve_static_entity_display(entity_id: str) -> tuple[str | None, str | None, str]:
-    clean = entity_id.strip()
-    if not clean:
-        return None, None, entity_id
-    if direct := KNOWN_ENTITY_DISPLAY.get(clean) or KNOWN_ENTITY_DISPLAY.get(clean.lower()):
-        return clean, direct[0], f"{direct[0]} · {direct[1]}"
-    if clean.lower().startswith("listing:") and len(parts := clean.split(":")) >= 3:
-        raw_t = parts[2].upper()
-        return (m[0], m[1], f"{m[1]} · {m[2]}") if (m := _TICKER_DISPLAY_INDEX.get(raw_t)) else (None, raw_t, raw_t)
-    if m := _TICKER_DISPLAY_INDEX.get(clean.upper()):
-        return m[0], m[1], f"{m[1]} · {m[2]}"
-    if clean.lower().startswith(("issuer:cik:", "company:cik:", "cik:")):
-        cand = f"issuer:cik:{clean.split(':')[-1].strip().zfill(10)}"
-        if entry := KNOWN_ENTITY_DISPLAY.get(cand):
-            return cand, entry[0], f"{entry[0]} · {entry[1]}"
-    return (clean if clean.startswith("issuer:") else None), None, clean
 
 
 class _ModuleRow(FrozenModel):
@@ -135,7 +111,6 @@ __all__ = [
     "AnalystSummaryDetail",
     "IssuerModuleReader",
     "IssuerModuleUnavailable",
-    "KNOWN_ENTITY_DISPLAY",
     "NO_SERVED_ROW",
     "PostgresIssuerModuleReader",
     "SUPPLY_CHAIN_EXPOSURE_SQL",
@@ -148,7 +123,6 @@ __all__ = [
     "resolve_issuer_candidates_from_cursor",
     "resolve_issuer_id_candidates_batch",
     "resolve_issuer_identity_from_cursor",
-    "resolve_static_entity_display",
 ]
 
 _IDENTITY_MATCH_SQL = (
@@ -220,8 +194,7 @@ def _query_rows(database_url: str, sql: str, params: tuple[Any, ...] = ()) -> li
 
 
 def load_entity_display_map(database_url: str | None) -> dict[str, tuple[str, str]]:
-    merged = {k: (t, f"{t} · {n}") for k, (t, n) in KNOWN_ENTITY_DISPLAY.items()}
-    merged.update({t: (t, f"{t} · {n}") for t, n in KNOWN_ENTITY_DISPLAY.values()})
+    merged: dict[str, tuple[str, str]] = {}
     if not database_url:
         return merged
     try:
@@ -231,9 +204,8 @@ def load_entity_display_map(database_url: str | None) -> dict[str, tuple[str, st
     for row in rows:
         iid = str(row.get("issuer_id") or "").strip()
         leg = str(row.get("legacy_id") or "").strip()
-        fb = KNOWN_ENTITY_DISPLAY.get(leg) or KNOWN_ENTITY_DISPLAY.get(iid)
-        t = str(row.get("ticker") or "").strip() or (fb[0] if fb else "")
-        n = str(row.get("display_name") or "").strip() or (fb[1] if fb else "")
+        t = str(row.get("ticker") or "").strip()
+        n = str(row.get("display_name") or "").strip()
         label = (n if n.startswith(f"{t} ·") else f"{t} · {n}") if (t and n) else (t or n)
         if label:
             entry = (t or iid or leg, label)
@@ -242,6 +214,9 @@ def load_entity_display_map(database_url: str | None) -> dict[str, tuple[str, st
                     merged[key] = entry
                 else:
                     merged.setdefault(key, entry)
+            if t:
+                merged.setdefault(t, entry)
+                merged.setdefault(t.upper(), entry)
     return merged
 
 

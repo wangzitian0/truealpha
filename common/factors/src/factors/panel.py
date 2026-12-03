@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import operator
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from typing import Any
 
@@ -48,48 +48,262 @@ from truealpha_contracts.strategy import LaborEfficiencyTreePin, LargeModelValue
 PANEL_DECIMAL_PRECISION = 34
 PANEL_DECIMAL_CONTEXT = Context(prec=PANEL_DECIMAL_PRECISION, rounding=ROUND_HALF_EVEN)
 
-EXPR_OPERATING_GROSS_PROFIT: pl.Expr = (
-    pl.when(pl.col("issuer_class") == IssuerClass.FINANCIAL.value)
-    .then(pl.col("pre_provision_profit"))
-    .otherwise(pl.col("gross_profit"))
-)
-EXPR_CAPITAL_CHARGE: pl.Expr = pl.col("total_assets") * pl.col("risk_free_rate")
-EXPR_CAPITAL_ADJUSTED_GROSS_PROFIT: pl.Expr = pl.col("operating_gross_profit") - pl.col("capital_charge")
+_DEC_BIN_OPS: Mapping[str, Callable[[Decimal, Decimal], Any]] = {
+    "Gt": operator.gt,
+    "GtEq": operator.ge,
+    "Lt": operator.lt,
+    "LtEq": operator.le,
+    "Plus": operator.add,
+    "Minus": operator.sub,
+    "Multiply": operator.mul,
+}
+_PL_BIN_OPS: Mapping[str, Callable[[pl.Expr, pl.Expr], pl.Expr]] = {
+    "Eq": operator.eq,
+    "NotEq": operator.ne,
+    "And": operator.and_,
+    "Or": operator.or_,
+    "Gt": operator.gt,
+    "GtEq": operator.ge,
+    "Lt": operator.lt,
+    "LtEq": operator.le,
+    "Plus": operator.add,
+    "Minus": operator.sub,
+    "Multiply": operator.mul,
+    "TrueDivide": operator.truediv,
+}
+
+
+def _eval_bool_op(op: str, lv: Any, rv: Any) -> bool | None:
+    if op == "And":
+        if lv is False or rv is False:
+            return False
+        return None if lv is None or rv is None else bool(lv and rv)
+    if lv is True or rv is True:
+        return True
+    return None if lv is None or rv is None else bool(lv or rv)
+
+
+class _Formula:
+    """Declarative dual-backend expression AST compiled once to Polars Expr or exact Decimal."""
+
+    def to_polars(self) -> pl.Expr:
+        raise NotImplementedError
+
+    def eval_decimal(self, row: Mapping[str, Any], undef: dict[str, str], tgt: str | None = None) -> Any:
+        raise NotImplementedError
+
+    def ratio_operands(self) -> tuple[str, str] | None:
+        return None
+
+    def eq_lit(self, value: Any) -> _Bin:
+        return _Bin("Eq", self, _Lit(value))
+
+    def fill_null(self, value: _Formula | int | float | Decimal | str | None) -> _FillNull:
+        return _FillNull(self, _coerce_formula(value))
+
+    def __add__(self, other: _Formula | int | float | Decimal | str | None) -> _Bin:
+        return _Bin("Plus", self, _coerce_formula(other))
+
+    def __sub__(self, other: _Formula | int | float | Decimal | str | None) -> _Bin:
+        return _Bin("Minus", self, _coerce_formula(other))
+
+    def __mul__(self, other: _Formula | int | float | Decimal | str | None) -> _Bin:
+        return _Bin("Multiply", self, _coerce_formula(other))
+
+    def __truediv__(self, other: _Formula | int | float | Decimal | str | None) -> _Bin:
+        return _Bin("TrueDivide", self, _coerce_formula(other))
+
+    def __gt__(self, other: _Formula | int | float | Decimal | str | None) -> _Bin:
+        return _Bin("Gt", self, _coerce_formula(other))
+
+    def __ge__(self, other: _Formula | int | float | Decimal | str | None) -> _Bin:
+        return _Bin("GtEq", self, _coerce_formula(other))
+
+    def __lt__(self, other: _Formula | int | float | Decimal | str | None) -> _Bin:
+        return _Bin("Lt", self, _coerce_formula(other))
+
+    def __le__(self, other: _Formula | int | float | Decimal | str | None) -> _Bin:
+        return _Bin("LtEq", self, _coerce_formula(other))
+
+    def __and__(self, other: _Formula) -> _Bin:
+        return _Bin("And", self, other)
+
+    def __or__(self, other: _Formula) -> _Bin:
+        return _Bin("Or", self, other)
+
+
+@dataclass(frozen=True)
+class _Col(_Formula):
+    name: str
+
+    def to_polars(self) -> pl.Expr:
+        return pl.col(self.name)
+
+    def eval_decimal(self, row: Mapping[str, Any], undef: dict[str, str], tgt: str | None = None) -> Any:
+        if (val := row.get(self.name)) is None and tgt and tgt not in undef:
+            undef[tgt] = undef.get(self.name, "missing_input")
+        return val
+
+
+@dataclass(frozen=True)
+class _Lit(_Formula):
+    value: int | float | Decimal | str | None
+
+    def to_polars(self) -> pl.Expr:
+        return pl.lit(self.value)
+
+    def eval_decimal(self, row: Mapping[str, Any], undef: dict[str, str], tgt: str | None = None) -> Any:
+        if self.value is None or isinstance(self.value, str):
+            return self.value
+        return Decimal(str(self.value))
+
+
+@dataclass(frozen=True)
+class _FillNull(_Formula):
+    inner: _Formula
+    fallback: _Formula
+
+    def to_polars(self) -> pl.Expr:
+        return self.inner.to_polars().fill_null(self.fallback.to_polars())
+
+    def eval_decimal(self, row: Mapping[str, Any], undef: dict[str, str], tgt: str | None = None) -> Any:
+        val = self.inner.eval_decimal(row, undef)
+        return self.fallback.eval_decimal(row, undef) if val is None else val
+
+
+@dataclass(frozen=True)
+class _Bin(_Formula):
+    op: str
+    left: _Formula
+    right: _Formula
+
+    def to_polars(self) -> pl.Expr:
+        return _PL_BIN_OPS[self.op](self.left.to_polars(), self.right.to_polars())
+
+    def eval_decimal(self, row: Mapping[str, Any], undef: dict[str, str], tgt: str | None = None) -> Any:
+        lv = self.left.eval_decimal(row, undef)
+        rv = self.right.eval_decimal(row, undef)
+        if self.op == "Eq":
+            return lv == rv
+        if self.op == "NotEq":
+            return lv != rv
+        if self.op in ("And", "Or"):
+            return _eval_bool_op(self.op, lv, rv)
+        if lv is None or rv is None:
+            if tgt and tgt not in undef:
+                undef[tgt] = "undefined_operand"
+            return None
+        ld, rd = Decimal(str(lv)), Decimal(str(rv))
+        if self.op == "TrueDivide":
+            if rd == 0:
+                if tgt and tgt not in undef:
+                    undef[tgt] = "zero_denominator"
+                return None
+            return ld / rd
+        return _DEC_BIN_OPS[self.op](ld, rd)
+
+    def ratio_operands(self) -> tuple[str, str] | None:
+        if self.op == "TrueDivide" and isinstance(self.left, _Col) and isinstance(self.right, _Col):
+            return (self.left.name, self.right.name)
+        return None
+
+
+@dataclass(frozen=True)
+class _When(_Formula):
+    pred: _Formula
+    truthy: _Formula
+    falsy: _Formula
+
+    def to_polars(self) -> pl.Expr:
+        return pl.when(self.pred.to_polars()).then(self.truthy.to_polars()).otherwise(self.falsy.to_polars())
+
+    def eval_decimal(self, row: Mapping[str, Any], undef: dict[str, str], tgt: str | None = None) -> Any:
+        pred = self.pred.eval_decimal(row, undef, tgt)
+        if pred is None:
+            if tgt and tgt not in undef:
+                undef[tgt] = "undefined_operand"
+            return None
+        if pred:
+            return self.truthy.eval_decimal(row, undef, tgt)
+        val = self.falsy.eval_decimal(row, undef, tgt)
+        if val is None and tgt and tgt not in undef:
+            undef[tgt] = (
+                "negative_operand" if isinstance(self.pred, _Bin) and self.pred.op == "GtEq" else "zero_denominator"
+            )
+        return val
+
+    def ratio_operands(self) -> tuple[str, str] | None:
+        return self.truthy.ratio_operands()
+
+
+def _coerce_formula(value: _Formula | int | float | Decimal | str | None) -> _Formula:
+    return value if isinstance(value, _Formula) else _Lit(value)
+
+
+_FORMULA_BY_EXPR_ID: dict[int, _Formula] = {}
+_FORMULA_BY_EXPR_STR: dict[str, _Formula] = {}
+
+
+def _compile(formula: _Formula) -> pl.Expr:
+    expr = formula.to_polars()
+    _FORMULA_BY_EXPR_ID[id(expr)] = formula
+    _FORMULA_BY_EXPR_STR[str(expr)] = formula
+    return expr
+
+
+def _emp_ratio_formula(numerator: str) -> _Formula:
+    return _When(_Col("employees_total") > 0, _Col(numerator) / _Col("employees_total"), _Lit(None))
+
+
+def _mkt_ratio_formula(denom: str) -> _Formula:
+    cond = (_Col("price") > 0) & (_Col("shares_outstanding") > 0) & (_Col(denom) > 0)
+    return _When(cond, (_Col("price") * _Col("shares_outstanding")) / _Col(denom), _Lit(None))
+
+
 _TD_COLS = ("preferred_stock_value", "goodwill", "intangible_assets_net_excluding_goodwill")
-EXPR_TANGIBLE_DEDUCTIONS: pl.Expr = pl.col(_TD_COLS[0]) + pl.col(_TD_COLS[1]) + pl.col(_TD_COLS[2])
-EXPR_TANGIBLE_COMMON_EQUITY: pl.Expr = pl.col("stockholders_equity") - pl.col("tangible_deductions")
-EXPR_CHARGED_TANGIBLE_COMMON_EQUITY: pl.Expr = (
-    pl.when(pl.col("tangible_common_equity") >= 0).then(pl.col("tangible_common_equity")).otherwise(None)
+_F_OPERATING_GROSS_PROFIT = _When(
+    _Col("issuer_class").eq_lit(IssuerClass.FINANCIAL.value), _Col("pre_provision_profit"), _Col("gross_profit")
 )
-EXPR_CAPITAL_CHARGE_TCE: pl.Expr = pl.col("charged_tangible_common_equity") * pl.col("risk_free_rate")
-EXPR_CAPITAL_ADJUSTED_TCE: pl.Expr = pl.col("pre_provision_profit") - pl.col("capital_charge_tce")
-EXPR_TOTAL_GROSS_RETURN: pl.Expr = pl.col("gross_profit") + pl.col("financial_returns").fill_null(0)
-EXPR_CAPITAL_ADJUSTED_OPERATING_FINANCIAL: pl.Expr = (
-    pl.when(pl.col("issuer_class") == IssuerClass.FINANCIAL.value)
-    .then(pl.col("bank_net_revenue") - pl.col("capital_charge_tce"))
-    .otherwise(pl.col("total_gross_return") - pl.col("capital_charge"))
+_F_CAPITAL_CHARGE = _Col("total_assets") * _Col("risk_free_rate")
+_F_CAPITAL_ADJUSTED_GROSS_PROFIT = _Col("operating_gross_profit") - _Col("capital_charge")
+_F_TANGIBLE_DEDUCTIONS = _Col(_TD_COLS[0]) + _Col(_TD_COLS[1]) + _Col(_TD_COLS[2])
+_F_TANGIBLE_COMMON_EQUITY = _Col("stockholders_equity") - _Col("tangible_deductions")
+_F_CHARGED_TANGIBLE_COMMON_EQUITY = _When(
+    _Col("tangible_common_equity") >= 0, _Col("tangible_common_equity"), _Lit(None)
+)
+_F_CAPITAL_CHARGE_TCE = _Col("charged_tangible_common_equity") * _Col("risk_free_rate")
+_F_CAPITAL_ADJUSTED_TCE = _Col("pre_provision_profit") - _Col("capital_charge_tce")
+_F_TOTAL_GROSS_RETURN = _Col("gross_profit") + _Col("financial_returns").fill_null(0)
+_F_CAPITAL_ADJUSTED_OPERATING_FINANCIAL = _When(
+    _Col("issuer_class").eq_lit(IssuerClass.FINANCIAL.value),
+    _Col("bank_net_revenue") - _Col("capital_charge_tce"),
+    _Col("total_gross_return") - _Col("capital_charge"),
+)
+_F_GPPE_UNIFORM_CHARGE_V0 = _emp_ratio_formula("capital_adjusted_gross_profit")
+_F_GPPE_BANKING_TCE_V1 = _emp_ratio_formula("capital_adjusted_tce")
+_F_GPPE_OPERATING_FINANCIAL_V1 = _emp_ratio_formula("capital_adjusted_operating_financial")
+_F_PRICE_TO_SALES = _mkt_ratio_formula("revenue")
+_F_PRICE_TO_GROSS_PROFIT = _mkt_ratio_formula("gross_profit")
+_F_MARKET_CAP = _When(
+    (_Col("price") > 0) & (_Col("shares_outstanding") > 0), _Col("price") * _Col("shares_outstanding"), _Lit(None)
 )
 
-
-def _emp_ratio(numerator: str) -> pl.Expr:
-    return pl.when(pl.col("employees_total") > 0).then(pl.col(numerator) / pl.col("employees_total")).otherwise(None)
-
-
-def _mkt_ratio(denom: str) -> pl.Expr:
-    cond = (pl.col("price") > 0) & (pl.col("shares_outstanding") > 0) & (pl.col(denom) > 0)
-    return pl.when(cond).then((pl.col("price") * pl.col("shares_outstanding")) / pl.col(denom)).otherwise(None)
-
-
-EXPR_GPPE_UNIFORM_CHARGE_V0: pl.Expr = _emp_ratio("capital_adjusted_gross_profit")
-EXPR_GPPE_BANKING_TCE_V1: pl.Expr = _emp_ratio("capital_adjusted_tce")
-EXPR_GPPE_OPERATING_FINANCIAL_V1: pl.Expr = _emp_ratio("capital_adjusted_operating_financial")
-EXPR_PRICE_TO_SALES: pl.Expr = _mkt_ratio("revenue")
-EXPR_PRICE_TO_GROSS_PROFIT: pl.Expr = _mkt_ratio("gross_profit")
-EXPR_MARKET_CAP: pl.Expr = (
-    pl.when((pl.col("price") > 0) & (pl.col("shares_outstanding") > 0))
-    .then(pl.col("price") * pl.col("shares_outstanding"))
-    .otherwise(None)
-)
+EXPR_OPERATING_GROSS_PROFIT: pl.Expr = _compile(_F_OPERATING_GROSS_PROFIT)
+EXPR_CAPITAL_CHARGE: pl.Expr = _compile(_F_CAPITAL_CHARGE)
+EXPR_CAPITAL_ADJUSTED_GROSS_PROFIT: pl.Expr = _compile(_F_CAPITAL_ADJUSTED_GROSS_PROFIT)
+EXPR_TANGIBLE_DEDUCTIONS: pl.Expr = _compile(_F_TANGIBLE_DEDUCTIONS)
+EXPR_TANGIBLE_COMMON_EQUITY: pl.Expr = _compile(_F_TANGIBLE_COMMON_EQUITY)
+EXPR_CHARGED_TANGIBLE_COMMON_EQUITY: pl.Expr = _compile(_F_CHARGED_TANGIBLE_COMMON_EQUITY)
+EXPR_CAPITAL_CHARGE_TCE: pl.Expr = _compile(_F_CAPITAL_CHARGE_TCE)
+EXPR_CAPITAL_ADJUSTED_TCE: pl.Expr = _compile(_F_CAPITAL_ADJUSTED_TCE)
+EXPR_TOTAL_GROSS_RETURN: pl.Expr = _compile(_F_TOTAL_GROSS_RETURN)
+EXPR_CAPITAL_ADJUSTED_OPERATING_FINANCIAL: pl.Expr = _compile(_F_CAPITAL_ADJUSTED_OPERATING_FINANCIAL)
+EXPR_GPPE_UNIFORM_CHARGE_V0: pl.Expr = _compile(_F_GPPE_UNIFORM_CHARGE_V0)
+EXPR_GPPE_BANKING_TCE_V1: pl.Expr = _compile(_F_GPPE_BANKING_TCE_V1)
+EXPR_GPPE_OPERATING_FINANCIAL_V1: pl.Expr = _compile(_F_GPPE_OPERATING_FINANCIAL_V1)
+EXPR_PRICE_TO_SALES: pl.Expr = _compile(_F_PRICE_TO_SALES)
+EXPR_PRICE_TO_GROSS_PROFIT: pl.Expr = _compile(_F_PRICE_TO_GROSS_PROFIT)
+EXPR_MARKET_CAP: pl.Expr = _compile(_F_MARKET_CAP)
 
 INTERMEDIATE_EXPRESSIONS: Mapping[str, pl.Expr] = {
     "operating_gross_profit": EXPR_OPERATING_GROSS_PROFIT,
@@ -125,8 +339,10 @@ _FLOW, _STOCK, _DEF = (
 _NON_NEG, _MAY_NEG, _SIGNAL = SignPolicy.MUST_BE_NON_NEGATIVE, SignPolicy.MAY_BE_NEGATIVE, SignPolicy.SIGN_IS_SIGNAL
 
 
-def _by_class(fin: pl.Expr, other: pl.Expr) -> Mapping[IssuerClass, pl.Expr]:
-    return {IssuerClass.NON_FINANCIAL: other, IssuerClass.INSURANCE: other, IssuerClass.FINANCIAL: fin}
+def _by_class(fin: _Formula, other: _Formula) -> Mapping[IssuerClass, pl.Expr]:
+    fin_expr = _compile(fin)
+    other_expr = _compile(other)
+    return {IssuerClass.NON_FINANCIAL: other_expr, IssuerClass.INSURANCE: other_expr, IssuerClass.FINANCIAL: fin_expr}
 
 
 def _s(
@@ -143,10 +359,10 @@ _E_OGP, _E_CAGP, _E_CAOF = (
     EXPR_CAPITAL_ADJUSTED_GROSS_PROFIT,
     EXPR_CAPITAL_ADJUSTED_OPERATING_FINANCIAL,
 )
-_OGP_MAP = _by_class(pl.col("pre_provision_profit"), pl.col("gross_profit"))
+_OGP_MAP = _by_class(_Col("pre_provision_profit"), _Col("gross_profit"))
 _CAOF_MAP = _by_class(
-    pl.col("bank_net_revenue") - pl.col("capital_charge_tce"),
-    pl.col("total_gross_return") - pl.col("capital_charge"),
+    _Col("bank_net_revenue") - _Col("capital_charge_tce"),
+    _Col("total_gross_return") - _Col("capital_charge"),
 )
 CANONICAL_METRICS: tuple[PanelMetricSpec, ...] = (
     _s("labor_efficiency", None, PeriodSemantics.NONE, _EVERY_CLASS),
@@ -195,7 +411,7 @@ CANONICAL_METRICS: tuple[PanelMetricSpec, ...] = (
     _s("net_income", _CCY, _FLOW, _EVERY_CLASS, _MAY_NEG),
     _s(
         "price",
-        _CCY,
+        UnitFamily.PER_SHARE,
         PeriodSemantics.CUTOFF_INSTANT,
         _EVERY_CLASS,
         _NON_NEG,
@@ -384,91 +600,16 @@ def evaluate_wide_panel(
         if include_confidence and (
             leaves := [c for c in leaf_consumed_columns(name, expressions=expressions) if f"conf__{c}" in out.columns]
         ):
-            shifts = (1, 2, 3) if '"Shift"' in expr.meta.serialize(format="json") else ()
-            conf = confidence_expr(leaves, window_shifts=shifts)
+            conf = confidence_expr(leaves)
             out = out.with_columns(pl.when(pl.col(name).is_not_null()).then(conf).otherwise(0.0).alias(f"conf__{name}"))
     return out
 
 
-_BIN_OPS: Mapping[str, Callable[[Decimal, Decimal], Any]] = {
-    "Gt": operator.gt,
-    "GtEq": operator.ge,
-    "Lt": operator.lt,
-    "LtEq": operator.le,
-    "Plus": operator.add,
-    "Minus": operator.sub,
-    "Multiply": operator.mul,
-}
-
-
-def _eval_bool_op(op: str, lv: Any, rv: Any) -> bool | None:
-    if op in ("And", "LogicalAnd"):
-        if lv is False or rv is False:
-            return False
-        return None if lv is None or rv is None else bool(lv and rv)
-    if lv is True or rv is True:
-        return True
-    return None if lv is None or rv is None else bool(lv or rv)
-
-
-def _eval_polars_ast_decimal(node: _Row, row: _Row, undef: dict[str, str], tgt: str | None = None) -> Any:
-    def _mark(reason: str) -> None:
-        if tgt and tgt not in undef:
-            undef[tgt] = reason
-
-    if "Column" in node:
-        col = str(node["Column"])
-        if (val := row.get(col)) is None:
-            _mark(undef.get(col, "missing_input"))
-        return val
-    if "Literal" in node:
-        lit = node["Literal"]
-        if "Scalar" not in lit:
-            return Decimal(str(next(iter(lit["Dyn"].values()))))
-        scalar = lit["Scalar"]
-        return None if "Null" in scalar else scalar.get("String", Decimal(str(next(iter(scalar.values())))))
-    if "Function" in node and node["Function"].get("function") == "FillNull":
-        fn = node["Function"]
-        val = _eval_polars_ast_decimal(fn["input"][0], row, undef)
-        return _eval_polars_ast_decimal(fn["input"][1], row, undef) if val is None else val
-    if "BinaryExpr" in node:
-        b = node["BinaryExpr"]
-        op, lv, rv = (
-            b["op"],
-            _eval_polars_ast_decimal(b["left"], row, undef),
-            _eval_polars_ast_decimal(b["right"], row, undef),
-        )
-        if op == "Eq":
-            return lv == rv
-        if op == "NotEq":
-            return lv != rv
-        if op in ("And", "LogicalAnd", "Or", "LogicalOr"):
-            return _eval_bool_op(op, lv, rv)
-        if lv is None or rv is None:
-            _mark("undefined_operand")
-            return None
-        ld, rd = Decimal(str(lv)), Decimal(str(rv))
-        if op == "TrueDivide":
-            if rd == 0:
-                _mark("zero_denominator")
-                return None
-            return ld / rd
-        return _BIN_OPS[op](ld, rd)
-    if "Ternary" in node:
-        t = node["Ternary"]
-        pred = _eval_polars_ast_decimal(t["predicate"], row, undef, tgt)
-        if pred is None:
-            _mark("undefined_operand")
-            return None
-        if pred:
-            return _eval_polars_ast_decimal(t["truthy"], row, undef, tgt)
-        val = _eval_polars_ast_decimal(t["falsy"], row, undef, tgt)
-        if val is None:
-            _mark(
-                "negative_operand" if t["predicate"].get("BinaryExpr", {}).get("op") == "GtEq" else "zero_denominator"
-            )
-        return val
-    raise ValueError(f"Unsupported Polars AST node: {node}")
+def _resolve_formula(expr: pl.Expr) -> _Formula:
+    formula = _FORMULA_BY_EXPR_ID.get(id(expr)) or _FORMULA_BY_EXPR_STR.get(str(expr))
+    if formula is None:
+        raise ValueError(f"unregistered panel expression: {expr}")
+    return formula
 
 
 def evaluate_panel_expression_decimal(
@@ -480,6 +621,7 @@ def evaluate_panel_expression_decimal(
     expressions: _Exprs = PANEL_EXPRESSIONS,
 ) -> Decimal | None:
     """Evaluate a Polars panel expression over one row in exact 34-digit Decimal precision."""
+    formula = _resolve_formula(expr)
     row: dict[str, Any] = {"issuer_class": issuer_class.value, **inputs}
     undef: dict[str, str] = {}
     visiting: set[str] = set()
@@ -494,13 +636,13 @@ def evaluate_panel_expression_decimal(
                 visiting.add(col)
                 try:
                     _resolve_deps(sub)
-                    row[col] = _eval_polars_ast_decimal(json.loads(sub.meta.serialize(format="json")), row, undef, col)
+                    row[col] = _resolve_formula(sub).eval_decimal(row, undef, col)
                 finally:
                     visiting.remove(col)
 
     with localcontext(PANEL_DECIMAL_CONTEXT):
         _resolve_deps(expr)
-        val = _eval_polars_ast_decimal(json.loads(expr.meta.serialize(format="json")), row, undef)
+        val = formula.eval_decimal(row, undef)
     return Decimal(str(val)) if isinstance(val, (Decimal, int, float)) and not isinstance(val, bool) else None
 
 
@@ -532,7 +674,7 @@ def evaluate_panel_variant(
                 undefined[col_key] = "undefined_operand"
                 val = None
             else:
-                val = _eval_polars_ast_decimal(json.loads(expr.meta.serialize(format="json")), row, undefined, col_key)
+                val = _resolve_formula(expr).eval_decimal(row, undefined, col_key)
             values[col_key] = row[col_key] = val
     return PanelRowEvaluation(variant.key, variant.version, issuer_class, values, undefined)
 
@@ -545,13 +687,7 @@ def ratio_operands_of(spec: PanelMetricSpec, issuer_class: IssuerClass | None = 
     expr = spec.expr_for(issuer_class)
     if expr is None:
         return None
-    ast = json.loads(expr.meta.serialize(format="json"))
-    div = ast.get("Ternary", {}).get("truthy", {}).get("BinaryExpr") or ast.get("BinaryExpr")
-    if div and div.get("op") == "TrueDivide":
-        num, den = div.get("left", {}).get("Column"), div.get("right", {}).get("Column")
-        if isinstance(num, str) and isinstance(den, str):
-            return (num, den)
-    return None
+    return _resolve_formula(expr).ratio_operands()
 
 
 def definition_pins(definition: LargeModelValueV0Definition) -> _Pins:

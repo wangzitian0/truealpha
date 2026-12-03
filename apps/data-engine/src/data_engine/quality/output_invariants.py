@@ -64,19 +64,14 @@ def _expected_inputs() -> tuple[tuple[str, str], ...]:
 
 
 def _primary_market_price_parser() -> str:
-    try:
-        from data_engine.datahub.capture_core.source_registrations import registration_for
+    from data_engine.datahub.capture_core.source_registrations import registration_for
 
-        return registration_for("market-price").origins[0].parser_versions[-1].split(":")[0]
-    except ImportError:
-        return "production-topt-live-parser"
+    return registration_for("market-price").origins[0].parser_versions[-1].split(":")[0]
 
 
 def _market_price_parser_ranks() -> tuple[tuple[str, int], ...]:
-    try:
-        from data_engine.datahub.capture_core.source_registrations import SOURCE_BY_PARSER, registration_for
-    except ImportError:
-        return ()
+    from data_engine.datahub.capture_core.source_registrations import SOURCE_BY_PARSER, registration_for
+
     market = {origin.origin_id for origin in registration_for("market-price").origins}
     priority = reconciliation_policies.RECONCILIATION_POLICY.source_priority
     ranks: dict[str, int] = {}

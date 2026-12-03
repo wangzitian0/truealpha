@@ -15,10 +15,10 @@ import psycopg
 from factors.composite.strategy_evaluator import (
     EvaluatedDecision,
     IssuerInput,
-    Measure,
     evaluate_cutoff,
     required_input_keys,
 )
+from factors.measure import Measure
 from factors.panel import IssuerClass, node_id_for, tree_id_for
 from truealpha_contracts.common import canonical_sha256
 from truealpha_contracts.fiscal_period import FiscalPeriod as AnnualFiscalPeriod

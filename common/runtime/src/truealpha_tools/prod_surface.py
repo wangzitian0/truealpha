@@ -1,4 +1,4 @@
-"""Read-only post-deploy production surface check (stdlib only, no secrets)."""
+"""Read-only post-deploy production surface check (no secrets)."""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ import os
 import string
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable, Sequence
 from functools import partial
+
+import httpx
 
 HttpGet = Callable[[str], tuple[int, str]]
 HttpRequest = Callable[[str, str, dict[str, str], bytes | None], tuple[int, dict[str, str], str]]
@@ -28,6 +28,8 @@ WEB_ROUTES = ("/", "/login")
 HARD_END_MARGIN_SECONDS = (1 + len(WEB_ROUTES)) * HTTP_TIMEOUT_SECONDS
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _HTTP_SCHEMES = ("http", "https")
+MAX_REDIRECT_REPEATS = 4
+MAX_REDIRECTIONS = 10
 
 
 def hard_end_seconds(retry_timeout_seconds: float) -> float:
@@ -43,25 +45,12 @@ def hard_end_seconds(retry_timeout_seconds: float) -> float:
     return max(0.0, retry_timeout_seconds) + HARD_END_MARGIN_SECONDS
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Report a redirect as a response. The getter follows it inside the time that is left."""
-
-    def redirect_request(self, *_args: object, **_kwargs: object) -> None:
-        return None
-
-
 def _fetch_one(url: str, timeout: float) -> tuple[int, str, str]:
     """Send one GET and follow no redirect. Return (status, Location header, body)."""
-    req = urllib.request.Request(
-        url,
-        method="GET",
-        headers={"Accept": "application/json, text/html", "User-Agent": "truealpha-ops-audit/1.0"},
-    )
-    try:
-        with urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout) as resp:
-            return int(resp.status), "", resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        return int(exc.code), exc.headers.get("Location") or "", exc.read().decode("utf-8", errors="replace")
+    headers = {"Accept": "application/json, text/html", "User-Agent": "truealpha-ops-audit/1.0"}
+    with httpx.Client(follow_redirects=False, timeout=timeout) as client:
+        resp = client.get(url, headers=headers)
+    return int(resp.status_code), resp.headers.get("location") or "", resp.content.decode("utf-8", errors="replace")
 
 
 def default_http_get(
@@ -70,7 +59,7 @@ def default_http_get(
     hard_end: float | None = None,
     now_fn: Callable[[], float] = time.monotonic,
 ) -> HttpGet:
-    """Return a stdlib GET helper that follows redirects and returns (status, body).
+    """Return an HTTP GET helper that follows redirects and returns (status, body).
 
     Each request, a redirect hop included, gets a socket timeout of `timeout` at most and
     of the time left to `hard_end` at most. `hard_end` is a time of `now_fn`. No request
@@ -89,20 +78,15 @@ def default_http_get(
                 return 0, "no time left before the hard end of the check"
             try:
                 status, location, body = _fetch_one(url, left)
-            except urllib.error.URLError as exc:
-                return 0, str(exc.reason)
-            except OSError as exc:  # A response timeout or a closed connection is not a URLError.
+            except (httpx.HTTPError, OSError) as exc:
                 return 0, str(exc) or type(exc).__name__
             if status not in _REDIRECT_STATUSES or not location:
                 break
-            # urllib.request quotes a redirect target in the same way before it follows it.
             location = urllib.parse.quote(location, encoding="iso-8859-1", safe=string.punctuation)
             target = urllib.parse.urljoin(url, location)
             if urllib.parse.urlparse(target).scheme not in _HTTP_SCHEMES:
                 break
-            # The loop rule of urllib.request: it does not request one target more than
-            # `max_repeats` times, or more than `max_redirections` different targets.
-            if visits.get(target, 0) >= _NoRedirect.max_repeats or len(visits) >= _NoRedirect.max_redirections:
+            if visits.get(target, 0) >= MAX_REDIRECT_REPEATS or len(visits) >= MAX_REDIRECTIONS:
                 break
             visits[target] = visits.get(target, 0) + 1
             url = target
@@ -122,18 +106,13 @@ def default_http_request(
     hard_end: float | None = None,
     now_fn: Callable[[], float] = time.monotonic,
 ) -> HttpRequest:
-    """Return a stdlib request helper that does not follow redirects and returns (status, headers, body)."""
+    """Return an HTTP request helper that does not follow redirects and returns (status, headers, body)."""
 
-    def _collect_headers(raw_headers: object) -> dict[str, str]:
-        if raw_headers is None:
-            return {}
-        items = getattr(raw_headers, "items", lambda: ())()
-        out = {str(k).lower(): str(v) for k, v in items}
-        get_all = getattr(raw_headers, "get_all", None)
-        if callable(get_all):
-            cookies = get_all("Set-Cookie") or []
-            if cookies:
-                out["set-cookie"] = "; ".join(str(c) for c in cookies)
+    def _collect_headers(raw_headers: httpx.Headers) -> dict[str, str]:
+        out = {str(k).lower(): str(v) for k, v in raw_headers.items()}
+        cookies = raw_headers.get_list("set-cookie")
+        if cookies:
+            out["set-cookie"] = "; ".join(cookies)
         return out
 
     def _request(method: str, url: str, headers: dict[str, str], body: bytes | None) -> tuple[int, dict[str, str], str]:
@@ -144,15 +123,11 @@ def default_http_request(
         if left <= 0:
             return 0, {}, "no time left before the hard end of the check"
         req_headers = {"User-Agent": "truealpha-ops-audit/1.0", **headers}
-        req = urllib.request.Request(url, data=body, method=method, headers=req_headers)
         try:
-            with urllib.request.build_opener(_NoRedirect).open(req, timeout=left) as resp:
-                return int(resp.status), _collect_headers(resp.headers), resp.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as exc:
-            return int(exc.code), _collect_headers(exc.headers), exc.read().decode("utf-8", errors="replace")
-        except urllib.error.URLError as exc:
-            return 0, {}, str(exc.reason)
-        except OSError as exc:
+            with httpx.Client(follow_redirects=False, timeout=left) as client:
+                resp = client.request(method, url, headers=req_headers, content=body)
+            return int(resp.status_code), _collect_headers(resp.headers), resp.content.decode("utf-8", errors="replace")
+        except (httpx.HTTPError, OSError) as exc:
             return 0, {}, str(exc) or type(exc).__name__
 
     return _request

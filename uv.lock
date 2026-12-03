@@ -3270,6 +3270,7 @@ name = "truealpha-runtime"
 version = "0.1.0"
 source = { editable = "common/runtime" }
 dependencies = [
+    { name = "httpx" },
     { name = "infra2-sdk", extra = ["fastapi", "http", "llm", "postgres", "s3", "telemetry"] },
     { name = "psycopg", extra = ["binary"] },
     { name = "psycopg-pool" },
@@ -3286,6 +3287,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx", specifier = ">=0.27.0" },
     { name = "infra2-sdk", extras = ["http", "telemetry", "llm", "postgres", "s3", "fastapi"], url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.14.4/infra2_sdk-4.14.4-py3-none-any.whl" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2.0" },
     { name = "psycopg-pool", specifier = ">=3.2.0" },

@@ -148,7 +148,7 @@ def _seed_edge(
     from_type: str = "issuer",
     to_type: str = "issuer",
 ) -> None:
-    from factors.shared import entity_resolution as er
+    from data_engine.datahub import entity_resolution as er
 
     bounds = [part.strip() for part in valid.strip("[]()").split(",")]
     valid_from = bounds[0] or "-infinity"

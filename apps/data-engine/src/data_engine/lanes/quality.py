@@ -12,7 +12,6 @@ import dagster as dg
 import psycopg
 from truealpha_contracts.environment_contract import load_environment_contract
 from truealpha_contracts.universes import key_of_lane, lane_name, record, served_keys, universes_with_role
-from truealpha_tools import output_invariants
 
 from data_engine import db
 from data_engine.config import settings
@@ -26,7 +25,7 @@ from data_engine.environment_universes import (
 from data_engine.external_op import external_op
 from data_engine.lanes.capture import TICKS
 from data_engine.lanes.standards import HEAD_REPORTS_JOB_NAME, STANDARD_BACKFILL_JOB_NAME, run_universe
-from data_engine.quality import job_run_health, surface_proof, topt_baseline
+from data_engine.quality import job_run_health, output_invariants, surface_proof, topt_baseline
 from data_engine.quality.nightly_verdicts import (
     TICK_TAG,
     check_name,
