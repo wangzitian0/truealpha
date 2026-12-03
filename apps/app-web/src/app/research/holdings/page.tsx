@@ -9,7 +9,7 @@ import { loadAuthed } from "../../_load";
 export const dynamic = "force-dynamic";
 
 export default async function HoldingsPage() {
-  const { data, error } = await loadAuthed("/research/holdings", (opts) => api.getFunds(opts));
+  const { data, error, principal } = await loadAuthed("/research/holdings", (opts) => api.getFunds(opts));
   const funds = data?.funds ?? [];
 
   return (
@@ -39,7 +39,7 @@ export default async function HoldingsPage() {
                     : ""}
                 </span>
               </div>
-              <CardExportButton kind="etf" issuerId={fund.fund_id} />
+              <CardExportButton kind="etf" issuerId={fund.fund_id} isAdmin={principal?.principalKind === "administrator"} />
             </div>
             <ResearchTable caption={`Holdings for ${fund.fund_name}`} headers={["Holding", "Ticker", "Weight", "P/S", "P/GP", "Target mid", "Gap", "GPPE tier"]}>
               {(fund.lines ?? []).map((line, index) => {

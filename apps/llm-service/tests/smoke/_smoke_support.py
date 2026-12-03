@@ -136,9 +136,20 @@ def _unwrap_mcp_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def call_mcp_tool(server: FastMCP, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+def call_mcp_tool(
+    server: FastMCP,
+    name: str,
+    arguments: dict[str, Any] | None = None,
+    *,
+    principal_kind: Any | None = None,
+) -> dict[str, Any]:
     """Invoke a FastMCP tool synchronously and return its JSON dict payload."""
-    result = asyncio.run(server.call_tool(name, arguments or {}))
+    from llm_service.mcp_auth import bind_mcp_principal_kind
+    from truealpha_runtime.access import PrincipalKind
+
+    kind = principal_kind if principal_kind is not None else PrincipalKind.ADMINISTRATOR
+    with bind_mcp_principal_kind(kind):
+        result = asyncio.run(server.call_tool(name, arguments or {}))
     if isinstance(result, tuple) and len(result) >= 2:
         content, structured = result[0], result[1]
         if isinstance(structured, dict):

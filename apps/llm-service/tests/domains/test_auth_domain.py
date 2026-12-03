@@ -105,11 +105,21 @@ def test_auth_login_session_logout_and_rate_limiter(monkeypatch: pytest.MonkeyPa
 
 
 def test_mcp_access_context_and_reenterable_lifespan(monkeypatch: pytest.MonkeyPatch) -> None:
-    ctx = auth_service.resolve_mcp_access_context()
+    from llm_service.mcp_auth import bind_mcp_principal_kind
+
+    with pytest.raises(PermissionError, match="unauthenticated MCP context"):
+        auth_service.resolve_mcp_access_context()
+    with bind_mcp_principal_kind(PrincipalKind.ADMINISTRATOR):
+        ctx = auth_service.resolve_mcp_access_context()
     assert ctx.authentication_method is AuthenticationMethod.DELEGATED_MCP
     assert ctx.principal_kind is PrincipalKind.ADMINISTRATOR
     assert ctx.principal_id == "principal:owner"
     assert ctx.delegated_by_service_principal_id == "principal:llm-service-mcp"
+    with bind_mcp_principal_kind(PrincipalKind.MEMBER):
+        ro_ctx = auth_service.resolve_mcp_access_context()
+    assert ro_ctx.authentication_method is AuthenticationMethod.DELEGATED_MCP
+    assert ro_ctx.principal_kind is PrincipalKind.MEMBER
+    assert ro_ctx.principal_id == "principal:mcp-readonly"
 
     monkeypatch.setattr(main_mod, "refuse_to_boot_on_a_missing_environment", lambda: None)
     monkeypatch.setattr(main_mod.settings, "mcp_bearer_token", SecretStr("mcp-lifespan-secret"))

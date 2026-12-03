@@ -32,7 +32,7 @@ export default async function RankingsPage({ searchParams }: { searchParams: Pro
       ? strategyUniverses
       : UNIVERSES.filter((u) => !u.roles.includes("sentinel") && u.scheduled_somewhere).map((u) => u.key);
   const universe = params.universe || universesWithRole("strategy")[0] || universes[0] || "all";
-  const { data, error } = await loadAuthed("/research/rankings", (opts) => api.getRankings({ cutoff: params.cutoff, universe, convention }, opts));
+  const { data, error, principal } = await loadAuthed("/research/rankings", (opts) => api.getRankings({ cutoff: params.cutoff, universe, convention }, opts));
   const rows = data?.rows ?? [];
   const basisLabel = valuationBasisLabel(rows.find((r) => r.valuation_basis)?.valuation_basis);
   const headers = ["Rank", "Issuer", "Tier", "Current P/S", `Current ${basisLabel}`, `Target ${basisLabel}`, `Valuation gap (${basisLabel})`, "GPPE (uniform)", "GPPE (banking)", "GPPE (opfin)", "Employees", `PEG (${PEG_CONVENTION_LABELS[convention]})`, "PEG rank", "Confidence", "Availability", "Inputs"];
@@ -54,7 +54,12 @@ export default async function RankingsPage({ searchParams }: { searchParams: Pro
               governed={data.governed}
             />
           )}
-          <CardExportButton cutoff={data?.cutoff_at ?? undefined} convention={convention} universe={universe} />
+          <CardExportButton
+            cutoff={data?.cutoff_at ?? undefined}
+            convention={convention}
+            universe={universe}
+            isAdmin={principal?.principalKind === "administrator"}
+          />
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-4 text-xs">

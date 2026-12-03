@@ -225,6 +225,7 @@ def test_backtest_trigger_endpoint_requires_admin_and_inserts_into_pipeline_trig
         app.dependency_overrides.clear()
     assert denied.status_code == 403
 
+    app.dependency_overrides[_deps.require_principal] = lambda: admin
     app.dependency_overrides[_deps.require_admin] = lambda: admin
     try:
         resp = TestClient(app).post(
@@ -636,6 +637,7 @@ def test_card_materialize_endpoint_requires_admin_and_inserts_trigger_request(
         app.dependency_overrides.clear()
     assert denied.status_code == 403
 
+    app.dependency_overrides[_deps.require_principal] = lambda: admin
     app.dependency_overrides[_deps.require_admin] = lambda: admin
     try:
         resp = TestClient(app).post(

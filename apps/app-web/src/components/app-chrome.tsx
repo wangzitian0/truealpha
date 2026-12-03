@@ -4,7 +4,12 @@ import { SignOutButton } from "@/components/sign-out-button";
 import { getServerPrincipal } from "@/server/auth/request-context";
 
 export async function AppChrome() {
-  const principal = await getServerPrincipal();
+  let principal = null;
+  try {
+    principal = await getServerPrincipal();
+  } catch {
+    return null;
+  }
   if (!principal) return null;
   const isAdministrator = principal.principalKind === "administrator";
 

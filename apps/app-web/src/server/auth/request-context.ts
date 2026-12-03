@@ -1,7 +1,7 @@
 import { cache } from "react";
 import { cookies, headers } from "next/headers";
 import type { RequestOpts } from "@/client/api";
-import { resolveSessionPrincipal } from "./session";
+import { SESSION_COOKIE_NAME, resolveSessionPrincipal } from "./session";
 
 export interface ServerPrincipal {
   principalKind: "member" | "administrator" | "service";
@@ -12,12 +12,10 @@ export interface ServerPrincipal {
 export async function getServerRequestOpts(): Promise<RequestOpts> {
   const cookieStore = await cookies();
   const headerStore = await headers();
-  const rawCookies = cookieStore
-    .getAll()
-    .map((c) => `${c.name}=${c.value}`)
-    .join("; ");
+  const sessionCookie = cookieStore.get(SESSION_COOKIE_NAME);
+  const cookieHeader = sessionCookie ? `${SESSION_COOKIE_NAME}=${sessionCookie.value}` : undefined;
   const authorization = headerStore.get("authorization") ?? undefined;
-  return { cookieHeader: rawCookies || undefined, authorization };
+  return { cookieHeader, authorization };
 }
 
 export const getServerPrincipal = cache(async (): Promise<ServerPrincipal | null> => {

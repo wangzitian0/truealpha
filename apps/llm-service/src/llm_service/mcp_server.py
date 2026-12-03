@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
 import psycopg
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict
 from truealpha_runtime.access import PrincipalKind
 from truealpha_runtime.issuer_modules_mart import (
@@ -190,6 +192,7 @@ class LibraryCardExportToolRequest(_ToolModel):
     page: int | None = None
     title: str | None = None
     format: Literal["html", "json"] = "html"
+    persist: bool = False
 
 
 class LibraryDocumentsListToolRequest(_ToolModel):
@@ -213,10 +216,55 @@ class AdminDatahubFactsResponse(BaseModel):
     diff: dict[str, Any]
 
 
-def _require_mcp_admin() -> None:
-    ctx = resolve_mcp_access_context()
-    if ctx.principal_kind is not PrincipalKind.ADMINISTRATOR:
+@dataclass(frozen=True)
+class _ToolPolicy:
+    read_only: bool
+    requires_admin: bool
+    destructive: bool = False
+
+    def annotations(self) -> ToolAnnotations:
+        return ToolAnnotations(readOnlyHint=self.read_only, destructiveHint=self.destructive)
+
+
+_TOOL_POLICIES: dict[str, _ToolPolicy] = {
+    "panel_universes": _ToolPolicy(read_only=True, requires_admin=False),
+    "panel_coverage": _ToolPolicy(read_only=True, requires_admin=False),
+    "panel_macro": _ToolPolicy(read_only=True, requires_admin=False),
+    "strategy_rankings": _ToolPolicy(read_only=True, requires_admin=False),
+    "strategy_backtests": _ToolPolicy(read_only=True, requires_admin=False),
+    "strategy_backtest_detail": _ToolPolicy(read_only=True, requires_admin=False),
+    "strategy_backtest_trigger": _ToolPolicy(read_only=False, requires_admin=True),
+    "entities_holdings": _ToolPolicy(read_only=True, requires_admin=False),
+    "entities_themes": _ToolPolicy(read_only=True, requires_admin=False),
+    "entities_trace": _ToolPolicy(read_only=True, requires_admin=False),
+    "entities_supply_chain": _ToolPolicy(read_only=True, requires_admin=False),
+    "entities_analyst_ratings": _ToolPolicy(read_only=True, requires_admin=False),
+    "entities_detail": _ToolPolicy(read_only=True, requires_admin=False),
+    "library_report": _ToolPolicy(read_only=True, requires_admin=False),
+    "library_card_export": _ToolPolicy(read_only=True, requires_admin=False),
+    "library_documents_list": _ToolPolicy(read_only=True, requires_admin=False),
+    "library_document_create": _ToolPolicy(read_only=False, requires_admin=False),
+    "library_document_detail": _ToolPolicy(read_only=True, requires_admin=False),
+    "admin_ops_snapshot": _ToolPolicy(read_only=True, requires_admin=True),
+    "admin_datahub_facts": _ToolPolicy(read_only=True, requires_admin=True),
+}
+
+
+def _authorize_mcp_tool(name: str, arguments: dict[str, Any] | None, principal_kind: PrincipalKind | None) -> None:
+    if principal_kind is None:
+        raise ToolError("authentication required")
+    policy = _TOOL_POLICIES.get(name)
+    if policy is None:
+        raise ToolError(f"tool {name!r} has no declared access policy")
+    if policy.requires_admin and principal_kind is not PrincipalKind.ADMINISTRATOR:
         raise ToolError("administrator principal required")
+    if not policy.read_only and principal_kind is not PrincipalKind.ADMINISTRATOR:
+        raise ToolError("read-only MCP token cannot invoke mutating tool")
+    if name == "library_card_export" and isinstance(arguments, dict):
+        nested = arguments.get("request")
+        req_payload = nested if isinstance(nested, dict) else arguments
+        if bool(req_payload.get("persist")) and principal_kind is not PrincipalKind.ADMINISTRATOR:
+            raise ToolError("read-only MCP token cannot persist card exports")
 
 
 class _AuditedFastMCP(FastMCP):
@@ -231,14 +279,14 @@ class _AuditedFastMCP(FastMCP):
         return current_mcp_principal_kind()
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
-        from datetime import UTC
-
         started = datetime.now(UTC)
         outcome = "error"
         principal_kind = self._request_principal_kind()
         with bind_mcp_principal_kind(principal_kind):
-            principal_id = resolve_mcp_access_context().principal_id
+            principal_id = "unauthenticated"
             try:
+                _authorize_mcp_tool(name, arguments, principal_kind)
+                principal_id = resolve_mcp_access_context().principal_id
                 result = await super().call_tool(name, arguments)
                 outcome = "ok"
                 return result
@@ -359,6 +407,7 @@ def build_mcp_server(
     @server.tool(
         name="panel_universes",
         description="Read governed universe ruleset heads, history, and constituent members.",
+        annotations=_TOOL_POLICIES["panel_universes"].annotations(),
     )
     def panel_universes() -> UniverseOverviewResponse:
         return load_universes_panel()
@@ -366,6 +415,7 @@ def build_mcp_server(
     @server.tool(
         name="panel_coverage",
         description="Read wide-panel input coverage, exclusions, and metric-forest node values at the governed head.",
+        annotations=_TOOL_POLICIES["panel_coverage"].annotations(),
     )
     def panel_coverage(
         request: PanelCoverageToolRequest | None = None,
@@ -399,6 +449,7 @@ def build_mcp_server(
     @server.tool(
         name="panel_macro",
         description="Read U.S. Treasury par yield curve freshness and 12-month macro series history.",
+        annotations=_TOOL_POLICIES["panel_macro"].annotations(),
     )
     def panel_macro() -> MacroPanelResponse:
         return load_macro_curve()
@@ -408,6 +459,7 @@ def build_mcp_server(
     @server.tool(
         name="strategy_rankings",
         description="Read the latest governed strategy rankings and definition review_state from mart.",
+        annotations=_TOOL_POLICIES["strategy_rankings"].annotations(),
     )
     def strategy_rankings(request: StrategyRankingsToolRequest) -> StrategyRunReport | StrategyRunUnavailable:
         return call_strategy_repository(
@@ -421,6 +473,7 @@ def build_mcp_server(
     @server.tool(
         name="strategy_backtests",
         description="List governed backtest execution runs and performance summaries from mart.",
+        annotations=_TOOL_POLICIES["strategy_backtests"].annotations(),
     )
     def strategy_backtests(request: StrategyBacktestsToolRequest) -> dict[str, Any]:
         return active_backtest.get_backtest_report(strategy_key=request.strategy_key, limit=request.limit)
@@ -428,6 +481,7 @@ def build_mcp_server(
     @server.tool(
         name="strategy_backtest_detail",
         description="Read a governed backtest run's valuations, trades, and stored limitations from mart.",
+        annotations=_TOOL_POLICIES["strategy_backtest_detail"].annotations(),
     )
     def strategy_backtest_detail(request: StrategyBacktestDetailToolRequest) -> dict[str, Any]:
         return active_backtest.get_backtest_report(run_id=request.run_id)
@@ -435,9 +489,9 @@ def build_mcp_server(
     @server.tool(
         name="strategy_backtest_trigger",
         description="Queue a governed nightly backtest pipeline execution via ops.pipeline_trigger_requests.",
+        annotations=_TOOL_POLICIES["strategy_backtest_trigger"].annotations(),
     )
     def strategy_backtest_trigger(request: StrategyBacktestTriggerToolRequest) -> TriggerBacktestResponse:
-        _require_mcp_admin()
         return trigger_backtest_run(
             MCP_OWNER_PRINCIPAL_ID,
             TriggerBacktestRequest(
@@ -456,6 +510,7 @@ def build_mcp_server(
     @server.tool(
         name="entities_holdings",
         description="Read an ETF virtual-company consolidation profile and holdings valuation from mart.",
+        annotations=_TOOL_POLICIES["entities_holdings"].annotations(),
     )
     def entities_holdings(request: EntitiesHoldingsToolRequest) -> dict[str, Any]:
         if etf_profile_reader is not None:
@@ -465,6 +520,7 @@ def build_mcp_server(
     @server.tool(
         name="entities_themes",
         description="Read the theme purity leaderboard ranking the purest issuers under a thematic definition.",
+        annotations=_TOOL_POLICIES["entities_themes"].annotations(),
     )
     def entities_themes(request: EntitiesThemesToolRequest) -> dict[str, Any]:
         if theme_purity_reader is not None:
@@ -474,6 +530,7 @@ def build_mcp_server(
     @server.tool(
         name="entities_trace",
         description="Resolve a strategy decision output to its mart.metric_node_values and source lineage.",
+        annotations=_TOOL_POLICIES["entities_trace"].annotations(),
     )
     def entities_trace(request: EntitiesTraceToolRequest) -> TraceResponse:
         return get_trace(resolve_mcp_access_context(), issuer_id=request.issuer_id, cutoff=request.cutoff)
@@ -481,6 +538,7 @@ def build_mcp_server(
     @server.tool(
         name="entities_supply_chain",
         description="Read module 3 supply-chain exposure of an issuer from the governed head in mart.served_head.",
+        annotations=_TOOL_POLICIES["entities_supply_chain"].annotations(),
     )
     def entities_supply_chain(
         request: EntitiesIssuerModuleToolRequest,
@@ -496,6 +554,7 @@ def build_mcp_server(
     @server.tool(
         name="entities_analyst_ratings",
         description="Read module 4 analyst consensus of an issuer from the governed head in mart.served_head.",
+        annotations=_TOOL_POLICIES["entities_analyst_ratings"].annotations(),
     )
     def entities_analyst_ratings(request: EntitiesIssuerModuleToolRequest) -> AnalystRatings | IssuerModuleUnavailable:
         return _handle_issuer_module(
@@ -509,6 +568,7 @@ def build_mcp_server(
     @server.tool(
         name="entities_detail",
         description="Read an issuer's 360 profile across GPPE, valuation tier, valuation gap, PEG, and theme purity.",
+        annotations=_TOOL_POLICIES["entities_detail"].annotations(),
     )
     def entities_detail(request: EntitiesDetailToolRequest) -> dict[str, Any]:
         if company_profile_reader is not None:
@@ -520,6 +580,7 @@ def build_mcp_server(
     @server.tool(
         name="library_report",
         description="Assemble a deterministic research report (JSON or Markdown) over mart outputs.",
+        annotations=_TOOL_POLICIES["library_report"].annotations(),
     )
     def library_report(request: LibraryReportToolRequest) -> LibraryReportResponse:
         return build_library_report(
@@ -537,6 +598,7 @@ def build_mcp_server(
     @server.tool(
         name="library_card_export",
         description="Render a versioned 1080x1440 research card via the unified OpenAPI/MCP card service.",
+        annotations=_TOOL_POLICIES["library_card_export"].annotations(),
     )
     def library_card_export(request: LibraryCardExportToolRequest) -> ResearchCard:
         report_req = _card_report_request(request)
@@ -550,7 +612,7 @@ def build_mcp_server(
                 page=request.page,
                 title=request.title,
                 format=request.format,
-                persist=getattr(active_research, "_database_url", None) is not None and request.format == "html",
+                persist=getattr(active_research, "_database_url", None) is not None and request.persist,
             ),
             research_repo=active_research,
             report_request=report_req,
@@ -562,6 +624,7 @@ def build_mcp_server(
     @server.tool(
         name="library_documents_list",
         description="List owner-scoped research documents and archived cards from app.research_documents.",
+        annotations=_TOOL_POLICIES["library_documents_list"].annotations(),
     )
     def library_documents_list(request: LibraryDocumentsListToolRequest | None = None) -> DocumentListResponse:
         req = request or LibraryDocumentsListToolRequest()
@@ -575,6 +638,7 @@ def build_mcp_server(
     @server.tool(
         name="library_document_create",
         description="Persist an owner-scoped research document revision in app.research_documents and S3.",
+        annotations=_TOOL_POLICIES["library_document_create"].annotations(),
     )
     def library_document_create(request: LibraryDocumentCreateToolRequest) -> CreateDocumentResponse:
         return create_document(
@@ -587,6 +651,7 @@ def build_mcp_server(
     @server.tool(
         name="library_document_detail",
         description="Read an owner-scoped research document's revisions and latest content.",
+        annotations=_TOOL_POLICIES["library_document_detail"].annotations(),
     )
     def library_document_detail(request: LibraryDocumentDetailToolRequest) -> DocumentDetailResponse | None:
         return get_document_detail(resolve_mcp_access_context(), document_id=request.document_id)
@@ -594,17 +659,17 @@ def build_mcp_server(
     @server.tool(
         name="admin_ops_snapshot",
         description="Read operational Dagster run status, dependency health, served heads, and nightly verdicts.",
+        annotations=_TOOL_POLICIES["admin_ops_snapshot"].annotations(),
     )
     def admin_ops_snapshot() -> OpsOverviewResponse:
-        _require_mcp_admin()
         return get_ops_overview()
 
     @server.tool(
         name="admin_datahub_facts",
         description="Read full DataHub telemetry, oracle outcomes, quotas, invariants, and per-run deltas.",
+        annotations=_TOOL_POLICIES["admin_datahub_facts"].annotations(),
     )
     def admin_datahub_facts() -> AdminDatahubFactsResponse:
-        _require_mcp_admin()
         stats = get_datahub_stats()
         return AdminDatahubFactsResponse(facts=stats, diff=build_datahub_fact_diff(stats))
 

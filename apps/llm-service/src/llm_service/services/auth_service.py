@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import hmac
 import threading
 import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Literal
 
 import bcrypt
 import jwt
@@ -17,7 +15,7 @@ from pydantic import BaseModel
 from truealpha_runtime.access import AccessContext, AuthenticationMethod, PrincipalKind
 
 from llm_service.config import settings
-from llm_service.mcp_auth import current_mcp_principal_kind
+from llm_service.mcp_auth import current_mcp_principal_kind, token_matches
 from llm_service.services._db import with_app_runtime
 
 SESSION_COOKIE_NAME = "truealpha_session"
@@ -34,15 +32,16 @@ _DUMMY_BCRYPT_HASH = bcrypt.hashpw(b"timing-equalizer-secret", bcrypt.gensalt(ro
 class PrincipalRecord(BaseModel):
     principal_id: str
     tenant_id: str
-    principal_kind: Literal["member", "administrator", "service"]
+    principal_kind: PrincipalKind
     email: str | None = None
+    authentication_method: AuthenticationMethod = AuthenticationMethod.BROWSER_SESSION
 
 
 class SessionResponse(BaseModel):
     authenticated: bool
     principal_id: str | None = None
     tenant_id: str | None = None
-    principal_kind: Literal["member", "administrator", "service"] | None = None
+    principal_kind: PrincipalKind | None = None
 
 
 class LoginRequest(BaseModel):
@@ -54,7 +53,7 @@ class LoginResponse(BaseModel):
     ok: bool = True
     principal_id: str
     tenant_id: str
-    principal_kind: Literal["member", "administrator", "service"]
+    principal_kind: PrincipalKind
 
 
 class LogoutResponse(BaseModel):
@@ -64,25 +63,51 @@ class LogoutResponse(BaseModel):
 class LoginRateLimiter:
     """Per-key sliding-window attempt limiter backed by `infra2_sdk.service.RateLimitWindow`."""
 
-    def __init__(self, max_attempts: int = 10, window_seconds: int = 300, *, now: Callable[[], float] | None = None):
+    def __init__(
+        self,
+        max_attempts: int = 10,
+        window_seconds: int = 300,
+        *,
+        max_keys: int = 10_000,
+        now: Callable[[], float] | None = None,
+    ):
         self._limit = max_attempts
         self._window_seconds = window_seconds
+        self._max_keys = max(1, max_keys)
         self._clock = now or time.monotonic
         self._buckets: dict[str, RateLimitWindow] = {}
+        self._last_seen: dict[str, float] = {}
         self._lock = threading.Lock()
 
+    def _evict_if_full(self, current: float, incoming_key: str) -> None:
+        if incoming_key in self._buckets or len(self._buckets) < self._max_keys:
+            return
+        cutoff = current - self._window_seconds
+        expired = [k for k, seen_at in self._last_seen.items() if seen_at < cutoff]
+        for k in expired:
+            self._buckets.pop(k, None)
+            self._last_seen.pop(k, None)
+        while len(self._buckets) >= self._max_keys and self._last_seen:
+            oldest_key = min(self._last_seen, key=lambda k: self._last_seen[k])
+            self._buckets.pop(oldest_key, None)
+            self._last_seen.pop(oldest_key, None)
+
     def attempt(self, key: str) -> bool:
+        current = self._clock()
         with self._lock:
+            self._evict_if_full(current, key)
             bucket = self._buckets.get(key)
             if bucket is None:
                 bucket = RateLimitWindow(self._limit, self._window_seconds, clock=self._clock)
                 self._buckets[key] = bucket
+            self._last_seen[key] = current
         allowed, _ = bucket.acquire()
         return allowed
 
     def reset(self) -> None:
         with self._lock:
             self._buckets.clear()
+            self._last_seen.clear()
 
 
 login_rate_limiter = LoginRateLimiter(10, 5 * 60)
@@ -203,12 +228,14 @@ def _lookup_principal(principal_id: str, tenant_id: str) -> PrincipalRecord | No
         if not row:
             return None
         kind = str(row["principal_kind"])
-        if kind not in {"member", "administrator", "service"}:
+        try:
+            parsed_kind = PrincipalKind(kind)
+        except ValueError:
             return None
         return PrincipalRecord(
             principal_id=str(row["principal_id"]),
             tenant_id=str(row["tenant_id"]),
-            principal_kind=kind,  # type: ignore[arg-type]
+            principal_kind=parsed_kind,
         )
 
     return with_app_runtime(_q)
@@ -235,12 +262,13 @@ def authenticate_login(
         verify_password(password, _DUMMY_BCRYPT_HASH)
         raise InvalidCredentialsError("invalid_credentials")
     principal_id, tenant_id, kind, hashed = row
-    if not verify_password(password, hashed) or kind not in {"member", "administrator", "service"}:
+    valid_kinds = {member.value for member in PrincipalKind}
+    if not verify_password(password, hashed) or kind not in valid_kinds:
         raise InvalidCredentialsError("invalid_credentials")
     record = PrincipalRecord(
         principal_id=principal_id,
         tenant_id=tenant_id,
-        principal_kind=kind,  # type: ignore[arg-type]
+        principal_kind=PrincipalKind(kind),
         email=email_norm,
     )
     secret = resolve_signing_secret()
@@ -249,28 +277,32 @@ def authenticate_login(
 
 
 def resolve_principal_from_token(token: str | None, *, bearer_token: str | None = None) -> PrincipalRecord | None:
-    """Resolve active principal from session cookie JWT or static MCP service bearer tokens."""
-    configured_bearer = settings.mcp_bearer_token.get_secret_value() if settings.mcp_bearer_token else ""
-    if bearer_token and configured_bearer and hmac.compare_digest(bearer_token, configured_bearer):
-        return PrincipalRecord(
-            principal_id=MCP_OWNER_PRINCIPAL_ID,
-            tenant_id=MCP_SERVICE_TENANT_ID,
-            principal_kind="administrator",
-        )
-    configured_readonly = settings.mcp_readonly_token.get_secret_value() if settings.mcp_readonly_token else ""
-    if bearer_token and configured_readonly and hmac.compare_digest(bearer_token, configured_readonly):
-        return PrincipalRecord(
-            principal_id=MCP_READONLY_PRINCIPAL_ID,
-            tenant_id=MCP_SERVICE_TENANT_ID,
-            principal_kind="member",
-        )
-    if not token:
+    """Resolve active principal from static MCP bearer tokens or session cookie JWT."""
+    if bearer_token is not None:
+        if token_matches(bearer_token, settings.mcp_bearer_token):
+            return PrincipalRecord(
+                principal_id=MCP_OWNER_PRINCIPAL_ID,
+                tenant_id=MCP_SERVICE_TENANT_ID,
+                principal_kind=PrincipalKind.ADMINISTRATOR,
+                authentication_method=AuthenticationMethod.DELEGATED_MCP,
+            )
+        if token_matches(bearer_token, settings.mcp_readonly_token):
+            return PrincipalRecord(
+                principal_id=MCP_READONLY_PRINCIPAL_ID,
+                tenant_id=MCP_SERVICE_TENANT_ID,
+                principal_kind=PrincipalKind.MEMBER,
+                authentication_method=AuthenticationMethod.DELEGATED_MCP,
+            )
+        jwt_candidate: str | None = bearer_token
+    else:
+        jwt_candidate = token
+    if not jwt_candidate:
         return None
     try:
         secret = resolve_signing_secret()
     except AuthConfigurationError:
         return None
-    claims = verify_session_token(token, secret=secret)
+    claims = verify_session_token(jwt_candidate, secret=secret)
     if claims is None:
         return None
     principal_id, tenant_id = claims
@@ -278,29 +310,32 @@ def resolve_principal_from_token(token: str | None, *, bearer_token: str | None 
 
 
 def access_context_for(principal: PrincipalRecord) -> AccessContext:
-    kind_map = {
-        "member": PrincipalKind.MEMBER,
-        "administrator": PrincipalKind.ADMINISTRATOR,
-        "service": PrincipalKind.SERVICE,
-    }
     now = datetime.now(UTC)
+    delegated = principal.authentication_method in {
+        AuthenticationMethod.DELEGATED_MCP,
+        AuthenticationMethod.DELEGATED_MCP_OAUTH,
+    }
     return AccessContext(
         context_id=f"ctx:web:{uuid.uuid4().hex}",
         principal_id=principal.principal_id,
         tenant_id=principal.tenant_id,
         session_id=f"sess:web:{uuid.uuid4().hex}",
-        principal_kind=kind_map[principal.principal_kind],
-        authentication_method=AuthenticationMethod.BROWSER_SESSION,
+        principal_kind=principal.principal_kind,
+        authentication_method=principal.authentication_method,
         issued_at=now,
         expires_at=now + timedelta(minutes=settings.access_token_expire_minutes),
+        delegated_by_service_principal_id=MCP_SERVICE_PRINCIPAL_ID if delegated else None,
+        delegation_id=MCP_DELEGATION_ID if delegated else None,
     )
 
 
 def resolve_mcp_access_context() -> AccessContext:
-    """Build the delegated AccessContext honoring the bound MCP bearer tier (Q03)."""
+    """Build the delegated AccessContext honoring the bound MCP bearer tier; fail closed if unbound."""
+    kind = current_mcp_principal_kind()
+    if kind is None:
+        raise PermissionError("unauthenticated MCP context: principal kind is not bound")
     issued_at = datetime.now(UTC)
     stamp = issued_at.timestamp()
-    kind = current_mcp_principal_kind() or PrincipalKind.ADMINISTRATOR
     is_admin = kind is PrincipalKind.ADMINISTRATOR
     principal_id = MCP_OWNER_PRINCIPAL_ID if is_admin else MCP_READONLY_PRINCIPAL_ID
     ctx_prefix = "mcp-owner" if is_admin else "mcp-readonly"

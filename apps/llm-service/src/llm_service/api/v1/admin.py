@@ -21,11 +21,11 @@ from llm_service.services.admin_service import (
 )
 from llm_service.services.auth_service import PrincipalRecord
 
-router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
+router = APIRouter(prefix="/api/v1/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
 
 @router.get("/ops", response_model=OpsOverviewResponse, operation_id="admin_ops_overview")
-def ops_overview(_admin: PrincipalRecord = Depends(require_admin)) -> OpsOverviewResponse:
+def ops_overview() -> OpsOverviewResponse:
     return get_ops_overview()
 
 
@@ -46,12 +46,12 @@ def pipeline_trigger(
 
 
 @router.get("/datahub", response_model=DatahubStatsResponse, operation_id="admin_datahub_stats")
-def datahub_stats(_admin: PrincipalRecord = Depends(require_admin)) -> DatahubStatsResponse:
+def datahub_stats() -> DatahubStatsResponse:
     return get_datahub_stats()
 
 
 @router.get("/settings", response_model=AdminSettingsResponse, operation_id="admin_settings")
-def admin_settings(_admin: PrincipalRecord = Depends(require_admin)) -> AdminSettingsResponse:
+def admin_settings() -> AdminSettingsResponse:
     return get_admin_settings()
 
 

@@ -23,9 +23,6 @@ router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
 
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for") or ""
-    if forwarded:
-        return forwarded.split(",")[0].strip() or "unknown"
     return request.client.host if request.client else "unknown"
 
 
