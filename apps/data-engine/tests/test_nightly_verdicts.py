@@ -273,7 +273,7 @@ def test_a_violated_invariant_is_a_red_verdict_without_failing_the_dagster_run(m
 
 def test_output_invariants_requires_coverage_on_empty_population(monkeypatch, written) -> None:
     """#1949: scheduled output_invariants passes --require-coverage so 0-row critical invariants record red."""
-    from truealpha_tools import output_invariants
+    from data_engine.quality import output_invariants
 
     empty_critical = output_invariants.Invariant(
         id="empty-critical",

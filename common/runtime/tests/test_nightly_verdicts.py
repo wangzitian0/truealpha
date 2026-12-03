@@ -1003,28 +1003,22 @@ def test_the_surface_proof_fails_closed_when_the_served_head_is_unreadable(monke
 
 
 def test_nightly_verdicts_default_http_get_sends_ops_user_agent(monkeypatch: pytest.MonkeyPatch) -> None:
-    import urllib.request
+    import httpx
 
     captured_headers: list[dict[str, str]] = []
 
     class _Resp:
-        status = 200
+        status_code = 200
+        content = b'{"status":"ok"}'
 
-        def read(self) -> bytes:
-            return b'{"status":"ok"}'
-
-        def __enter__(self) -> _Resp:
-            return self
-
-        def __exit__(self, *_a: object) -> None:
-            return None
-
-    def _fake_urlopen(req: urllib.request.Request, timeout: float = 0.0) -> _Resp:
-        del timeout
-        captured_headers.append({k.lower(): v for k, v in req.header_items()})
+    def _fake_get(
+        url: str, *, headers: dict[str, str] | None = None, timeout: float = 0.0, follow_redirects: bool = True
+    ) -> _Resp:
+        del url, timeout, follow_redirects
+        captured_headers.append({k.lower(): v for k, v in (headers or {}).items()})
         return _Resp()
 
-    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(httpx, "get", _fake_get)
     nv_status, nv_body = _module._default_http_get("https://truealpha-staging.example.test/api/health")
     assert nv_status == 200 and "ok" in nv_body
     assert captured_headers[0]["user-agent"] == "truealpha-ops-audit/1.0"

@@ -18,9 +18,9 @@ from decimal import Decimal
 
 import psycopg
 import pytest
+from data_engine.quality import output_invariants as _module
 from psycopg.types.json import Jsonb
 from truealpha_runtime.testing import isolated_test_database
-from truealpha_tools import output_invariants as _module
 
 pytestmark = pytest.mark.deps
 

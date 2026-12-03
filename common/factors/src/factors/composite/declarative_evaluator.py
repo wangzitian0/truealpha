@@ -1,20 +1,28 @@
-"""Allow-listed declarative wide-panel strategy evaluator (#1996)."""
+"""Allow-listed declarative wide-panel strategy evaluator (#1996, #1742)."""
 
 from __future__ import annotations
 
 import operator
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
-from decimal import ROUND_HALF_EVEN, Decimal
+from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
+from truealpha_contracts.metrics import UnitFamily
 from truealpha_contracts.strategy import (
     DeclarativePanelStrategyDefinition,
     GoldenDecisionOutcome,
 )
 
-from factors.composite.strategy_evaluator import IssuerInput, LookAheadError
+from factors.composite._evaluation_core import (
+    IssuerInput,
+    assert_no_lookahead,
+    equal_weight_allocation,
+    has_stale_period,
+    has_stale_required_input,
+)
+from factors.measure import Measure, Money, UnitMismatchError, times
 from factors.panel import (
     PANEL_EXPRESSIONS,
     PANEL_METRICS,
@@ -50,45 +58,91 @@ class DeclarativeDecision:
     target_weight: Decimal | None = None
 
 
-def _input_lookup(issuer: IssuerInput, col: str) -> tuple[Decimal, Decimal] | None:
+def _resolve_panel_input_key(col: str, mapping: Mapping[str, Any]) -> str:
+    for candidate_key in _PANEL_KEY_TO_INPUT.get(col, (col,)):
+        if candidate_key in mapping:
+            return candidate_key
+    return col
+
+
+def _input_record(issuer: IssuerInput, col: str) -> tuple[Measure, Decimal] | None:
     for candidate_key in _PANEL_KEY_TO_INPUT.get(col, (col,)):
         if candidate_key in issuer.records:
-            measure, conf = issuer.records[candidate_key]
-            val = measure.value if hasattr(measure, "value") else Decimal(measure)
-            return val, conf
+            return issuer.records[candidate_key]  # type: ignore[return-value]
     return None
+
+
+def _leaf_columns_for_metric(metric_key: str, issuer_class: IssuerClass) -> tuple[str, ...]:
+    spec = PANEL_METRICS.get(metric_key)
+    expr = spec.expr_for(issuer_class) if spec is not None else PANEL_EXPRESSIONS.get(metric_key)
+    if expr is None:
+        return (metric_key,)
+    cols: list[str] = []
+    for col in leaf_consumed_columns(metric_key, issuer_class=issuer_class):
+        if col == "risk_free_rate":
+            continue
+        col_spec = PANEL_METRICS.get(col)
+        if col_spec is not None and col_spec.applicability and issuer_class not in col_spec.applicability:
+            continue
+        if col not in cols:
+            cols.append(col)
+    return tuple(cols)
+
+
+def _positive_columns_for_metric(metric_key: str) -> frozenset[str]:
+    if metric_key.startswith("gppe_"):
+        return frozenset({"employees_total"})
+    if metric_key == "price_to_sales":
+        return frozenset({"price", "shares_outstanding", "revenue"})
+    if metric_key == "price_to_gross_profit":
+        return frozenset({"price", "shares_outstanding", "gross_profit"})
+    return frozenset()
+
+
+def _validate_units(measures_by_col: Mapping[str, Measure]) -> None:
+    currencies: set[str] = set()
+    for col, measure in measures_by_col.items():
+        spec = PANEL_METRICS.get(col)
+        if spec is not None and spec.unit is UnitFamily.CURRENCY:
+            if not isinstance(measure.unit, Money):
+                raise UnitMismatchError("unit_mismatch")
+            currencies.add(measure.unit.currency)
+    if len(currencies) > 1:
+        raise UnitMismatchError("unit_mismatch")
+    if "price" in measures_by_col and "shares_outstanding" in measures_by_col:
+        market_cap = times(measures_by_col["price"], measures_by_col["shares_outstanding"])
+        assert isinstance(market_cap.unit, Money)
+        if currencies and market_cap.unit.currency not in currencies:
+            raise UnitMismatchError("unit_mismatch")
 
 
 def _evaluate_panel_metric(
     issuer: IssuerInput,
     metric_key: str,
     *,
+    issuer_class: IssuerClass,
     risk_free_rate: Decimal,
 ) -> tuple[Decimal | None, Decimal | None]:
-    issuer_class = issuer.issuer_class or IssuerClass.NON_FINANCIAL
     spec = PANEL_METRICS.get(metric_key)
     expr = spec.expr_for(issuer_class) if spec is not None else PANEL_EXPRESSIONS.get(metric_key)
     if expr is None:
-        found = _input_lookup(issuer, metric_key)
-        return (found[0], found[1]) if found is not None else (None, None)
+        found = _input_record(issuer, metric_key)
+        return (found[0].value, found[1]) if found is not None else (None, None)
 
-    leaf_cols = leaf_consumed_columns(metric_key, issuer_class=issuer_class)
+    leaf_cols = _leaf_columns_for_metric(metric_key, issuer_class)
     row_inputs: dict[str, Any] = {}
     confs: list[Decimal] = []
     for col in leaf_cols:
-        if col == "risk_free_rate":
-            row_inputs["risk_free_rate"] = risk_free_rate
-            continue
         col_spec = PANEL_METRICS.get(col)
-        if col_spec is not None and col_spec.applicability and issuer_class not in col_spec.applicability:
-            continue
-        found = _input_lookup(issuer, col)
+        found = _input_record(issuer, col)
         if found is None:
             if col_spec is not None and col_spec.default_when_missing is not None:
                 row_inputs[col] = col_spec.default_when_missing
             continue
-        row_inputs[col] = found[0]
+        row_inputs[col] = found[0].value
         confs.append(found[1])
+    if any(col == "risk_free_rate" for col in leaf_consumed_columns(metric_key, issuer_class=issuer_class)):
+        row_inputs["risk_free_rate"] = risk_free_rate
 
     val = evaluate_panel_expression_decimal(expr, row_inputs, issuer_class=issuer_class)
     if val is None or not confs:
@@ -105,24 +159,78 @@ def evaluate_declarative_cutoff(
 ) -> list[DeclarativeDecision]:
     """Evaluate an allow-listed declarative strategy over wide-panel inputs at `cutoff_at`."""
     needed_metrics = tuple(dict.fromkeys([definition.rank_metric, *(f.metric for f in definition.filters)]))
+    maximum_age = timedelta(days=definition.maximum_input_age_days)
     interim: list[tuple[IssuerInput, Decimal | None, Decimal | None, str | None]] = []
 
     for issuer in inputs:
-        for key, knowable in issuer.knowable_at.items():
-            if knowable > cutoff_at:
-                raise LookAheadError(
-                    f"{issuer.issuer_id}: input {key!r} has knowable_at {knowable.isoformat()} > cutoff {cutoff_at.isoformat()}"
-                )
+        assert_no_lookahead(issuer, as_of=cutoff_at)
+        if issuer.issuer_class is None:
+            interim.append((issuer, None, None, "missing_issuer_class"))
+            continue
+
+        issuer_class = issuer.issuer_class
+        required_present_cols: list[str] = []
+        measures_by_col: dict[str, Measure] = {}
+        exclusion: str | None = None
+
+        for mkey in needed_metrics:
+            pos_cols = _positive_columns_for_metric(mkey)
+            for col in _leaf_columns_for_metric(mkey, issuer_class):
+                found = _input_record(issuer, col)
+                if found is None:
+                    col_spec = PANEL_METRICS.get(col)
+                    if col_spec is not None and col_spec.default_when_missing is not None:
+                        continue
+                    exclusion = f"missing:{mkey}"
+                    break
+                measure, _conf = found
+                if col not in required_present_cols:
+                    required_present_cols.append(col)
+                    measures_by_col[col] = measure
+                if col in pos_cols and measure.value <= 0:
+                    exclusion = f"nonpositive:{col}"
+                    break
+            if exclusion is not None:
+                break
+
+        if exclusion is None:
+            if has_stale_required_input(
+                issuer,
+                required_present_cols,
+                as_of=cutoff_at,
+                maximum_age=maximum_age,
+                resolve_key=_resolve_panel_input_key,
+            ):
+                exclusion = "stale_required_input"
+            elif has_stale_period(
+                issuer,
+                required_present_cols,
+                as_of=cutoff_at,
+                maximum_age=maximum_age,
+                resolve_key=_resolve_panel_input_key,
+            ):
+                exclusion = "stale_period"
+            else:
+                try:
+                    _validate_units(measures_by_col)
+                except UnitMismatchError as exc:
+                    exclusion = exc.reason
+
         values: dict[str, Decimal] = {}
         metric_confs: list[Decimal] = []
-        exclusion: str | None = None
-        for mkey in needed_metrics:
-            mval, mconf = _evaluate_panel_metric(issuer, mkey, risk_free_rate=risk_free_rate)
-            if mval is None or mconf is None:
-                exclusion = f"missing:{mkey}"
-                break
-            values[mkey] = mval
-            metric_confs.append(mconf)
+        if exclusion is None:
+            for mkey in needed_metrics:
+                mval, mconf = _evaluate_panel_metric(
+                    issuer,
+                    mkey,
+                    issuer_class=issuer_class,
+                    risk_free_rate=risk_free_rate,
+                )
+                if mval is None or mconf is None:
+                    exclusion = f"missing:{mkey}"
+                    break
+                values[mkey] = mval
+                metric_confs.append(mconf)
 
         overall_conf = min(metric_confs) if metric_confs else None
         if exclusion is None and definition.min_confidence is not None:
@@ -146,11 +254,9 @@ def evaluate_declarative_cutoff(
     )
 
     n_selected = min(len(eligible_items), definition.selection_count)
-    quantum = Decimal(1).scaleb(-definition.sizing.quantization.decimal_places)
-    weight_each = (
-        (Decimal(1) / Decimal(n_selected)).quantize(quantum, ROUND_HALF_EVEN) if n_selected > 0 else Decimal(0)
-    )
-    selected_ids = {item[0].issuer_id: pos for pos, item in enumerate(eligible_items[:n_selected], start=1)}
+    selected_ids = [item[0].issuer_id for item in eligible_items[:n_selected]]
+    weights = equal_weight_allocation(selected_ids, definition.sizing.quantization) if selected_ids else {}
+    selected_ranks = {iid: pos for pos, iid in enumerate(selected_ids, start=1)}
     ranked_ids = {item[0].issuer_id: pos for pos, item in enumerate(eligible_items, start=1)}
 
     decisions: list[DeclarativeDecision] = []
@@ -169,7 +275,7 @@ def evaluate_declarative_cutoff(
             )
             continue
         pos = ranked_ids[iid]
-        if iid in selected_ids:
+        if iid in selected_ranks:
             decisions.append(
                 DeclarativeDecision(
                     issuer_id=iid,
@@ -178,7 +284,7 @@ def evaluate_declarative_cutoff(
                     eligible=True,
                     outcome=GoldenDecisionOutcome.SELECTED,
                     rank=pos,
-                    target_weight=weight_each,
+                    target_weight=weights[iid],
                 )
             )
         else:

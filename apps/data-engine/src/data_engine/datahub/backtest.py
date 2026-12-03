@@ -184,7 +184,7 @@ def decide(
             evaluated = evaluate_cutoff(inputs, definition=definition, cutoff_at=cutoff, risk_free_rate=rate_at(cutoff))
         selected: list[str] = []
         tickers: list[str] = []
-        evaluator_weights: set[Decimal | None] = set()
+        evaluator_weights: list[Decimal] = []
         outcomes: Counter[str] = Counter()
         for decision in evaluated:
             reason_val = (
@@ -197,11 +197,13 @@ def decide(
                 continue
             if (issuer := issuers.get(decision.issuer_id)) is None:
                 raise ValueError(f"{decision.issuer_id} is selected at {cutoff.isoformat()} without a listing")
+            if decision.target_weight is None:
+                raise ValueError(f"{decision.issuer_id} is selected at {cutoff.isoformat()} without a target_weight")
             tickers.append(issuer.ticker)
             selected.append(decision.issuer_id)
-            evaluator_weights.add(decision.target_weight)
+            evaluator_weights.append(decision.target_weight)
         weights = equal_weights(tickers, definition.sizing.quantization)
-        if tickers and evaluator_weights != {weights[min(tickers)]}:
+        if tickers and sorted(evaluator_weights) != sorted(weights.values()):
             raise ValueError(f"the evaluator weights {evaluator_weights} at {cutoff.isoformat()} are not 1/N")
         decisions.append(
             CutoffDecision(cutoff, weights, tuple(selected), sum(1 for item in evaluated if item.eligible), outcomes)

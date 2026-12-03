@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from factors.shared import entity_resolution as er
 from truealpha_contracts.models import DataSource
 
 from data_engine import raw_store
+from data_engine.datahub import entity_resolution as er
 from data_engine.sources import openfigi, sec
 from data_engine.universe import pick_listing, sec_ticker
 

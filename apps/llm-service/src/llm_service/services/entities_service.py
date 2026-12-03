@@ -17,7 +17,6 @@ from truealpha_runtime.issuer_modules_mart import (
     SupplyChainExposure,
     _display_keys_for_row,
     resolve_issuer_identity_from_cursor,
-    resolve_static_entity_display,
 )
 from truealpha_runtime.strategy_run_postgres import read_trace_lineage
 
@@ -353,14 +352,6 @@ def _fetch_issuer_display_map_from_cursor(
             if matched := out.get(cand):
                 out[issuer_id] = matched
                 break
-    if issuer_id not in out:
-        resolved_id, static_ticker, static_label = resolve_static_entity_display(issuer_id)
-        if static_ticker:
-            name_part = static_label.split(" · ", 1)[1] if " · " in static_label else None
-            item = _entity_display_item_from_parts(issuer_id, static_ticker, name_part)
-            out[issuer_id] = item
-            if resolved_id and resolved_id not in out:
-                out[resolved_id] = item
     return out
 
 

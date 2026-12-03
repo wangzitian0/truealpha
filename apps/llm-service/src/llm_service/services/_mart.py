@@ -11,7 +11,6 @@ from truealpha_contracts.universes import id_prefix_like, universes_with_role
 from truealpha_runtime.issuer_modules_mart import (
     ENTITY_DISPLAY_SQL,
     _display_keys_for_row,
-    resolve_static_entity_display,
 )
 from truealpha_runtime.research_report_mart import POINTER_HEAD_SQL
 
@@ -140,9 +139,10 @@ def id_prefix_like_for_role(role: str) -> str:
 
 
 def display_label(issuer_id: str, display_map: dict[str, EntityDisplayItem]) -> str:
-    if item := display_map.get(issuer_id):
+    clean = issuer_id.strip()
+    if item := display_map.get(issuer_id) or display_map.get(clean) or display_map.get(clean.upper()):
         return item.label
-    return resolve_static_entity_display(issuer_id)[2]
+    return clean or issuer_id
 
 
 def load_entity_display_items_from_cursor(cur: Any) -> dict[str, EntityDisplayItem]:
@@ -165,6 +165,8 @@ def load_entity_display_items_from_cursor(cur: Any) -> dict[str, EntityDisplayIt
                 out[key] = item
             else:
                 out.setdefault(key, item)
+        if ticker:
+            out.setdefault(ticker.upper(), item)
     return out
 
 

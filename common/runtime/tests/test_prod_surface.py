@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import threading
-import urllib.request
 from collections.abc import Callable
 from functools import partial
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
@@ -587,10 +586,10 @@ def test_prod_surface_response_timeout_is_a_failed_probe_that_the_poll_retries()
 @pytest.mark.parametrize(
     ("location_of", "permitted_requests"),
     [
-        # One target redirects to itself: urllib.request stops before the 5th redirect to it.
-        (lambda _count: "/same", urllib.request.HTTPRedirectHandler.max_repeats + 1),
-        # Each response names a new target: urllib.request stops before the 11th target.
-        (lambda count: f"/hop{count}", urllib.request.HTTPRedirectHandler.max_redirections + 1),
+        # One target redirects to itself: stops before the 5th redirect to it.
+        (lambda _count: "/same", prod_surface.MAX_REDIRECT_REPEATS + 1),
+        # Each response names a new target: stops before the 11th target.
+        (lambda count: f"/hop{count}", prod_surface.MAX_REDIRECTIONS + 1),
     ],
 )
 def test_prod_surface_getter_stops_a_redirect_loop_by_the_urllib_rule(

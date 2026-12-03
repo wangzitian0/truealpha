@@ -10,10 +10,11 @@ from truealpha_contracts.strategy import (
     ProvisionalTierBand,
 )
 
+from factors.panel import FACTOR_VARIANTS
 from factors.registry import factor
 from factors.types import DataAvailability, FactorResult, UnitFamily, refused_factor_result
 
-_LABOR_EFFICIENCY_FACTORS = ("gross_profit_per_employee", "gppe_uniform_charge_v0", "gppe_banking_tce_v1")
+_LABOR_EFFICIENCY_FACTORS: tuple[str, ...] = ("gross_profit_per_employee", *(v.root for v in FACTOR_VARIANTS))
 
 
 def _select_result(names: Sequence[str], inputs: Sequence[FactorResult], entity_id: str) -> FactorResult | None:

@@ -557,6 +557,7 @@ class DeclarativePanelStrategyDefinition(_c.StrictIdentifiedFrozenModel):
     rank_direction: Literal["asc", "desc"] = "desc"
     selection_count: int = Field(ge=1, le=50)
     min_confidence: _DecParam | None = Field(default=None, ge=0, le=1)
+    maximum_input_age_days: int = Field(default=455, ge=1, le=730)
     execution: _r.StrategyExecutionPolicy
     transaction_cost: _r.StrategyTransactionCostPolicy
     total_return: _r.StrategyTotalReturnPolicy

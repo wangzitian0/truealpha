@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 from types import MappingProxyType
 
-from truealpha_contracts.fiscal_period import FiscalPeriod as AnnualFiscalPeriod
-from truealpha_contracts.fiscal_period import parse_annual
 from truealpha_contracts.metrics import INPUT_KEY_ALIASES, METRICS, input_key_for_metric
 from truealpha_contracts.strategy import (
     DecimalQuantization,
@@ -28,8 +26,23 @@ from factors.base.gross_profit_per_employee import (
 from factors.base.peg import peg
 from factors.base.price_to_gross_profit import price_to_gross_profit
 from factors.base.price_to_sales import price_to_sales
+from factors.composite._evaluation_core import (
+    IssuerInput as IssuerInput,
+)
+from factors.composite._evaluation_core import (
+    LookAheadError as LookAheadError,
+)
+from factors.composite._evaluation_core import (
+    _as_measure,
+    _resolve_bank_numerator_key,
+    assert_no_lookahead,
+    equal_weight_allocation,
+    has_stale_period,
+    has_stale_required_input,
+)
 from factors.composite.three_tier_valuation import three_tier_valuation, tier_band
-from factors.measure import UNIT_MISMATCH_REASON, FiscalPeriod, Measure, measure_for_input_key
+from factors.measure import UNIT_MISMATCH_REASON
+from factors.measure import Measure as Measure
 from factors.panel import (
     PANEL_METRICS,
     AliasKind,
@@ -138,51 +151,6 @@ def deciding_input_keys(
     )
 
 
-def _as_measure(
-    key: str,
-    raw: Measure | Decimal,
-    *,
-    subject: str,
-    knowable_at: datetime | None,
-    period: FiscalPeriod | None = None,
-) -> Measure:
-    if isinstance(raw, Measure):
-        return raw
-    return measure_for_input_key(key, raw, subject=subject, period=period, knowable_at=knowable_at)
-
-
-@dataclass(frozen=True)
-class IssuerInput:
-    """One issuer's provenance-neutral factor inputs at a single cutoff."""
-
-    issuer_id: str
-    records: Mapping[str, tuple[Measure | Decimal, Decimal]]
-    knowable_at: Mapping[str, datetime]
-    periodic_records: Mapping[str, Mapping[str, tuple[Measure | Decimal, Decimal]]] = field(default_factory=dict)
-    issuer_class: IssuerClass | None = None
-
-    def __post_init__(self) -> None:
-        def _wrap(
-            key: str, raw: Measure | Decimal, conf: Decimal, period: FiscalPeriod | None = None
-        ) -> tuple[Measure, Decimal]:
-            return (
-                _as_measure(key, raw, subject=self.issuer_id, period=period, knowable_at=self.knowable_at.get(key)),
-                conf,
-            )
-
-        object.__setattr__(self, "records", MappingProxyType({k: _wrap(k, v, c) for k, (v, c) in self.records.items()}))
-        object.__setattr__(
-            self,
-            "periodic_records",
-            MappingProxyType(
-                {
-                    k: MappingProxyType({p: _wrap(k, v, c, p) for p, (v, c) in by_period.items()})
-                    for k, by_period in self.periodic_records.items()
-                }
-            ),
-        )
-
-
 @dataclass(frozen=True)
 class EvaluatedDecision:
     issuer_id: str
@@ -231,16 +199,6 @@ def _quantize(value: Decimal, quantization: DecimalQuantization) -> Decimal:
     return value.quantize(Decimal(1).scaleb(-quantization.decimal_places), ROUND_HALF_EVEN)
 
 
-def _resolve_bank_numerator_key(key: str, mapping: Mapping[str, object]) -> str:
-    if key in mapping:
-        return key
-    if key in ("pre_provision_profit", "bank_net_revenue"):
-        for fallback in ("pre_provision_profit", "gross_profit"):
-            if fallback in mapping:
-                return fallback
-    return key
-
-
 def _facts_for(issuer: IssuerInput, keys: Sequence[str], *, as_of: datetime) -> list[Fact]:
     facts: list[Fact] = []
     for key in keys:
@@ -271,53 +229,6 @@ def _facts_for(issuer: IssuerInput, keys: Sequence[str], *, as_of: datetime) -> 
     return facts
 
 
-def _period_end_of(period: object) -> date | None:
-    if isinstance(period, AnnualFiscalPeriod):
-        return period.end
-    if isinstance(period, date):
-        return period
-    if isinstance(period, tuple) and len(period) == 2 and isinstance(period[1], date):
-        return period[1]
-    if isinstance(period, str):
-        if parsed := parse_annual(period):
-            return parsed.end
-        try:
-            return date.fromisoformat(period)
-        except ValueError:
-            return None
-    return None
-
-
-def _has_stale_period(issuer: IssuerInput, keys: Sequence[str], *, as_of: datetime, maximum_age: timedelta) -> bool:
-    cutoff_day = as_of.astimezone(UTC).date()
-    for key in keys:
-        record = issuer.records.get(_resolve_bank_numerator_key(key, issuer.records))
-        if record is None or not isinstance(record[0], Measure):
-            continue
-        end = _period_end_of(record[0].period)
-        if end is not None and (cutoff_day - end) > maximum_age:
-            return True
-    return False
-
-
-class LookAheadError(ValueError):
-    """Input `knowable_at` exceeds `cutoff_at`."""
-
-
-def _has_stale_required_input(
-    issuer: IssuerInput, keys: Sequence[str], *, as_of: datetime, maximum_age: timedelta
-) -> bool:
-    for key, knowable_instant in issuer.knowable_at.items():
-        if knowable_instant > as_of:
-            raise LookAheadError(
-                f"{issuer.issuer_id}: input {key!r} has knowable_at {knowable_instant.isoformat()} > cutoff {as_of.isoformat()}"
-            )
-    resolved_keys = [_resolve_bank_numerator_key(key, issuer.knowable_at) for key in keys]
-    if unknown := [key for key in resolved_keys if key not in issuer.knowable_at]:
-        raise ValueError(f"{issuer.issuer_id}: knowable_at lacks the required inputs {unknown}")
-    return any(as_of - issuer.knowable_at[key] > maximum_age for key in resolved_keys)
-
-
 def _check_issuer_eligibility(
     issuer: IssuerInput,
     *,
@@ -336,9 +247,21 @@ def _check_issuer_eligibility(
     if missing is not None:
         return _excluded(issuer.issuer_id, missing, None, tree.root)
     max_age = timedelta(days=definition.eligibility.maximum_input_age_days)
-    if _has_stale_required_input(issuer, [k for k, _ in required], as_of=as_of, maximum_age=max_age):
+    if has_stale_required_input(
+        issuer,
+        [k for k, _ in required],
+        as_of=as_of,
+        maximum_age=max_age,
+        resolve_key=_resolve_bank_numerator_key,
+    ):
         return _excluded(issuer.issuer_id, ExclusionReason.STALE_REQUIRED_INPUT, None, tree.root)
-    if _has_stale_period(issuer, sorted(consumed), as_of=as_of, maximum_age=max_age):
+    if has_stale_period(
+        issuer,
+        sorted(consumed),
+        as_of=as_of,
+        maximum_age=max_age,
+        resolve_key=_resolve_bank_numerator_key,
+    ):
         return _excluded(issuer.issuer_id, ExclusionReason.STALE_PERIOD, None, tree.root)
     conf = min(issuer.records[_resolve_bank_numerator_key(key, issuer.records)][1] for key, _ in required)
     if definition.eligibility.minimum_confidence is not None and conf < definition.eligibility.minimum_confidence:
@@ -470,11 +393,7 @@ def _with_peg(
     its own look-ahead check and its own age limit, because an excluded issuer returns before
     the checks of the valuation.
     """
-    for key, knowable_instant in issuer.knowable_at.items():
-        if knowable_instant > as_of:
-            raise LookAheadError(
-                f"{issuer.issuer_id}: input {key!r} has knowable_at {knowable_instant.isoformat()} > cutoff {as_of.isoformat()}"
-            )
+    assert_no_lookahead(issuer, as_of=as_of)
     if any(as_of - issuer.knowable_at[key] > maximum_age for key in _PEG_CURRENT_INPUTS if key in issuer.knowable_at):
         codes = (ExclusionReason.STALE_REQUIRED_INPUT.value,)
         return replace(
@@ -605,9 +524,8 @@ def rank_and_select(
     )
     resolved = [d for d in with_peg if d.outcome is not GoldenDecisionOutcome.RANKED_BEYOND_SELECTION_COUNT]
     selection_count = definition.selection.selection_count
-    weight = _quantize(
-        Decimal(1) / Decimal(max(min(len(candidates), selection_count), 1)), definition.sizing.quantization
-    )
+    selected_ids = [decision.issuer_id for decision in candidates[:selection_count]]
+    weights = equal_weight_allocation(selected_ids, definition.sizing.quantization) if selected_ids else {}
     for position, decision in enumerate(candidates, start=1):
         selected = position <= selection_count
         resolved.append(
@@ -615,7 +533,7 @@ def rank_and_select(
                 decision,
                 outcome=GoldenDecisionOutcome.SELECTED if selected else decision.outcome,
                 rank=position,
-                target_weight=weight if selected else None,
+                target_weight=weights.get(decision.issuer_id) if selected else None,
             )
         )
     return sorted(resolved, key=lambda d: d.issuer_id)
