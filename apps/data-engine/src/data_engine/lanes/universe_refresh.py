@@ -16,9 +16,9 @@ from data_engine.lanes.capture import is_universe_list_refresh_scheduled, is_uni
 from data_engine.sources import gateway
 
 UNIVERSE_REFRESH_JOB_NAME = "universe_refresh_pipeline"
-UNIVERSE_REFRESH_CRON = "7 8 * * 6"
+UNIVERSE_REFRESH_CRON = load_environment_contract().lane_cron("universe_refresh_schedule")
 SP500_UNIVERSE_REFRESH_SCHEDULE_NAME = "sp500_universe_refresh_schedule"
-SP500_UNIVERSE_REFRESH_CRON = "37 8 * * 6"
+SP500_UNIVERSE_REFRESH_CRON = load_environment_contract().lane_cron("sp500_universe_refresh_schedule")
 
 
 def _is_source_refresh_enabled(source: Any) -> bool:

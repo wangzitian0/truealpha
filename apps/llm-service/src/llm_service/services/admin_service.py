@@ -18,6 +18,7 @@ from truealpha_contracts.confidence import wilson_95_upper_bound
 from truealpha_contracts.confidence_bands import confidence_band, confidence_band_thresholds
 from truealpha_contracts.environment_contract import UTILIZATION_CEILING, load_environment_contract
 from truealpha_contracts.universes import id_prefix_like, job_name
+from truealpha_runtime.backtest_trigger import enqueue_pipeline_trigger
 from truealpha_runtime.checks import ObjectStorageCheck
 from truealpha_runtime.research_cards import CardKind
 
@@ -1638,25 +1639,15 @@ def trigger_pipeline(
     config_json = json.dumps(cfg, sort_keys=True)
 
     def _q(cur: Any) -> int:
-        cur.execute(
-            """
-            with inserted as (
-                insert into ops.pipeline_trigger_requests (
-                    job_name, executed_at, requested_by, dedupe_key, force_fetch, config_json
-                )
-                values (%s, %s, %s, %s, %s, %s::jsonb)
-                on conflict (dedupe_key) do nothing
-                returning request_id
-            )
-            select request_id from inserted
-            union all
-            select request_id from ops.pipeline_trigger_requests where dedupe_key = %s
-            limit 1
-            """,
-            (target_job, executed_at_dt, principal_id, dedupe_key, force_fetch, config_json, dedupe_key),
+        return enqueue_pipeline_trigger(
+            cur,
+            job_name=target_job,
+            executed_at=executed_at_dt,
+            requested_by=principal_id,
+            dedupe_key=dedupe_key,
+            force_fetch=force_fetch,
+            config_json=config_json,
         )
-        row = cur.fetchone()
-        return int(row["request_id"] if isinstance(row, dict) else row[0])
 
     req_id = with_app_runtime(_q, database_url=database_url)
     return TriggerPipelineResponse(

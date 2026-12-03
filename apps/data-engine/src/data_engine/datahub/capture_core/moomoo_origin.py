@@ -57,9 +57,9 @@ BALANCE_SHEET_FIELDS: Mapping[str, int] = {"total_assets": 8001}
 _SESSION_STAMP_LENGTH = len("2026-07-29 00:00:00")
 _MIDNIGHT = " 00:00:00"
 
-
-class NotASessionCloseError(ValueError):
-    pass
+from data_engine.datahub.capture_core.executor import (  # noqa: E402
+    NotASessionCloseError as NotASessionCloseError,
+)
 
 
 class MoomooClient(Protocol):

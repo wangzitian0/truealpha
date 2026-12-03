@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 import dagster as dg
 import psycopg
+from truealpha_contracts.environment_contract import load_environment_contract
 
 from data_engine import db
 from data_engine.config import settings
@@ -15,7 +16,7 @@ from data_engine.quality.nightly_verdicts import TICK_TAG, tick_of, verdict
 from data_engine.sources import gateway
 
 MACRO_DATA_REFRESH_JOB_NAME = "macro_data_refresh_pipeline"
-MACRO_DATA_REFRESH_CRON = "30 20 * * *"
+MACRO_DATA_REFRESH_CRON = load_environment_contract().lane_cron("macro_data_refresh_schedule")
 
 MACRO_FRESHNESS_VERDICT = "macro_freshness"
 NIGHTLY_VERDICTS: tuple[str, ...] = (MACRO_FRESHNESS_VERDICT,)

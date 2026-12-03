@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import functools
 import hashlib
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Protocol
 
@@ -23,10 +22,8 @@ from factors.panel import (
 )
 from factors.snapshot_inputs import OperatingBranch
 from pydantic import ValidationError
-from truealpha_contracts.common import canonical_sha256
 from truealpha_contracts.models import RawObjectRef
 from truealpha_contracts.reconciliation import (
-    ReconciliationCell,
     ReconciliationOutcome,
     ReconciliationResult,
     SourceAssertion,
@@ -38,10 +35,33 @@ from truealpha_contracts.reconciliation_policies import (
     RECONCILIATION_POLICY,
 )
 from truealpha_contracts.strategy import ValuationBasis, load_live_strategy_definition
-from truealpha_contracts.universe import SubjectKind, SubjectRef
 from truealpha_runtime import S3RawObjectStore
 
 from data_engine.datahub._helpers import CAPTURE_OBSERVATION_JOIN, fetch_run_cutoff
+from data_engine.datahub._reconciliation_cells import (
+    FIELD_UNITS as FIELD_UNITS,
+)
+from data_engine.datahub._reconciliation_cells import (
+    FINANCIAL_FACT_FUSION_FIELDS as FINANCIAL_FACT_FUSION_FIELDS,
+)
+from data_engine.datahub._reconciliation_cells import (
+    PRICE_BAR_FIELDS as PRICE_BAR_FIELDS,
+)
+from data_engine.datahub._reconciliation_cells import (
+    _reconciliation_cell as _reconciliation_cell,
+)
+from data_engine.datahub._reconciliation_cells import (
+    corroborating_financial_value as corroborating_financial_value,
+)
+from data_engine.datahub._reconciliation_cells import (
+    financial_fact_unit as financial_fact_unit,
+)
+from data_engine.datahub._reconciliation_cells import (
+    primary_financial_fields as primary_financial_fields,
+)
+from data_engine.datahub._reconciliation_cells import (
+    utc_day as utc_day,
+)
 from data_engine.datahub.capture_core.executor import SERVED_BY_FAILOVER
 from data_engine.datahub.capture_core.materialization import (
     FinancialFactPayload,
@@ -54,13 +74,12 @@ from data_engine.datahub.capture_core.source_registrations import (
     SOURCE_BY_PARSER,
     registration_for,
 )
+from data_engine.datahub.confidence_report import evaluate_and_persist_run_cell_confidence
 from data_engine.datahub.repository import persist_run_report
 from data_engine.datahub.standards.listing_unit_ratio import OUTCOME_NOT_MEASURED, OUTCOMES, outcome_of_payload
 from data_engine.raw_store import parse_s3_uri
 
 _HEADLINE_FIELD = "close"
-PRICE_BAR_FIELDS: tuple[str, ...] = ("open", "high", "low", "close", "volume")
-FIELD_UNITS: dict[str, str] = {"open": "USD", "high": "USD", "low": "USD", "close": "USD", "volume": "shares"}
 _SOURCE_BY_PARSER = SOURCE_BY_PARSER
 _IDENTITY_SEMANTICS = RELEASE_SEMANTICS
 _FACTOR_REQUIRED_SEMANTICS: dict[str, tuple[str, ...]] = {"gross_profit_per_employee": ("financial-fact",)}
@@ -73,13 +92,6 @@ _PRIMARY_FINANCIAL_SOURCE = f"{_FINANCIAL_FACT_REGISTRATION.source_id}:{_FINANCI
 _PRIMARY_FINANCIAL_ORIGIN_GROUP = f"origin:{_PRIMARY_FINANCIAL_SOURCE}"
 _PRIMARY_FINANCIAL_VINTAGES = frozenset(PARSER_VERSION_HISTORY)
 
-FINANCIAL_FACT_FUSION_FIELDS: dict[str, tuple[str, str]] = {
-    "revenue": ("revenue", "revenue_period_end"),
-    "gross_profit": ("gross_profit", "operating_period_end"),
-    "net_income": ("net_income", "vintage.net_income.period_end"),
-    "total_assets": ("total_assets", "vintage.total_assets.period_end"),
-}
-_ISO_CURRENCY = re.compile(r"[A-Z]{3}")
 _FINANCIAL_OBLIGATION_METRICS: frozenset[str] = frozenset(
     {"gross_profit", "total_assets", "shares_outstanding", "revenue", "net_income", "headcount", "pre_provision_profit"}
 )
@@ -339,8 +351,6 @@ def build_report(
         (run_id,),
     ).fetchall()
 
-    from data_engine.datahub.confidence_report import evaluate_and_persist_run_cell_confidence
-
     cell_confidences = evaluate_and_persist_run_cell_confidence(conn, run_id)
     pointers = _PointerDereferencer(object_store)
     cells: dict[str, _Cell] = {}
@@ -425,10 +435,6 @@ def build_report(
     }
 
 
-def utc_day(stamp: datetime) -> date:
-    return stamp.astimezone(UTC).date()
-
-
 def _served_day_assertions(
     entries: list[tuple[str, Any, str, str, str, str, dict]],
 ) -> list[tuple[str, Any, str, str, str, str, dict]]:
@@ -452,26 +458,6 @@ def _field_reconciliation(cells: dict[str, dict[str, Any]]) -> dict[str, dict[st
         }
         for field in PRICE_BAR_FIELDS
     }
-
-
-def _reconciliation_cell(
-    requirement: str,
-    listing_id: str,
-    field_name: str,
-    semantics_prefix: str,
-    unit: str,
-    valid_from: date,
-    valid_to: date,
-) -> ReconciliationCell:
-    return ReconciliationCell(
-        requirement_id=f"data-requirement:{canonical_sha256({'requirement': requirement})}",
-        subject=SubjectRef(kind=SubjectKind.LISTING, id=listing_id),
-        field_name=field_name,
-        field_semantics_id=f"field-semantics:{canonical_sha256({'field': f'{semantics_prefix}-{field_name}:v1'})}",
-        unit=unit,
-        valid_from=valid_from,
-        valid_to=valid_to,
-    )
 
 
 def _source_assertion(
@@ -593,43 +579,6 @@ def _reconcile_market_price_cells(conn: psycopg.Connection[Any], run_id: str) ->
         if listing_id in served_by_failover:
             outcomes[listing_id][SERVED_BY_FAILOVER] = served_by_failover[listing_id]
     return outcomes
-
-
-def financial_fact_unit(payload: Mapping[str, Any]) -> str | None:
-    currency = payload.get("currency")
-    return currency if isinstance(currency, str) and _ISO_CURRENCY.fullmatch(currency) else None
-
-
-def _payload_path(payload: Mapping[str, Any], path: str) -> Any:
-    node: Any = payload
-    for key in path.split("."):
-        if not isinstance(node, Mapping):
-            return None
-        node = node.get(key)
-    return node
-
-
-def primary_financial_fields(payload: Mapping[str, Any]) -> dict[str, tuple[Decimal, date]]:
-    out: dict[str, tuple[Decimal, date]] = {}
-    for field_name, (value_key, period_path) in FINANCIAL_FACT_FUSION_FIELDS.items():
-        value, period = payload.get(value_key), _payload_path(payload, period_path)
-        if value is not None and isinstance(period, str):
-            try:
-                out[field_name] = (Decimal(str(value)), date.fromisoformat(period))
-            except (ValueError, ArithmeticError):
-                continue
-    return out
-
-
-def corroborating_financial_value(payload: Mapping[str, Any], field_name: str, period_end: date) -> Decimal | None:
-    periods = payload.get("by_period_end")
-    values = periods.get(period_end.isoformat()) if isinstance(periods, Mapping) else None
-    if not isinstance(values, Mapping) or values.get(field_name) is None:
-        return None
-    try:
-        return Decimal(str(values[field_name]))
-    except ArithmeticError:
-        return None
 
 
 @dataclass(frozen=True)

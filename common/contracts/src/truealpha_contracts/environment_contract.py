@@ -472,7 +472,22 @@ class EnvironmentContract(CanonicalHash, StrictFrozenModel):
     model_seat: ModelSeatContract
     nightly_verdicts: NightlyVerdictsContract
     standards_plane_schedules: StandardsPlaneSchedulesContract
+    lane_schedules: Mapping[str, str] = Field(default_factory=dict)
     metric_applicability: tuple[MetricApplicabilityExclusion, ...] = ()
+
+    @field_validator("lane_schedules")
+    @classmethod
+    def _validate_lane_schedules(cls, value: Mapping[str, str]) -> Mapping[str, str]:
+        cleaned: dict[str, str] = {}
+        for name, cron in value.items():
+            c = cron.strip()
+            if len(c.split()) != 5:
+                raise ValueError(f"invalid cron {cron!r} for lane schedule {name!r}")
+            cleaned[name] = c
+        return cleaned
+
+    def lane_cron(self, schedule_name: str) -> str:
+        return self.lane_schedules[schedule_name]
 
     @model_validator(mode="after")
     def _validate_metric_applicability(self) -> Self:

@@ -28,6 +28,14 @@ _HEX64 = 64
 SERVED_BY_FAILOVER = "served_by_failover"
 
 
+class SourceUnavailableError(Exception):
+    """Transient vendor source failure that the capture executor retries."""
+
+
+class NotASessionCloseError(ValueError):
+    """Market price payload is not a settled regular-session close."""
+
+
 def _require_digest(digest: str) -> None:
     if len(digest) != _HEX64 or any(c not in "0123456789abcdef" for c in digest):
         raise ValueError("fetch digests must be lowercase sha256 hex")

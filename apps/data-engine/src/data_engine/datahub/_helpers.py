@@ -248,6 +248,31 @@ def parse_decimal(value: Any) -> Decimal | None:
         return None
 
 
+def insert_or_verify_sha_created(
+    connection: Any,
+    table: str,
+    id_column: str,
+    row_id: str,
+    expected_sha256: str,
+    sql: str,
+    params: Sequence[Any],
+    conflict_msg: str,
+    *,
+    sha_column: str = "content_sha256",
+    conflict_exc: type[Exception] = ValueError,
+) -> bool:
+    """Insert an immutable content-addressed row, returning True if inserted or verifying matching SHA on conflict."""
+    if connection.execute(sql, tuple(params)).fetchone() is not None:
+        return True
+    existing = connection.execute(
+        f"select {sha_column} from {table} where {id_column} = %s",  # noqa: S608
+        (row_id,),
+    ).fetchone()
+    if existing is None or existing[0] != expected_sha256:
+        raise conflict_exc(conflict_msg)
+    return False
+
+
 def insert_or_verify_sha(
     connection: Any,
     table: str,
@@ -258,14 +283,7 @@ def insert_or_verify_sha(
     params: Sequence[Any],
     conflict_msg: str,
 ) -> str:
-    if connection.execute(sql, tuple(params)).fetchone() is not None:
-        return row_id
-    existing = connection.execute(
-        f"select content_sha256 from {table} where {id_column} = %s",  # noqa: S608
-        (row_id,),
-    ).fetchone()
-    if existing is None or existing[0] != content_sha256:
-        raise ValueError(conflict_msg)
+    insert_or_verify_sha_created(connection, table, id_column, row_id, content_sha256, sql, params, conflict_msg)
     return row_id
 
 

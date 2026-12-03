@@ -4,6 +4,7 @@ from decimal import Decimal
 
 import dagster as dg
 from truealpha_contracts.confidence_bands import confidence_band_thresholds
+from truealpha_contracts.environment_contract import load_environment_contract
 
 from data_engine import db
 from data_engine.config import settings
@@ -13,7 +14,7 @@ from data_engine.external_op import external_op
 from data_engine.quality.nightly_verdicts import TICK_TAG, tick_from_config
 
 DEEPENING_JOB_NAME = "deepen_uncertain_cells_pipeline"
-DEEPENING_CRON = "30 22 * * 1-5"
+DEEPENING_CRON = load_environment_contract().lane_cron("deepen_uncertain_cells_schedule")
 _DEFAULT_CONFIDENCE_THRESHOLD = str(confidence_band_thresholds()[1])
 
 

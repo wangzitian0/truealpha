@@ -38,13 +38,13 @@ from data_engine.run_launcher import WAITS_FOR_RUNS_TAG
 from data_engine.sources import gateway
 
 OUTPUT_INVARIANTS_JOB_NAME = "output_invariants_check"
-OUTPUT_INVARIANTS_CRON = "30 2 * * *"
+OUTPUT_INVARIANTS_CRON = load_environment_contract().lane_cron("output_invariants_schedule")
 SURFACE_SETTLE_TIMEOUT = timedelta(hours=3)
 SURFACE_SETTLE_POLL_SECONDS = 60.0
 HEAD_REPORTS_GRACE = timedelta(minutes=10)
 
 CONFIDENCE_REPORT_JOB_NAME = "datahub_confidence_report"
-CONFIDENCE_REPORT_CRON = "45 2 * * *"
+CONFIDENCE_REPORT_CRON = load_environment_contract().lane_cron("datahub_confidence_report_schedule")
 
 MODEL_KEY_HEALTH_JOB_NAME = "model_key_health"
 
@@ -54,10 +54,10 @@ def model_key_health_cron(environment: str) -> str:
 
 
 JOB_RUN_HEALTH_JOB_NAME = "job_run_health_check"
-JOB_RUN_HEALTH_CRON = "20 6 * * *"
+JOB_RUN_HEALTH_CRON = load_environment_contract().lane_cron("job_run_health_schedule")
 
 TOPT_BASELINE_JOB_NAME = "topt_baseline_check"
-TOPT_BASELINE_CRON = "25 6 * * *"
+TOPT_BASELINE_CRON = load_environment_contract().lane_cron("topt_baseline_schedule")
 
 OUTPUT_INVARIANTS_VERDICT = "output_invariants"
 REPORT_SURFACE_VERDICT = "report_surface_proof"

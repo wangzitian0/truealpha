@@ -799,12 +799,7 @@ def _provider(monkeypatch, answer: Any) -> list[Any]:
     class _Client:
         def __init__(self, **_kwargs: object) -> None: ...
 
-        def __enter__(self) -> _Client:
-            return self
-
-        def __exit__(self, *_exc: object) -> None: ...
-
-        def post(self, url: str, *, content: bytes = b"", headers: dict[str, str] | None = None) -> Any:
+        async def post(self, url: str, *, content: bytes = b"", headers: dict[str, str] | None = None) -> Any:
             hdrs = headers or {}
             asked.append(SimpleNamespace(url=url, data=content, headers=hdrs, get_header=lambda k: hdrs.get(k)))
             if isinstance(answer, int):
@@ -813,7 +808,9 @@ def _provider(monkeypatch, answer: Any) -> list[Any]:
                 raise answer
             return SimpleNamespace(status_code=200, content=answer)
 
-    monkeypatch.setattr(llm_agent.httpx, "Client", _Client)
+        async def aclose(self) -> None: ...
+
+    monkeypatch.setattr(llm_agent.httpx, "AsyncClient", _Client)
     monkeypatch.setattr(settings, "llm_api_key", FAKE_KEY)
     return asked
 

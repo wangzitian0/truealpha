@@ -212,9 +212,9 @@ def headcount_vintage(fact: HeadcountFact) -> dict[str, Any]:
 HeadcountExtractor = Callable[[int, date], HeadcountFact | None]
 ListingRatioReader = Callable[[int, date, str], "ListingUnitRatio"]
 
-
-class SourceUnavailableError(Exception):
-    """Transient SEC failure that the executor retries."""
+from data_engine.datahub.capture_core.executor import (  # noqa: E402
+    SourceUnavailableError as SourceUnavailableError,
+)
 
 
 @dataclass(frozen=True)

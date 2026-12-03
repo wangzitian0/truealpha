@@ -38,10 +38,10 @@ from data_engine.run_launcher import UNIVERSE_TAG, config_universe
 from data_engine.sources import gateway
 
 STANDARD_BACKFILL_JOB_NAME = "standard_backfill_pipeline"
-STANDARD_BACKFILL_CRON = "7 9 * * 0"
+STANDARD_BACKFILL_CRON = load_environment_contract().lane_cron("standard_backfill_schedule")
 
 STANDARD_HISTORY_JOB_NAME = "standard_history_backfill_pipeline"
-STANDARD_HISTORY_CRON = "7 9 * * 1"
+STANDARD_HISTORY_CRON = load_environment_contract().lane_cron("standard_history_schedule")
 STANDARD_HISTORY_MONTHS = 36
 STANDARDS_WITH_HISTORY: tuple[str, ...] = ("employees_total",)
 
@@ -82,7 +82,7 @@ STANDARD_BACKFILL_CATCHUP_INTERVAL_SECONDS = 900
 HEAD_REPORTS_JOB_NAME = "head_reports_pipeline"
 HEAD_REPORTS_SENSOR_NAME = "head_reports_on_pointer_advance"
 HEAD_REPORTS_SENSOR_INTERVAL_SECONDS = 30
-HEAD_REPORTS_CRON = "0 4 * * *"
+HEAD_REPORTS_CRON = load_environment_contract().lane_cron("head_reports_schedule")
 
 _DOWNSTREAM_OPS = ("run_theme_purity", "run_supply_chain_exposure", "run_analyst_ratings", "run_question_coverage")
 
@@ -1088,7 +1088,11 @@ def build_standards_plane_schedules(environment: str = settings.environment) -> 
         return _cron_schedule(
             standard_backfill_pipeline_job,
             cron,
-            lambda ctx: _backfill_requests(ctx.scheduled_execution_time.isoformat(), key_prefix=name),
+            lambda ctx: _backfill_requests(
+                ctx.scheduled_execution_time.isoformat(),
+                environment=None if environment == settings.environment else environment,
+                key_prefix=name,
+            ),
             name=name,
             default_status=_status(name),
         )
