@@ -14,6 +14,7 @@ from truealpha_contracts.research import ValuationTier
 from truealpha_contracts.universes import id_prefix_like, universes_with_role
 
 from truealpha_runtime.access import AccessContext
+from truealpha_runtime.db_pool import pooled_connection
 from truealpha_runtime.strategy_run import (
     StrategyRunDecision,
     StrategyRunDefinition,
@@ -402,7 +403,12 @@ class PostgresStrategyRunRepository:
     ) -> StrategyRunReport | StrategyRunUnavailable:
         try:
             with (
-                psycopg.connect(self._database_url, connect_timeout=5) as connection,
+                pooled_connection(
+                    self._database_url,
+                    connect_timeout=5,
+                    use_dict_row=False,
+                    connect_fn=psycopg.connect,
+                ) as connection,
                 connection.cursor(row_factory=dict_row) as cursor,
             ):
                 cursor.execute("set local role mart_readonly")

@@ -37,7 +37,7 @@ from truealpha_runtime.strategy_run_postgres import PostgresStrategyRunRepositor
 
 from llm_service.config import settings
 from llm_service.services._db import with_app_runtime, with_mart_readonly, with_owner_scoped_runtime
-from llm_service.services.strategy_service import (
+from llm_service.services._mart import (
     DASHBOARD_STRATEGY_ID,
     normalize_peg_convention,
     normalize_ranking_universe,

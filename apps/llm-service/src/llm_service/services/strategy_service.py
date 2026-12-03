@@ -7,11 +7,7 @@ import inspect
 from decimal import Decimal
 from typing import Any
 
-import psycopg
 from pydantic import BaseModel, Field
-from truealpha_contracts.environment_contract import UnknownUniverse, load_environment_contract
-from truealpha_contracts.strategy import ExclusionReason
-from truealpha_contracts.universes import universes_with_role
 from truealpha_runtime.access import AccessContext
 from truealpha_runtime.backtest_trigger import enqueue_backtest_trigger, prepare_backtest_trigger
 from truealpha_runtime.strategy_run import StrategyRunReport, StrategyRunUnavailable
@@ -19,130 +15,29 @@ from truealpha_runtime.strategy_run_postgres import PostgresStrategyRunRepositor
 
 from llm_service.config import settings
 from llm_service.services._db import with_app_runtime, with_mart_readonly
-from llm_service.services.panel_service import (
+from llm_service.services._mart import (
+    DASHBOARD_STRATEGY_ID,
+    EXCLUSION_LABELS,
     GPPE_VARIANT_KEYS,
     RANKING_PANEL_INPUT_KEYS,
+    DecisionProvenanceDto,
     EntityDisplayItem,
+    StrategyDecisionItemDto,
     WidePanelCellDto,
-    _display_label,
-    _load_wide_panel_from_cursor,
     load_entity_display_items_from_cursor,
+    matches_ranking_universe,
+    normalize_peg_convention,
+    normalize_ranking_universe,
+    resolve_decision_availability,
+)
+from llm_service.services._mart import (
+    display_label as _display_label,
+)
+from llm_service.services._mart import (
+    load_wide_panel_from_cursor as _load_wide_panel_from_cursor,
 )
 
-DASHBOARD_STRATEGY_ID = "large_model_value_v0"
-
-_EXCLUSION_LABELS: dict[str, str] = {
-    reason.value: reason.value.replace("_", " ").capitalize() for reason in ExclusionReason
-}
-
-
-def normalize_peg_convention(value: str | None) -> str:
-    if value in {"consensus", "analyst_consensus"}:
-        return "consensus"
-    if value in {"guidance", "company_guidance"}:
-        return "guidance"
-    if value in {"geometric_cagr", "cagr_3y"}:
-        return "geometric_cagr"
-    return "historical_cagr"
-
-
-def normalize_ranking_universe(value: str | None) -> str | None:
-    clean = (value or "").strip().lower()
-    if not clean:
-        keys = universes_with_role("strategy")
-        return keys[0] if keys else None
-    if clean == "all":
-        return "all"
-    if clean.startswith("universe-list:"):
-        clean = clean.split(":", 1)[1].strip()
-    contract = load_environment_contract()
-    if clean in contract.universes:
-        return clean
-    for key, rec in contract.universes.items():
-        if clean.startswith(rec.id_prefix):
-            return key
-    try:
-        return contract.universe_of_id(clean)
-    except UnknownUniverse:
-        return None
-
-
-def matches_ranking_universe(universe_id: str | None, universe: str) -> bool:
-    if universe == "all":
-        return True
-    if not universe_id:
-        return False
-    try:
-        return load_environment_contract().universe_of_id(universe_id) == universe
-    except UnknownUniverse:
-        return False
-
-
-class DecisionProvenanceDto(BaseModel):
-    operating_period_end: str | None = None
-    revenue_period_end: str | None = None
-    shares_period_end: str | None = None
-    universe_id: str | None = None
-    universe_version: str | None = None
-    universe_sha256: str | None = None
-    gppe_definition_sha256: str | None = None
-    tier_definition_sha256: str | None = None
-
-
-class StrategyDecisionItemDto(BaseModel):
-    issuer_id: str
-    label: str
-    cutoff_at: str
-    outcome: str
-    eligible: bool
-    tier: str | None = None
-    capital_adjusted_labor_efficiency: str | None = None
-    labor_efficiency_metric: str | None = None
-    current_price_to_sales: str | None = None
-    target_price_to_sales: str | None = None
-    current_price_to_gross_profit: str | None = None
-    target_price_to_gross_profit: str | None = None
-    valuation_basis: str | None = None
-    current_multiple: str | None = None
-    target_multiple: str | None = None
-    valuation_gap: str | None = None
-    confidence: str | None = None
-    exclusion_reason: str | None = None
-    exclusion_label: str | None = None
-    rank: int | None = None
-    target_weight: str | None = None
-    peg: str | None = None
-    peg_rank: int | None = None
-    availability: str = "unavailable"
-    source_evidence_status: str | None = None
-    peg_reason_codes: list[str] = Field(default_factory=list)
-    trace_id: str = ""
-    gppe_variants: dict[str, WidePanelCellDto | None] = Field(default_factory=dict)
-    panel_inputs: dict[str, WidePanelCellDto | None] = Field(default_factory=dict)
-    provenance: DecisionProvenanceDto = Field(default_factory=DecisionProvenanceDto)
-
-
-class StrategyRunPageResponse(BaseModel):
-    available: bool = True
-    reason: str | None = None
-    strategy_id: str
-    strategy_run_id: str | None = None
-    governed: bool = False
-    head_age_hours: float | None = None
-    head_limit_hours: float | None = None
-    head_freshness: str | None = None
-    executed_at: str | None = None
-    source: str = "mart"
-    corpus_sha256: str = ""
-    definition_version: str | None = None
-    review_state: str | None = None
-    cutoff_at: str | None = None
-    universe: str = "all"
-    convention: str = "historical_cagr"
-    total_decisions: int = 0
-    decisions: list[StrategyDecisionItemDto] = Field(default_factory=list)
-    wide_panel: dict[str, dict[str, WidePanelCellDto]] = Field(default_factory=dict)
-    display_map: dict[str, EntityDisplayItem] = Field(default_factory=dict)
+_EXCLUSION_LABELS = EXCLUSION_LABELS
 
 
 class RankingsResponse(BaseModel):
@@ -244,18 +139,6 @@ class TriggerBacktestResponse(BaseModel):
     custom_definition_sha256: str | None = None
     release_manifest_id: str | None = None
     exploratory: bool = False
-
-
-_PRESERVED_AVAILABILITY_STATUSES = frozenset({"not_applicable", "low_confidence", "stale", "error"})
-
-
-def resolve_decision_availability(avail_status: Any, outcome_value: str, *, has_metrics: bool) -> str:
-    status = str(avail_status or "").strip()
-    if status in _PRESERVED_AVAILABILITY_STATUSES:
-        return status
-    if outcome_value == "excluded":
-        return "excluded"
-    return "available" if has_metrics else "unavailable"
 
 
 def _decision_availability(decision: Any) -> str:
@@ -407,15 +290,16 @@ def _load_strategy_report(
     )
 
 
-def get_strategy_run_page(
+def get_rankings(
     context: AccessContext,
     *,
     strategy_id: str = DASHBOARD_STRATEGY_ID,
-    universe: str | None = None,
+    universe: str | None = "all",
     cutoff: str | None = None,
     convention: str | None = None,
+    limit: int = 1000,
     database_url: str | None = None,
-) -> StrategyRunPageResponse:
+) -> RankingsResponse:
     norm_universe = "all" if universe is None else (normalize_ranking_universe(universe) or "all")
     norm_convention = normalize_peg_convention(convention)
     repo = PostgresStrategyRunRepository(database_url=database_url or settings.database_url)
@@ -442,14 +326,10 @@ def get_strategy_run_page(
         w_panel = _load_wide_panel_from_cursor(cur, GPPE_VARIANT_KEYS + RANKING_PANEL_INPUT_KEYS)
         return rep, d_map, p_map, w_panel
 
-    try:
-        report, display_map, prov_map, wide_panel = with_mart_readonly(_q, database_url=database_url)
-    except psycopg.Error:
-        report = StrategyRunUnavailable(strategy_id=strategy_id, reason="database_unavailable")
-        display_map, prov_map, wide_panel = {}, {}, {}
+    report, display_map, prov_map, wide_panel = with_mart_readonly(_q, database_url=database_url)
 
     if isinstance(report, StrategyRunUnavailable):
-        return StrategyRunPageResponse(
+        return RankingsResponse(
             available=False,
             reason=report.reason,
             strategy_id=strategy_id,
@@ -475,7 +355,7 @@ def get_strategy_run_page(
         )
         for d in ordered
     ]
-    return StrategyRunPageResponse(
+    return RankingsResponse(
         available=True,
         strategy_id=report.strategy_id,
         strategy_run_id=report.strategy_run_id,
@@ -483,56 +363,14 @@ def get_strategy_run_page(
         head_age_hours=getattr(report, "head_age_hours", None),
         head_limit_hours=getattr(report, "head_limit_hours", None),
         head_freshness=getattr(report, "head_freshness", None),
-        executed_at=None,
-        source=report.source,
-        corpus_sha256=report.corpus_sha256,
         definition_version=report.definition.version if report.definition else None,
         review_state=report.definition.review_state if report.definition else None,
         cutoff_at=target_cutoff,
         universe=norm_universe,
         convention=norm_convention,
-        total_decisions=len(items),
-        decisions=items,
-        wide_panel=wide_panel,
+        total=len(items),
+        rows=items[:limit],
         display_map=display_map,
-    )
-
-
-def get_rankings(
-    context: AccessContext,
-    *,
-    strategy_id: str = DASHBOARD_STRATEGY_ID,
-    universe: str | None = "all",
-    cutoff: str | None = None,
-    convention: str | None = None,
-    limit: int = 1000,
-    database_url: str | None = None,
-) -> RankingsResponse:
-    page = get_strategy_run_page(
-        context,
-        strategy_id=strategy_id,
-        universe=universe,
-        cutoff=cutoff,
-        convention=convention,
-        database_url=database_url,
-    )
-    return RankingsResponse(
-        available=page.available,
-        reason=page.reason,
-        strategy_id=page.strategy_id,
-        strategy_run_id=page.strategy_run_id,
-        governed=page.governed,
-        head_age_hours=page.head_age_hours,
-        head_limit_hours=page.head_limit_hours,
-        head_freshness=page.head_freshness,
-        definition_version=page.definition_version,
-        review_state=page.review_state,
-        cutoff_at=page.cutoff_at,
-        universe=page.universe,
-        convention=page.convention,
-        total=page.total_decisions,
-        rows=page.decisions[:limit],
-        display_map=page.display_map,
     )
 
 
@@ -639,37 +477,6 @@ def backtest_run_limitations(run: dict[str, Any]) -> list[str]:
     return [str(item) for item in stored] if isinstance(stored, list) else []
 
 
-class PostgresBacktestReader:
-    def __init__(self, *, database_url: str) -> None:
-        self._database_url = database_url
-
-    def get_backtest_report(
-        self, *, run_id: str | None = None, strategy_key: str | None = None, limit: int = 10
-    ) -> dict[str, Any]:
-        runs: list[dict[str, Any]] = []
-        valuations: list[dict[str, Any]] = []
-        trades: list[dict[str, Any]] = []
-        if run_id:
-            detail = get_backtest_detail(run_id, database_url=self._database_url)
-            if detail is not None:
-                runs = [detail.run.model_dump(mode="json")]
-                valuations = [v.model_dump(mode="json") for v in detail.valuations[:100]]
-                trades = [t.model_dump(mode="json") for t in detail.trades[:100]]
-        else:
-            resp = list_backtest_runs(limit=limit, strategy_key=strategy_key, database_url=self._database_url)
-            runs = [r.model_dump(mode="json") for r in resp.runs]
-
-        for run in runs:
-            run["limitations"] = backtest_run_limitations(run)
-        return {
-            "runs": runs,
-            "valuations": valuations,
-            "trades": trades,
-            "count": len(runs),
-            "availability_status": "available" if runs else "empty",
-        }
-
-
 __all__ = [
     "BacktestDetailResponse",
     "BacktestRunDto",
@@ -678,17 +485,14 @@ __all__ = [
     "BacktestValuationDto",
     "DASHBOARD_STRATEGY_ID",
     "DecisionProvenanceDto",
-    "PostgresBacktestReader",
     "RankingsResponse",
     "StrategyDecisionItemDto",
-    "StrategyRunPageResponse",
     "TriggerBacktestRequest",
     "TriggerBacktestResponse",
     "backtest_run_limitations",
     "call_strategy_repository",
     "get_backtest_detail",
     "get_rankings",
-    "get_strategy_run_page",
     "list_backtest_runs",
     "matches_ranking_universe",
     "normalize_peg_convention",

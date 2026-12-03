@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import hashlib
-import logging
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-import psycopg
 from pydantic import BaseModel, Field
 from truealpha_runtime.access import AccessContext
 from truealpha_runtime.issuer_modules_mart import (
@@ -16,34 +14,35 @@ from truealpha_runtime.issuer_modules_mart import (
     _SUPPLY_CHAIN_BY_IDS_SQL,
     AnalystRatings,
     IssuerModuleUnavailable,
-    PostgresIssuerModuleReader,
     SupplyChainExposure,
     _display_keys_for_row,
-    resolve_issuer_candidates_from_cursor,
     resolve_issuer_identity_from_cursor,
     resolve_static_entity_display,
 )
 from truealpha_runtime.strategy_run_postgres import read_trace_lineage
 
-from llm_service.config import settings
 from llm_service.services._db import with_mart_readonly
-from llm_service.services.panel_service import (
-    GPPE_VARIANT_KEYS,
-    EntityDisplayItem,
-    _display_label,
-    _id_prefix_like,
-    load_entity_display_items_from_cursor,
-    resolve_governed_head_run_id,
-    served_run_predicate,
-)
-from llm_service.services.strategy_service import (
-    _EXCLUSION_LABELS,
+from llm_service.services._mart import (
     DASHBOARD_STRATEGY_ID,
+    EXCLUSION_LABELS,
+    EntityDisplayItem,
     StrategyDecisionItemDto,
-    StrategyRunPageResponse,
+    load_entity_display_items_from_cursor,
     normalize_peg_convention,
     resolve_decision_availability,
+    served_run_predicate,
 )
+from llm_service.services._mart import (
+    display_label as _display_label,
+)
+from llm_service.services._mart import (
+    id_prefix_like_for_role as _id_prefix_like,
+)
+from llm_service.services._mart import (
+    resolve_governed_head_run_id as resolve_governed_head_run_id,
+)
+
+_EXCLUSION_LABELS = EXCLUSION_LABELS
 
 THEME_LATEST_RUN_SQL = """
   select p.run_id, max(p.cutoff) as cutoff
@@ -331,10 +330,6 @@ where ei.kind = 'issuer'
 """
 
 
-def _fetch_all_display_map_from_cursor(cur: Any) -> dict[str, EntityDisplayItem]:
-    return load_entity_display_items_from_cursor(cur)
-
-
 def _fetch_issuer_display_map_from_cursor(
     cur: Any,
     issuer_id: str,
@@ -411,6 +406,20 @@ def _fetch_module_row_from_cursor(cur: Any, sql: str, candidates: list[str]) -> 
     return {**row, "reason_codes": tuple(str(c) for c in row.get("reason_codes") or ())}
 
 
+def _opt_str(row: dict[str, Any] | None, key: str) -> str | None:
+    if not row:
+        return None
+    val = row.get(key)
+    return str(val) if val is not None else None
+
+
+def _opt_int(row: dict[str, Any] | None, key: str) -> int | None:
+    if not row:
+        return None
+    val = row.get(key)
+    return int(val) if isinstance(val, int) and not isinstance(val, bool) else None
+
+
 def _decision_row_to_dto(row: dict[str, Any], *, display_map: dict[str, EntityDisplayItem]) -> StrategyDecisionItemDto:
     iid = str(row["issuer_id"])
     cutoff_at = str(row.get("cutoff_at") or "")
@@ -483,24 +492,12 @@ def get_trace(
     *,
     issuer_id: str,
     cutoff: str | None = None,
-    page: StrategyRunPageResponse | None = None,
     candidates: list[str] | None = None,
     database_url: str | None = None,
 ) -> TraceResponse:
     del context
     if cutoff is not None and not _parses_as_instant(cutoff):
         return TraceResponse(available=False, reason="invalid_cutoff", issuer_id=issuer_id)
-    if page is not None and not page.available:
-        return TraceResponse(available=False, reason=page.reason, issuer_id=issuer_id)
-    decision = (
-        next(
-            (d for d in page.decisions if d.issuer_id == issuer_id or issuer_id.lower() in d.label.lower()),
-            None,
-        )
-        if page is not None
-        else None
-    )
-    target_iid = decision.issuer_id if decision else issuer_id
 
     def _q(
         cur: Any,
@@ -512,30 +509,23 @@ def get_trace(
         str | None,
         list[dict[str, Any]],
     ]:
-        if decision is not None and page is not None:
-            cand = list(candidates) if candidates else resolve_issuer_candidates_from_cursor(cur, target_iid)
-            resolved_dec: StrategyDecisionItemDto | None = decision
-            resolved_iid = target_iid
-            run_id = page.strategy_run_id
-            corpus_sha = page.corpus_sha256
+        if candidates is not None:
+            cand = list(candidates)
+            legacy_by_entity: dict[str, str] = {}
         else:
-            if candidates is not None:
-                cand = list(candidates)
-                legacy_by_entity: dict[str, str] = {}
-            else:
-                cand, legacy_by_entity = resolve_issuer_identity_from_cursor(cur, target_iid)
-            row = _fetch_company_decision_from_cursor(cur, cand, legacy_by_entity)
-            if row is not None:
-                resolved_iid = str(row["issuer_id"])
-                display_map = _fetch_issuer_display_map_from_cursor(cur, resolved_iid, cand, legacy_by_entity)
-                resolved_dec = _decision_row_to_dto(row, display_map=display_map)
-                run_id = str(row.get("strategy_run_id") or "") or (page.strategy_run_id if page else "")
-                corpus_sha = str(row.get("corpus_sha256") or "") or (page.corpus_sha256 if page else "")
-            else:
-                resolved_dec = None
-                resolved_iid = target_iid
-                run_id = page.strategy_run_id if page else ""
-                corpus_sha = page.corpus_sha256 if page else ""
+            cand, legacy_by_entity = resolve_issuer_identity_from_cursor(cur, issuer_id)
+        row = _fetch_company_decision_from_cursor(cur, cand, legacy_by_entity)
+        if row is not None:
+            resolved_iid = str(row["issuer_id"])
+            display_map = _fetch_issuer_display_map_from_cursor(cur, resolved_iid, cand, legacy_by_entity)
+            resolved_dec: StrategyDecisionItemDto | None = _decision_row_to_dto(row, display_map=display_map)
+            run_id = str(row.get("strategy_run_id") or "")
+            corpus_sha = str(row.get("corpus_sha256") or "")
+        else:
+            resolved_dec = None
+            resolved_iid = issuer_id
+            run_id = ""
+            corpus_sha = ""
         nodes = _fetch_trace_nodes_from_cursor(cur, cand)
         res_id: str | None = None
         lin_inputs: list[dict[str, Any]] = []
@@ -594,18 +584,8 @@ limit 1
 def _fetch_issuer_basic_info_from_cursor(cur: Any, candidates: list[str]) -> IssuerBasicInfoDto | None:
     cik_candidates = _extract_cik_candidates(candidates)
     params = (candidates, cik_candidates, cik_candidates, candidates)
-    tx = getattr(getattr(cur, "connection", None), "transaction", None)
-    try:
-        if callable(tx):
-            with tx():
-                cur.execute(_ISSUER_BASIC_INFO_SQL, params)
-                row = cur.fetchone()
-        else:
-            cur.execute(_ISSUER_BASIC_INFO_SQL, params)
-            row = cur.fetchone()
-    except psycopg.Error as exc:
-        logging.getLogger(__name__).warning("issuer_basic_info lookup failed: %s", exc)
-        return None
+    cur.execute(_ISSUER_BASIC_INFO_SQL, params)
+    row = cur.fetchone()
     if not row or not isinstance(row, dict):
         return None
     return IssuerBasicInfoDto(
@@ -632,6 +612,43 @@ _PEG_NODE_TARGETS: dict[str, tuple[str, str]] = {
     "geometric_cagr": ("peg_geometric_cagr", "insufficient_earnings_history"),
     "guidance": ("peg_guidance", "growth_convention_unsourced:company_guidance"),
 }
+
+
+def _fetch_company_decision_from_cursor(
+    cur: Any,
+    candidates: list[str],
+    legacy_by_entity: dict[str, str],
+) -> dict[str, Any] | None:
+    cur.execute(_COMPANY_DECISION_SQL, (candidates,))
+    decision = cur.fetchone()
+    if decision and decision.get("issuer_id") in legacy_by_entity:
+        return {**decision, "issuer_id": legacy_by_entity[str(decision["issuer_id"])]}
+    return dict(decision) if decision else None
+
+
+def _fetch_company_themes_from_cursor(cur: Any, candidates: list[str]) -> list[dict[str, Any]]:
+    cur.execute(
+        f"""
+        select theme_id, theme, theme_share, in_theme_revenue, consolidated_revenue,
+               segments, confidence, availability_status
+        from (
+          select distinct on (p.theme_id)
+                 p.theme_id, p.theme, p.theme_share::text as theme_share,
+                 p.theme_share as raw_share, p.in_theme_revenue::text as in_theme_revenue,
+                 p.consolidated_revenue::text as consolidated_revenue, p.segments,
+                 p.confidence::text as confidence,
+                 coalesce(p.availability_status, 'unavailable') as availability_status
+          from mart.issuer_theme_purity p
+          where p.issuer_id = any(%s::text[])
+            and p.partition_id is not null
+            and {served_run_predicate("p.run_id")}
+          order by p.theme_id, p.cutoff desc, p.created_at desc
+        ) latest_per_theme
+        order by raw_share desc nulls last, theme asc
+        """,
+        (candidates,),
+    )
+    return [dict(r) for r in cur.fetchall()]
 
 
 def _apply_entity_peg_convention(
@@ -711,11 +728,14 @@ def get_entity_detail(
 def load_supply_chain_exposure(
     *, issuer_id: str, database_url: str | None = None
 ) -> SupplyChainExposure | IssuerModuleUnavailable:
-    reader = PostgresIssuerModuleReader(database_url=database_url or settings.database_url)
-    row = reader.supply_chain_exposure(issuer_id)
+    def _q(cur: Any) -> dict[str, Any] | None:
+        candidates, _ = resolve_issuer_identity_from_cursor(cur, issuer_id)
+        return _fetch_module_row_from_cursor(cur, _SUPPLY_CHAIN_BY_IDS_SQL, candidates)
+
+    row = with_mart_readonly(_q, database_url=database_url)
     return (
-        row
-        if isinstance(row, SupplyChainExposure)
+        SupplyChainExposure.model_validate(row)
+        if row is not None
         else IssuerModuleUnavailable(issuer_id=issuer_id, module="supply_chain_exposure")
     )
 
@@ -723,22 +743,33 @@ def load_supply_chain_exposure(
 def load_analyst_ratings(
     *, issuer_id: str, database_url: str | None = None
 ) -> AnalystRatings | IssuerModuleUnavailable:
-    reader = PostgresIssuerModuleReader(database_url=database_url or settings.database_url)
-    row = reader.analyst_ratings(issuer_id)
+    def _q(cur: Any) -> dict[str, Any] | None:
+        candidates, _ = resolve_issuer_identity_from_cursor(cur, issuer_id)
+        return _fetch_module_row_from_cursor(cur, _ANALYST_RATINGS_BY_IDS_SQL, candidates)
+
+    row = with_mart_readonly(_q, database_url=database_url)
     return (
-        row
-        if isinstance(row, AnalystRatings)
+        AnalystRatings.model_validate(row)
+        if row is not None
         else IssuerModuleUnavailable(issuer_id=issuer_id, module="analyst_ratings")
     )
 
 
-def get_themes_overview(*, database_url: str | None = None) -> ThemesResponse:
+def get_themes_overview(
+    *,
+    theme_id: str | None = None,
+    limit: int | None = None,
+    database_url: str | None = None,
+) -> ThemesResponse:
+    slug_filter = normalize_theme_slug(theme_id) if theme_id else None
+    raw_filter = theme_id.strip().lower() if theme_id else None
+
     def _q(cur: Any) -> ThemesResponse:
         cur.execute(THEME_LATEST_RUN_SQL)
         head = cur.fetchone()
         if not head or not head.get("run_id"):
             return ThemesResponse()
-        display_map = _fetch_all_display_map_from_cursor(cur)
+        display_map = load_entity_display_items_from_cursor(cur)
         run_id = str(head["run_id"])
         cur.execute(
             f"select count(*)::int as unvisited from mart.issuer_theme_purity p "
@@ -751,17 +782,22 @@ def get_themes_overview(*, database_url: str | None = None) -> ThemesResponse:
         groups: dict[str, ThemePurityGroupDto] = {}
         for r in cur.fetchall():
             tid = str(r["theme_id"])
+            tname = str(r["theme"])
+            if raw_filter and tid.lower() != raw_filter and tid != slug_filter and tname.lower() != raw_filter:
+                continue
             group = groups.get(tid)
             if group is None:
                 group = ThemePurityGroupDto(
                     theme_id=tid,
-                    theme=str(r["theme"]),
+                    theme=tname,
                     definition_version=str(r["definition_version"]),
                     definition_sha256=str(r["definition_sha256"]),
                     cutoff=str(r["cutoff"]),
                     run_id=run_id,
                 )
                 groups[tid] = group
+            if limit is not None and len(group.rows) >= limit:
+                continue
             iid = str(r["issuer_id"])
             group.rows.append(
                 ThemePurityRowDto(
@@ -787,7 +823,7 @@ def get_themes_overview(*, database_url: str | None = None) -> ThemesResponse:
     return with_mart_readonly(_q, database_url=database_url)
 
 
-def get_fund_valuations(*, database_url: str | None = None) -> FundValuationsResponse:
+def get_fund_valuations(*, fund_id: str | None = None, database_url: str | None = None) -> FundValuationsResponse:
     lines_sql = """
       with params as (
         select %s::text as join_run_id
@@ -799,8 +835,10 @@ def get_fund_valuations(*, database_url: str | None = None) -> FundValuationsRes
                  lpad(nullif(ltrim(ei_v.cik, '0'), ''), 10, '0'),
                  lpad(substring(v.issuer_entity from '^(?:issuer|company):cik:0*([0-9]+)$'), 10, '0')
                ) as issuer_cik
-        from mart.fund_holdings_valuation v
+        from mart.fund_holdings_valuation_by_run v
+        cross join params p
         left join mart.entity_identity ei_v on ei_v.entity_id::text = v.issuer_entity
+        where v.run_id = p.join_run_id
       ), served_runs as materialized (
         select sh.run_id,
                max(sh.advanced_at) as advanced_at
@@ -884,10 +922,11 @@ def get_fund_valuations(*, database_url: str | None = None) -> FundValuationsRes
       from mart.fund_virtual_company f where f.run_id = %s
     """
     coverage_sql = """
-      select distinct on (fund_id) fund_id,
+      select fund_id,
              total_weight_pct::text as total_weight_pct,
              resolved_weight_pct::text as resolved_weight_pct
-      from mart.fund_holdings_coverage order by fund_id, transaction_time desc, report_period desc
+      from mart.fund_holdings_coverage_by_run
+      where run_id = %s
     """
 
     def _q(cur: Any) -> FundValuationsResponse:
@@ -897,7 +936,7 @@ def get_fund_valuations(*, database_url: str | None = None) -> FundValuationsRes
         line_rows = cur.fetchall()
         cur.execute(consolidation_sql, (join_run_id,))
         consol = {str(r["fund_id"]): dict(r) for r in cur.fetchall()}
-        cur.execute(coverage_sql)
+        cur.execute(coverage_sql, (join_run_id,))
         cov = {str(r["fund_id"]): dict(r) for r in cur.fetchall()}
         by_fund: dict[str, FundValuationDto] = {}
         for r in line_rows:
@@ -939,203 +978,20 @@ def get_fund_valuations(*, database_url: str | None = None) -> FundValuationsRes
                     availability=r.get("availability"),
                 )
             )
-        return FundValuationsResponse(funds=sorted(by_fund.values(), key=lambda f: f.fund_name))
+        funds = sorted(by_fund.values(), key=lambda f: f.fund_name)
+        if fund_id:
+            candidates = resolve_fund_resolution_candidates(fund_id)
+            token = candidates["upper_token"]
+            clean = candidates["clean_upper"]
+            series = candidates["series_candidate"].upper()
+            funds = [
+                f
+                for f in funds
+                if f.fund_id.upper() in {clean, series} or token in f.fund_id.upper() or token in f.fund_name.upper()
+            ]
+        return FundValuationsResponse(funds=funds)
 
     return with_mart_readonly(_q, database_url=database_url)
-
-
-def _decision_reason_codes(decision_row: dict[str, Any] | None) -> list[str]:
-    if not decision_row:
-        return []
-    if codes := decision_row.get("reason_codes"):
-        return [str(code) for code in codes]
-    if exclusion := decision_row.get("exclusion_reason"):
-        return [str(exclusion)]
-    return ["missing_audited_gross_profit_or_coordinate_join"] if decision_row.get("outcome") == "excluded" else []
-
-
-def _opt_str(row: dict[str, Any] | None, key: str) -> str | None:
-    if not row:
-        return None
-    val = row.get(key)
-    return str(val) if val is not None else None
-
-
-def _opt_int(row: dict[str, Any] | None, key: str) -> int | None:
-    if not row:
-        return None
-    val = row.get(key)
-    return int(val) if isinstance(val, int) and not isinstance(val, bool) else None
-
-
-def _format_company_profile(
-    *,
-    issuer_id: str,
-    decision_row: dict[str, Any] | None,
-    gppe_row: dict[str, Any] | None,
-    themes: list[dict[str, Any]],
-) -> dict[str, Any]:
-    target_pgp = _opt_str(decision_row, "target_price_to_gross_profit")
-    target_ps = _opt_str(decision_row, "target_price_to_sales")
-    valuation_basis = (
-        "price_to_gross_profit" if target_pgp is not None else ("price_to_sales" if target_ps is not None else None)
-    )
-    resolved_issuer_id = _opt_str(decision_row, "issuer_id") or issuer_id
-    gppe_confidence = _opt_str(gppe_row, "confidence")
-    gppe_reason_codes = [str(c) for c in (gppe_row or {}).get("reason_codes") or ()]
-    decision_reason_codes = _decision_reason_codes(decision_row)
-
-    _, resolved_ticker, resolved_display_name = resolve_static_entity_display(resolved_issuer_id)
-    if resolved_ticker is None and issuer_id != resolved_issuer_id:
-        _, resolved_ticker, resolved_display_name = resolve_static_entity_display(issuer_id)
-
-    shared = {
-        "tier": _opt_str(decision_row, "tier"),
-        "valuation_gap": _opt_str(decision_row, "valuation_gap"),
-        "valuation_basis": valuation_basis,
-        "current_price_to_sales": _opt_str(decision_row, "current_price_to_sales"),
-        "target_price_to_sales": target_ps,
-        "current_price_to_gross_profit": _opt_str(decision_row, "current_price_to_gross_profit"),
-        "target_price_to_gross_profit": target_pgp,
-        "confidence": _opt_str(decision_row, "confidence") or gppe_confidence,
-        "peg": _opt_str(decision_row, "peg"),
-        "peg_rank": _opt_int(decision_row, "peg_rank"),
-        "source_evidence_status": _opt_str(decision_row, "source_evidence_status"),
-        "peg_reason_codes": [str(c) for c in (decision_row or {}).get("peg_reason_codes") or ()],
-    }
-    gppe_val = _opt_str(gppe_row, "gppe")
-    return {
-        "issuer_id": resolved_issuer_id,
-        "ticker": resolved_ticker,
-        "display_name": resolved_display_name,
-        **shared,
-        "reason_codes": decision_reason_codes if decision_row else gppe_reason_codes,
-        "gppe": gppe_val,
-        "gppe_detail": {
-            "gppe": gppe_val,
-            "operating_branch": _opt_str(gppe_row, "operating_branch"),
-            "capital_adjusted_gross_profit": _opt_str(gppe_row, "capital_adjusted_gross_profit"),
-            "confidence": gppe_confidence,
-            "availability_status": _opt_str(gppe_row, "availability_status") or "unavailable",
-            "reason_codes": gppe_reason_codes,
-        }
-        if gppe_row
-        else None,
-        "strategy_decision": {
-            "cutoff_at": _opt_str(decision_row, "cutoff_at"),
-            "outcome": _opt_str(decision_row, "outcome"),
-            **shared,
-            "reason_codes": decision_reason_codes,
-        }
-        if decision_row
-        else None,
-        "theme_purity": themes,
-        "availability_status": "available" if (decision_row or gppe_row or bool(themes)) else "unavailable",
-    }
-
-
-def _fetch_company_decision_from_cursor(
-    cur: Any,
-    candidates: list[str],
-    legacy_by_entity: dict[str, str],
-) -> dict[str, Any] | None:
-    cur.execute(_COMPANY_DECISION_SQL, (candidates,))
-    decision = cur.fetchone()
-    if decision and decision.get("issuer_id") in legacy_by_entity:
-        return {**decision, "issuer_id": legacy_by_entity[str(decision["issuer_id"])]}
-    return dict(decision) if decision else None
-
-
-def _fetch_company_themes_from_cursor(cur: Any, candidates: list[str]) -> list[dict[str, Any]]:
-    cur.execute(
-        f"""
-        select theme_id, theme, theme_share, in_theme_revenue, consolidated_revenue,
-               segments, confidence, availability_status
-        from (
-          select distinct on (p.theme_id)
-                 p.theme_id, p.theme, p.theme_share::text as theme_share,
-                 p.theme_share as raw_share, p.in_theme_revenue::text as in_theme_revenue,
-                 p.consolidated_revenue::text as consolidated_revenue, p.segments,
-                 p.confidence::text as confidence,
-                 coalesce(p.availability_status, 'unavailable') as availability_status
-          from mart.issuer_theme_purity p
-          where p.issuer_id = any(%s::text[])
-            and p.partition_id is not null
-            and {served_run_predicate("p.run_id")}
-          order by p.theme_id, p.cutoff desc, p.created_at desc
-        ) latest_per_theme
-        order by raw_share desc nulls last, theme asc
-        """,
-        (candidates,),
-    )
-    return [dict(r) for r in cur.fetchall()]
-
-
-def get_company_profile_payload(
-    *,
-    issuer_id: str,
-    candidates: list[str] | tuple[str, ...] | None = None,
-    include_decision: bool = True,
-    database_url: str | None = None,
-) -> dict[str, Any]:
-    clean = issuer_id.strip()
-
-    def _q(cur: Any) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]]]:
-        if candidates is not None:
-            cand = list(candidates)
-            legacy_by_entity: dict[str, str] = {}
-        else:
-            cand, legacy_by_entity = resolve_issuer_identity_from_cursor(cur, clean)
-        decision: dict[str, Any] | None = None
-        gppe: dict[str, Any] | None = None
-        if include_decision:
-            decision = _fetch_company_decision_from_cursor(cur, cand, legacy_by_entity)
-            cur.execute(
-                f"""
-                select v.value::text as gppe, v.node_key as operating_branch,
-                       v.confidence::text as confidence,
-                       coalesce(v.availability_status, 'unavailable') as availability_status,
-                       v.reason_codes
-                from mart.metric_node_values v
-                where v.issuer_id = any(%s::text[])
-                  and v.node_key = any(%s::text[])
-                  and {served_run_predicate("v.run_id")}
-                order by v.period desc, v.node_id limit 1
-                """,
-                (cand, list(GPPE_VARIANT_KEYS)),
-            )
-            gppe = cur.fetchone()
-        themes = _fetch_company_themes_from_cursor(cur, cand)
-        return decision, gppe, themes
-
-    decision_row, gppe_row, themes = with_mart_readonly(_q, database_url=database_url)
-    return _format_company_profile(
-        issuer_id=issuer_id,
-        decision_row=dict(decision_row) if decision_row else None,
-        gppe_row=dict(gppe_row) if gppe_row else None,
-        themes=themes,
-    )
-
-
-def _legacy_id_join(column: str) -> str:
-    return (
-        "left join lateral (select ei.legacy_id from mart.entity_identity ei "
-        f"where ei.entity_id::text = {column} limit 1) ei on true"
-    )
-
-
-def _format_theme_row(row: dict[str, Any], *, include_issuer: bool = False) -> dict[str, Any]:
-    out: dict[str, Any] = {
-        "theme_id": str(row.get("theme_id", "")),
-        "theme": str(row.get("theme", "")),
-        "theme_share": _opt_str(row, "theme_share"),
-        "in_theme_revenue": _opt_str(row, "in_theme_revenue"),
-        "consolidated_revenue": _opt_str(row, "consolidated_revenue"),
-        "segments": _opt_int(row, "segments") if not include_issuer else (_opt_int(row, "segments") or 0),
-        "confidence": _opt_str(row, "confidence"),
-        "availability_status": str(row.get("availability_status", "unavailable")),
-    }
-    return {"issuer_id": str(row["issuer_id"]), "cik": _opt_int(row, "cik"), **out} if include_issuer else out
 
 
 def normalize_theme_slug(theme_id: str) -> str:
@@ -1158,133 +1014,6 @@ def resolve_fund_resolution_candidates(fund_id: str) -> dict[str, Any]:
     }
 
 
-def get_theme_purity_leaderboard(
-    *,
-    theme_id: str,
-    limit: int = 10,
-    database_url: str | None = None,
-) -> dict[str, Any]:
-    clamped_limit = max(1, min(limit, 100))
-    normalized_slug = normalize_theme_slug(theme_id)
-
-    def _load(cur: Any) -> list[dict[str, Any]]:
-        cur.execute(
-            f"""
-            with latest_per_issuer as (
-                select distinct on (p.issuer_id)
-                       p.issuer_id, p.cik, p.theme_id, p.theme, p.theme_share,
-                       p.in_theme_revenue, p.consolidated_revenue, p.segments, p.confidence,
-                       coalesce(p.availability_status, 'unavailable') as availability_status,
-                       p.cutoff, p.created_at
-                from mart.issuer_theme_purity p
-                where (p.theme_id = %s or p.theme_id = %s or lower(p.theme) = lower(%s))
-                  and p.partition_id is not null
-                  and {served_run_predicate("p.run_id")}
-                order by p.issuer_id, p.cutoff desc, p.created_at desc
-            )
-            select coalesce(ei.legacy_id, l.issuer_id) as issuer_id,
-                   l.cik, l.theme_id, l.theme, l.theme_share::text as theme_share,
-                   l.in_theme_revenue::text as in_theme_revenue,
-                   l.consolidated_revenue::text as consolidated_revenue,
-                   l.segments, l.confidence::text as confidence, l.availability_status
-            from latest_per_issuer l
-            {_legacy_id_join("l.issuer_id")}
-            order by (l.theme_share) desc nulls last, (l.confidence) desc nulls last limit %s
-            """,
-            (theme_id, normalized_slug, theme_id.strip(), clamped_limit),
-        )
-        return [_format_theme_row(r, include_issuer=True) for r in cur.fetchall()]
-
-    issuers = with_mart_readonly(_load, database_url=database_url)
-    return {"theme_id": theme_id, "limit": clamped_limit, "count": len(issuers), "issuers": issuers}
-
-
-def _etf_match_clauses(prefix: str, id_param: str) -> tuple[str, str]:
-    col_id, col_name = f"{prefix}fund_id", f"{prefix}fund_name"
-    identity_sub = (
-        "select entity_id::text from mart.entity_identity "
-        "where upper(current_ticker) in (%(upper_token)s, %(clean_upper)s) "
-        "or upper(legacy_id) in (%(upper_token)s, %(clean_upper)s)"
-    )
-    where_sql = (
-        f"{col_id} = %({id_param})s or {col_id} = %(series_candidate)s or {col_id} in ({identity_sub}) "
-        f"or (%(name_pattern)s <> '' and (lower({col_name}) like %(name_pattern)s or lower({col_id}) like %(name_pattern)s))"
-    )
-    rank_sql = (
-        f"case when {col_id} = %({id_param})s or {col_id} = %(series_candidate)s then 1 "
-        f"when {col_id} in ({identity_sub}) then 2 else 3 end asc"
-    )
-    return where_sql, rank_sql
-
-
-def get_etf_profile_payload(*, fund_id: str, database_url: str | None = None) -> dict[str, Any]:
-    query_params = resolve_fund_resolution_candidates(fund_id)
-    fund_where, fund_rank = _etf_match_clauses("f.", "clean_id")
-    hold_where, hold_rank = _etf_match_clauses("v.", "target_fund_id")
-
-    def _load(cur: Any) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-        cur.execute(
-            f"""
-            select {_FUND_VIRTUAL_COLS}
-            from mart.fund_virtual_company f
-            where ({fund_where})
-              and {served_run_predicate("f.run_id", _id_prefix_like("fund_consolidation").removesuffix("%"))}
-            order by {fund_rank}, f.cutoff desc, f.created_at desc limit 1
-            """,
-            query_params,
-        )
-        f_row = cur.fetchone()
-        if f_row is None:
-            return None, []
-        h_params = {**query_params, "target_fund_id": str(f_row["fund_id"])}
-        cur.execute(
-            f"""
-            select coalesce(fund_name, fund_id) as fund_name, to_char(report_period, 'YYYY-MM-DD') as report_period,
-                   holding_name, ticker, isin, percent_of_net_assets::text as weight_pct, value_usd::text as value_usd,
-                   coalesce(ei.legacy_id, v.issuer_entity) as issuer_entity, v.listing_id
-            from mart.fund_holdings_valuation v
-            {_legacy_id_join("v.issuer_entity")}
-            where {hold_where}
-            order by {hold_rank}, v.percent_of_net_assets desc nulls last, v.holding_name asc limit 100
-            """,
-            h_params,
-        )
-        return f_row, cur.fetchall()
-
-    fund_row, raw_holdings = with_mart_readonly(_load, database_url=database_url)
-    first_holding = raw_holdings[0] if raw_holdings else None
-    holdings = [
-        {
-            "holding_name": str(r.get("holding_name", "")),
-            **{k: _opt_str(r, k) for k in ("ticker", "isin", "weight_pct", "value_usd", "issuer_entity", "listing_id")},
-        }
-        for r in raw_holdings
-    ]
-    lines = _opt_int(fund_row, "lines")
-    codes = fund_row.get("reason_codes") if fund_row else None
-    return {
-        "fund_id": fund_id,
-        "fund_name": _opt_str(fund_row, "fund_name") or _opt_str(first_holding, "fund_name") or fund_id,
-        "cutoff": _opt_str(fund_row, "cutoff"),
-        "report_period": _opt_str(fund_row, "report_period") or _opt_str(first_holding, "report_period"),
-        "weighted_valuation_gap": _opt_str(fund_row, "weighted_valuation_gap"),
-        "weighted_valuation_gap_basis": _opt_str(fund_row, "valuation_basis"),
-        "total_weight_pct": _opt_str(fund_row, "total_weight_pct") or "0.00",
-        "resolved_weight_pct": _opt_str(fund_row, "resolved_weight_pct") or "0.00",
-        "valued_weight_pct": _opt_str(fund_row, "valued_weight_pct") or "0.00",
-        "lines": lines if lines is not None else len(holdings),
-        "valued_lines": _opt_int(fund_row, "valued_lines") or 0,
-        "virtual_revenue": _opt_str(fund_row, "virtual_revenue"),
-        "virtual_gross_profit": _opt_str(fund_row, "virtual_gross_profit"),
-        "virtual_employees": _opt_str(fund_row, "virtual_employees"),
-        "virtual_gppe": _opt_str(fund_row, "virtual_gppe"),
-        "confidence": _opt_str(fund_row, "confidence"),
-        "availability_status": _opt_str(fund_row, "availability_status") or "unavailable",
-        "reason_codes": list(codes) if codes is not None else ["no_virtual_company_consolidation_found"],
-        "holdings": holdings,
-    }
-
-
 __all__ = [
     "AnalystRatings",
     "EntityDetailResponse",
@@ -1300,12 +1029,8 @@ __all__ = [
     "TraceNodeValueDto",
     "TraceResponse",
     "ValuedHoldingRowDto",
-    "_format_company_profile",
-    "get_company_profile_payload",
     "get_entity_detail",
-    "get_etf_profile_payload",
     "get_fund_valuations",
-    "get_theme_purity_leaderboard",
     "get_themes_overview",
     "get_trace",
     "load_analyst_ratings",

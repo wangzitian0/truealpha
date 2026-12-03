@@ -343,14 +343,15 @@ def test_real_postgres_auth_admin_ledger_documents_rls_and_served_head_withholdi
             conn.commit()
 
         # Empty served_head (0 rows) must fail closed across strategy, theme, and ETF outputs
-        empty_profile = entities_service.get_company_profile_payload(issuer_id=issuer, database_url=db_url)
-        assert empty_profile["strategy_decision"] is None and empty_profile["theme_purity"] == []
+        probe_ctx = auth_service.access_context_for(
+            auth_service.PrincipalRecord(principal_id="p:probe", tenant_id="t:probe", principal_kind="member")
+        )
+        empty_profile = entities_service.get_entity_detail(probe_ctx, issuer_id=issuer, database_url=db_url)
+        assert empty_profile.decisions == [] and empty_profile.themes == []
         assert entities_service.get_themes_overview(database_url=db_url).groups == []
-        assert entities_service.get_theme_purity_leaderboard(theme_id="ai-infra", database_url=db_url)["count"] == 0
-        empty_etf = entities_service.get_etf_profile_payload(fund_id="etf:series:ZZCI", database_url=db_url)
-        assert empty_etf["weighted_valuation_gap"] is None
-        assert empty_etf["holdings"] == []
-        assert empty_etf["availability_status"] == "unavailable"
+        assert entities_service.get_themes_overview(theme_id="ai-infra", database_url=db_url).groups == []
+        empty_etf = entities_service.get_fund_valuations(fund_id="etf:series:ZZCI", database_url=db_url)
+        assert empty_etf.funds == []
 
         with psycopg.connect(db_url) as conn:
             # Set current_pointer to stale (>30d -> availability='unavailable') new_cap for both strategy and fund_consolidation
@@ -375,15 +376,10 @@ def test_real_postgres_auth_admin_ledger_documents_rls_and_served_head_withholdi
             conn.commit()
 
         # Unavailable heads must withhold strategy, theme, and ETF outputs without falling back to old_cap
-        withheld = entities_service.get_company_profile_payload(issuer_id=issuer, database_url=db_url)
-        assert withheld["strategy_decision"] is None and withheld["theme_purity"] == []
-        assert entities_service.get_theme_purity_leaderboard(theme_id="ai-infra", database_url=db_url)["count"] == 0
-        assert (
-            entities_service.get_etf_profile_payload(fund_id="etf:series:ZZCI", database_url=db_url)[
-                "weighted_valuation_gap"
-            ]
-            is None
-        )
+        withheld = entities_service.get_entity_detail(probe_ctx, issuer_id=issuer, database_url=db_url)
+        assert withheld.decisions == [] and withheld.themes == []
+        assert entities_service.get_themes_overview(theme_id="ai-infra", database_url=db_url).groups == []
+        assert entities_service.get_fund_valuations(fund_id="etf:series:ZZCI", database_url=db_url).funds == []
 
         client = TestClient(app)
         login_res = client.post(
@@ -440,10 +436,10 @@ def test_entity_detail_resolves_candidates_once_and_avoids_duplicate_strategy_pa
     mart_conn_calls = 0
     executed_sqls: list[str] = []
 
-    def _fake_page(*_a: Any, **_k: Any) -> strategy_service.StrategyRunPageResponse:
+    def _fake_rankings(*_a: Any, **_k: Any) -> strategy_service.RankingsResponse:
         nonlocal page_calls
         page_calls += 1
-        raise AssertionError("get_entity_detail must not load the whole strategy pool via get_strategy_run_page")
+        raise AssertionError("get_entity_detail must not load the whole strategy pool via get_rankings")
 
     class _RecordingCur:
         def __init__(self) -> None:
@@ -507,7 +503,7 @@ def test_entity_detail_resolves_candidates_once_and_avoids_duplicate_strategy_pa
         uuid_str = "11111111-1111-1111-1111-111111111111"
         return [iid, uuid_str], {uuid_str: "issuer:cik:0000723125"}
 
-    monkeypatch.setattr(strategy_service, "get_strategy_run_page", _fake_page)
+    monkeypatch.setattr(strategy_service, "get_rankings", _fake_rankings)
     monkeypatch.setattr(entities_service, "with_mart_readonly", _fake_with_mart)
     monkeypatch.setattr(entities_service, "resolve_issuer_identity_from_cursor", _fake_identity)
 
@@ -537,8 +533,8 @@ def test_get_trace_avoids_loading_strategy_page_and_pools_single_connection(
 
     mart_conn_calls = 0
 
-    def _fail_page(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("get_trace must not load get_strategy_run_page when page is None")
+    def _fail_rankings(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("get_trace must not load get_rankings")
 
     class _Cur:
         def __init__(self) -> None:
@@ -580,7 +576,7 @@ def test_get_trace_avoids_loading_strategy_page_and_pools_single_connection(
         mart_conn_calls += 1
         return fn(_Cur())
 
-    monkeypatch.setattr(strat_mod, "get_strategy_run_page", _fail_page)
+    monkeypatch.setattr(strat_mod, "get_rankings", _fail_rankings)
     monkeypatch.setattr(entities_service, "with_mart_readonly", _fake_with_mart)
     monkeypatch.setattr(
         entities_service,
@@ -727,7 +723,7 @@ def test_aggregate_ledger_window_rows_matches_traffic_usage_and_errors() -> None
     assert len(errs) == 1 and errs[0]["day"] == "2026-11-27" and errs[0]["code_1302"] == 1
 
 
-def test_company_profile_reader_resolves_legacy_id_without_lateral_entity_identity_join(
+def test_entity_detail_resolves_legacy_id_once_and_reads_typed_profile(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     resolve_calls = 0
@@ -775,12 +771,15 @@ def test_company_profile_reader_resolves_legacy_id_without_lateral_entity_identi
     monkeypatch.setattr(entities_service, "with_mart_readonly", lambda fn, **_k: fn(_RecordingCur()))
     monkeypatch.setattr(entities_service, "resolve_issuer_identity_from_cursor", _fake_identity)
 
-    profile = entities_service.get_company_profile_payload(issuer_id="NVDA", database_url="postgresql://x")
+    ctx = auth_service.access_context_for(
+        auth_service.PrincipalRecord(principal_id="p:1", tenant_id="t:1", principal_kind="member")
+    )
+    profile = entities_service.get_entity_detail(ctx, issuer_id="NVDA", database_url="postgresql://x")
     assert resolve_calls == 1
-    assert profile["issuer_id"] == "issuer:cik:0001045810"
-    assert profile["tier"] == "high"
-    assert len(executed_sqls) == 3
-    assert all("= any(%s::text[])" in sql and "mart.entity_identity" not in sql for sql in executed_sqls)
+    assert profile.decisions[0].issuer_id == "issuer:cik:0001045810"
+    assert profile.decisions[0].tier == "high"
+    assert len(executed_sqls) == 7
+    assert any("from mart.strategy_decisions" in sql and "mart.entity_identity" not in sql for sql in executed_sqls)
 
 
 def test_issuer_module_reader_resolves_candidates_once_per_instance(monkeypatch: pytest.MonkeyPatch) -> None:

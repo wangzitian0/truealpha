@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
+import psycopg
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
@@ -86,6 +87,19 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="truealpha-llm-service", lifespan=_lifespan)
 app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=list(TRUSTED_PROXIES))
+
+
+@app.exception_handler(psycopg.Error)
+async def _database_unavailable_handler(_request: Request, exc: psycopg.Error) -> JSONResponse:
+    logger.warning(
+        "database unavailable on request: %s",
+        redact_postgres_exception(
+            exc,
+            database_url=settings.database_url,
+            connect_timeout_seconds=settings.database_connect_timeout_seconds,
+        ),
+    )
+    return JSONResponse(status_code=503, content={"detail": "database_unavailable"})
 
 
 @app.api_route("/mcp", methods=["GET", "POST", "DELETE"], include_in_schema=False)
