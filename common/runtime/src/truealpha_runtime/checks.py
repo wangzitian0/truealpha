@@ -4,20 +4,21 @@ import time
 from collections.abc import Callable
 
 import psycopg
-from infra2_sdk.service import DependencyStatus, ProbeResult
-from infra2_sdk.storage import PostgresSettings, probe_postgres, probe_s3, redact_postgres_error
+from infra2_sdk.service import ProbeResult
+from infra2_sdk.storage import S3, Postgres
+from infra2_sdk.telemetry import redact
 
 from truealpha_runtime.config import RuntimeSettings
 from truealpha_runtime.storage import S3RawObjectStore
 
 
 def redact_postgres_exception(exc: Exception, *, database_url: str, connect_timeout_seconds: int = 5) -> str:
-    """Scrub credentials from a PostgreSQL exception using SDK settings."""
+    """Scrub credentials from a PostgreSQL exception using SDK telemetry redaction."""
     try:
-        postgres_settings = PostgresSettings(url=database_url, connect_timeout_seconds=connect_timeout_seconds)
+        postgres = Postgres(url=database_url, connect_timeout=float(connect_timeout_seconds))
     except Exception:  # noqa: BLE001
         return type(exc).__name__
-    return redact_postgres_error(exc, postgres_settings.url)
+    return redact(exc, extra_secrets=(postgres.url,))
 
 
 def _run_probe(name: str, fn: Callable[[], ProbeResult], on_error: Callable[[Exception], str]) -> ProbeResult:
@@ -27,7 +28,7 @@ def _run_probe(name: str, fn: Callable[[], ProbeResult], on_error: Callable[[Exc
     except Exception as exc:  # noqa: BLE001
         return ProbeResult(
             name=name,
-            status=DependencyStatus.ABSENT,
+            ok=False,
             detail=on_error(exc),
             duration_ms=(time.perf_counter() - started) * 1000,
         )
@@ -40,11 +41,10 @@ class DatabaseCheck:
         self.settings = settings
 
     def probe(self) -> ProbeResult:
-        return probe_postgres(
-            self.settings.database_url,
-            connect_timeout=self.settings.database_connect_timeout_seconds,
-            name=self.name,
-        )
+        return Postgres(
+            url=self.settings.database_url,
+            connect_timeout=float(self.settings.database_connect_timeout_seconds),
+        ).probe(name=self.name)
 
 
 class GraphStoreCheck:
@@ -68,13 +68,13 @@ class GraphStoreCheck:
             if row is None or any(table is None for table in row):
                 return ProbeResult(
                     name=self.name,
-                    status=DependencyStatus.ABSENT,
+                    ok=False,
                     detail="Postgres entity graph tables are missing",
                     duration_ms=elapsed,
                 )
             return ProbeResult(
                 name=self.name,
-                status=DependencyStatus.PRESENT,
+                ok=True,
                 detail="Postgres entity graph tables present",
                 duration_ms=elapsed,
             )
@@ -101,14 +101,34 @@ class ObjectStorageCheck:
         def _check() -> ProbeResult:
             store = self._store or S3RawObjectStore(self.settings)
             store._require_endpoint()
-            return probe_s3(store.s3_settings, client=store.client, name=self.name)
+            s3_cfg = store.s3_settings
+            if isinstance(s3_cfg, S3) and not store._has_injected_client:
+                return s3_cfg.probe(name=self.name)
+            started = time.perf_counter()
+            store.client.head_bucket(Bucket=s3_cfg.bucket)
+            return ProbeResult(
+                name=self.name,
+                ok=True,
+                detail="ok",
+                duration_ms=(time.perf_counter() - started) * 1000,
+            )
 
-        return _run_probe(self.name, _check, str)
+        def _redact_s3(exc: Exception) -> str:
+            secrets = tuple(
+                v
+                for v in (
+                    self.settings.s3_access_key.strip(),
+                    self.settings.s3_secret_key.get_secret_value().strip(),
+                )
+                if v
+            )
+            return redact(exc, extra_secrets=secrets)
+
+        return _run_probe(self.name, _check, _redact_s3)
 
 
 __all__ = [
     "DatabaseCheck",
-    "DependencyStatus",
     "GraphStoreCheck",
     "ObjectStorageCheck",
     "ProbeResult",

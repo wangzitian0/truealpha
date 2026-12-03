@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 import psycopg
 import pytest
 from botocore.exceptions import ClientError
-from infra2_sdk.service import DependencyStatus, ProbeResult
+from infra2_sdk.service import ProbeResult
 from truealpha_runtime import checks as checks_module
 from truealpha_runtime.checks import (
     DatabaseCheck,
@@ -62,7 +62,7 @@ def test_database_check_reports_present_when_select_1_succeeds(monkeypatch: pyte
     result = DatabaseCheck(settings).probe()
 
     assert isinstance(result, ProbeResult)
-    assert result.status is DependencyStatus.PRESENT
+    assert result.ok is True
     assert result.name == "database"
     assert result.detail == "ok"
     assert result.duration_ms >= 0
@@ -84,10 +84,10 @@ def test_database_check_redacts_credentials_on_connection_failure(
     )
     result = DatabaseCheck(settings).probe()
 
-    assert result.status is DependencyStatus.ABSENT
+    assert result.ok is False
     assert result.name == "database"
     assert secret_password not in result.detail
-    assert "<redacted>" in result.detail
+    assert "[REDACTED]" in result.detail
 
 
 LEAKED_PASSWORD = "supersecretpassword123"
@@ -116,11 +116,11 @@ def test_database_check_redacts_dsn_and_password_on_leaky_connection_error(
 
     result = DatabaseCheck(_leaky_settings()).probe()
 
-    assert result.status is DependencyStatus.ABSENT
+    assert result.ok is False
     assert result.detail.startswith("LeakyError: ")
     assert LEAKED_PASSWORD not in result.detail
     assert LEAKED_DSN not in result.detail
-    assert "postgresql://[REDACTED]" in result.detail
+    assert "[REDACTED]" in result.detail
 
 
 def test_graph_store_check_redacts_dsn_and_password_on_connection_failure(
@@ -130,22 +130,22 @@ def test_graph_store_check_redacts_dsn_and_password_on_connection_failure(
 
     result = GraphStoreCheck(_leaky_settings()).probe()
 
-    assert result.status is DependencyStatus.ABSENT
+    assert result.ok is False
     assert result.detail.startswith("LeakyError: ")
     assert LEAKED_PASSWORD not in result.detail
     assert LEAKED_DSN not in result.detail
-    assert "postgresql://[REDACTED]" in result.detail
+    assert "[REDACTED]" in result.detail
 
 
 def test_graph_store_check_reports_only_the_error_type_when_settings_construction_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(psycopg, "connect", _raise_leaky)
-    monkeypatch.setattr(checks_module, "PostgresSettings", _raise_leaky)
+    monkeypatch.setattr(checks_module, "Postgres", _raise_leaky)
 
     result = GraphStoreCheck(_leaky_settings()).probe()
 
-    assert result.status is DependencyStatus.ABSENT
+    assert result.ok is False
     assert result.detail == "LeakyError"
 
 
@@ -159,7 +159,7 @@ def test_graph_store_check_reports_present_when_tables_exist(monkeypatch: pytest
     )
     result = GraphStoreCheck(settings).probe()
 
-    assert result.status is DependencyStatus.PRESENT
+    assert result.ok is True
     assert result.name == "graph_store"
     assert "present" in result.detail
 
@@ -176,7 +176,7 @@ def test_graph_store_check_reports_absent_when_tables_missing(
     )
     result = GraphStoreCheck(settings).probe()
 
-    assert result.status is DependencyStatus.ABSENT
+    assert result.ok is False
     assert result.name == "graph_store"
     assert "missing" in result.detail
 
@@ -193,7 +193,7 @@ def test_object_storage_check_reports_present_when_bucket_accessible() -> None:
     settings = RuntimeSettings(_env_file=None)
     result = ObjectStorageCheck(settings, store=store).probe()
 
-    assert result.status is DependencyStatus.PRESENT
+    assert result.ok is True
     assert result.name == "object_storage"
 
 
@@ -209,7 +209,7 @@ def test_object_storage_check_reports_absent_on_error() -> None:
     settings = RuntimeSettings(_env_file=None)
     result = ObjectStorageCheck(settings, store=store).probe()
 
-    assert result.status is DependencyStatus.ABSENT
+    assert result.ok is False
     assert result.name == "object_storage"
 
 

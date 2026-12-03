@@ -56,24 +56,34 @@ TARGET_SCRIPT = """\
 """
 
 
-def _write_manifest(root, declared, manifest_path=EXPECTED_MANIFEST_PATH):
-    """Write a manifest in the real SDK format: each declared name must be injected."""
+def _write_manifest(root, declared, manifest_path=EXPECTED_MANIFEST_PATH, *, optional_declared=()):
+    """Write a manifest in the real SDK format."""
     from infra2_sdk.config import EnvironmentField, EnvironmentManifest
 
+    optional_set = set(optional_declared)
     manifest = EnvironmentManifest(
         source="test",
-        fields=tuple(EnvironmentField(field=name.lower(), env=name, injected=True) for name in declared),
+        fields=tuple(
+            EnvironmentField(
+                field=name.lower(),
+                env=name,
+                required=name not in optional_set,
+                has_default=name in optional_set,
+                sensitive=name == "DATABASE_URL",
+            )
+            for name in declared
+        ),
     )
     path = root / manifest_path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(manifest.to_dict()), encoding="utf-8")
 
 
-def _run_entrypoint(tmp_path, *, declared, values=None, manifest_path=EXPECTED_MANIFEST_PATH):
+def _run_entrypoint(tmp_path, *, declared, values=None, manifest_path=EXPECTED_MANIFEST_PATH, optional_declared=()):
     """Run dagster-entrypoint.sh with the real SDK validator and a recording exec target."""
     workdir = tmp_path / "app"
     workdir.mkdir()
-    _write_manifest(workdir, declared, manifest_path)
+    _write_manifest(workdir, declared, manifest_path, optional_declared=optional_declared)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     # `python` on PATH is the interpreter that runs the tests, as the image's venv is.
@@ -135,14 +145,28 @@ def test_entrypoint_execs_the_command_when_every_declared_variable_is_present(tm
     assert ran[3] == f"DAGSTER_POSTGRES_URL={expected_url}"
 
 
-def test_entrypoint_requires_injected_variables_not_only_required_ones(tmp_path):
-    # `require_injected=True`: a variable the manifest marks injected must be present even
-    # when the code has a default. The fields of `_write_manifest` are injected, not required.
-    values = {k: v for k, v in SECRET_VALUES.items() if k != "LLM_MODEL"}
+def test_entrypoint_refuses_blank_required_variable(tmp_path):
+    """assert_env refuses when a variable declared required in the manifest is blank or missing."""
+    values = {**SECRET_VALUES, "LLM_MODEL": ""}
     result, target_log = _run_entrypoint(tmp_path, declared=list(SECRET_VALUES), values=values)
 
     assert result.returncode != 0
     assert "LLM_MODEL" in result.stderr, result.stderr
+    assert not target_log.exists()
+
+
+def test_entrypoint_enforces_deployed_required_variable_even_when_manifest_marks_optional(tmp_path):
+    """DEPLOYED_REQUIRED overrides optional manifest fields so deployed containers never boot missing SEC_USER_AGENT."""
+    values = {k: v for k, v in SECRET_VALUES.items() if k != "SEC_USER_AGENT"}
+    result, target_log = _run_entrypoint(
+        tmp_path,
+        declared=list(SECRET_VALUES),
+        values=values,
+        optional_declared=("SEC_USER_AGENT",),
+    )
+
+    assert result.returncode != 0
+    assert "SEC_USER_AGENT" in result.stderr, result.stderr
     assert not target_log.exists()
 
 
@@ -154,7 +178,7 @@ def test_entrypoint_reads_the_manifest_at_the_path_the_image_ships(tmp_path):
     )
 
     assert result.returncode != 0
-    assert "is missing" in result.stderr, result.stderr
+    assert "No such file" in result.stderr or "is missing" in result.stderr, result.stderr
     assert EXPECTED_MANIFEST_PATH in ENTRYPOINT.read_text(encoding="utf-8")
     assert not target_log.exists()
 

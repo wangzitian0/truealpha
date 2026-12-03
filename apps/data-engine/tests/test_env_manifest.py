@@ -19,10 +19,10 @@ pytestmark = pytest.mark.contract
 APP_DIR = Path(__file__).resolve().parents[1]
 MANIFEST = APP_DIR / "required-env.generated.json"
 
-#: The names that `infra2_sdk.telemetry.init_worker` reads in `data_engine.dagster_defs`.
+#: The names that `infra2_sdk.telemetry.Telemetry.init` reads in `data_engine.dagster_defs`.
 OTEL_NAMES = (
     RuntimeEnvKey.OTEL_EXPORTER_OTLP_ENDPOINT.value,
-    RuntimeEnvKey.SERVICE_NAME.value,
+    RuntimeEnvKey.OTEL_SERVICE_NAME.value,
     RuntimeEnvKey.OTEL_RESOURCE_ATTRIBUTES.value,
 )
 
@@ -35,13 +35,12 @@ def _fields() -> dict[str, dict[str, object]]:
 def test_the_manifest_declares_the_name_as_a_code_default(name: str) -> None:
     entry = _fields().get(name)
     assert entry is not None, f"{name} reaches the container but the manifest does not declare it"
-    assert entry["source"] == "code"
-    assert entry["injected"] is False, f"{name} has a code default; a deployment does not have to inject it"
+    assert entry["required"] is False
     assert entry["has_default"] is True
 
 
 def test_the_otel_endpoint_default_keeps_telemetry_off() -> None:
-    """`init_worker` exports only when an endpoint is set. An empty default is the off state."""
+    """`Telemetry.init` exports only when an endpoint is set. An empty default is the off state."""
     assert Settings.model_fields["otel_exporter_otlp_endpoint"].default == ""
 
 

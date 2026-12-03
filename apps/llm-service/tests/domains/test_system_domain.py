@@ -31,14 +31,14 @@ def test_system_probes_and_openapi_surface(monkeypatch: pytest.MonkeyPatch) -> N
     assert op_ids and len(op_ids) == len(set(op_ids))
     assert paths["/health"]["get"]["tags"] == ["system"]
     assert paths["/health"]["get"]["operationId"] == "system_health"
-    assert paths["/livez"]["get"]["operationId"] == "system_livez"
-    assert paths["/readyz"]["get"]["operationId"] == "system_readyz"
+    assert "/livez" not in paths
+    assert "/readyz" not in paths
 
     monkeypatch.setattr(main_mod, "_data_engine_facts", lambda: ("unknown", "unknown", "unknown", "unknown"))
     client = TestClient(app)
     assert client.get("/health").status_code == 200
-    assert client.get("/livez").status_code == 200
-    assert client.get("/readyz").status_code == 200
+    assert client.get("/livez").status_code == 404
+    assert client.get("/readyz").status_code == 404
     mcp_redirect = client.get("/mcp", follow_redirects=False)
     assert mcp_redirect.status_code == 307 and mcp_redirect.headers["location"] == "/api/mcp/"
     assert client.get("/mcp/", follow_redirects=False).status_code == 401
@@ -56,12 +56,17 @@ def test_system_config_uses_app_service_login_and_manifest_matches() -> None:
     assert composed.startswith("postgresql://app_service_login:{APP_SERVICE_DB_PASSWORD}@")
     assert "postgresql://postgres:" not in composed
 
+    mig_extra = Settings.model_fields["migrations_database_url"].json_schema_extra
+    assert isinstance(mig_extra, dict)
+    assert str(mig_extra.get("composed_from", "")).startswith("postgresql://postgres:")
+
     manifest = json.loads(
         (Path(__file__).resolve().parents[2] / "required-env.generated.json").read_text(encoding="utf-8")
     )
+    assert manifest["contract_version"] == 3
     fields_by_env = {f["env"]: f for f in manifest["fields"]}
-    assert fields_by_env["DATABASE_URL"]["composed_from"] == composed
-    assert fields_by_env["MIGRATIONS_DATABASE_URL"]["composed_from"].startswith("postgresql://postgres:")
+    assert "DATABASE_URL" in fields_by_env
+    assert "MIGRATIONS_DATABASE_URL" in fields_by_env
 
 
 def test_data_engine_facts_avoids_staging_and_does_not_swallow_bugs(

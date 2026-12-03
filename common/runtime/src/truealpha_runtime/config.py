@@ -7,7 +7,7 @@ from typing import Any
 
 from infra2_sdk.config import EnvironmentTier
 from infra2_sdk.config import resolve_tier as _resolve_tier
-from infra2_sdk.storage import PostgresSettings, S3Settings
+from infra2_sdk.storage import S3, Postgres
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -37,7 +37,13 @@ def _schema_field(default: Any, source: str, group: str, **kw: Any) -> Any:
 def database_url_field(*, composed_from: str | None = None) -> Any:
     kw = {"composed_from": composed_from} if composed_from is not None else {}
     return _schema_field(
-        DEFAULT_DATABASE_URL, "runtime", "postgres", sensitive=True, provided_by=POSTGRES_PROVIDED_BY, **kw
+        DEFAULT_DATABASE_URL,
+        "runtime",
+        "postgres",
+        sensitive=True,
+        empty_ok=True,
+        provided_by=POSTGRES_PROVIDED_BY,
+        **kw,
     )
 
 
@@ -65,7 +71,7 @@ class CoreRuntimeSettings(BaseSettings):
     @classmethod
     def validate_database_url(cls, value: str) -> str:
         try:
-            PostgresSettings(url=value)
+            Postgres(url=value)
         except ValueError as exc:
             raise ValueError("DATABASE_URL must use PostgreSQL") from exc
         return value
@@ -109,7 +115,7 @@ class RuntimeSettings(CoreRuntimeSettings):
             EnvironmentTier.GITHUB_CI,
         }
 
-    def to_s3_settings(self) -> S3Settings:
+    def to_s3_settings(self) -> S3:
         endpoint = (self.s3_endpoint or "").strip()
         access_key = self.s3_access_key.strip()
         secret_key = self.s3_secret_key.get_secret_value().strip()
@@ -117,13 +123,13 @@ class RuntimeSettings(CoreRuntimeSettings):
             raise ValueError("S3_ENDPOINT must not be empty")
         if not access_key or not secret_key:
             raise ValueError("S3_ACCESS_KEY and S3_SECRET_KEY must not be empty")
-        return S3Settings(
+        return S3(
             endpoint_url=endpoint,
             bucket=self.s3_bucket,
             access_key_id=access_key,
             secret_access_key=secret_key,
             region=self.s3_region,
             use_path_style=True,
-            connect_timeout_seconds=float(self.s3_connect_timeout_seconds),
-            read_timeout_seconds=float(self.s3_connect_timeout_seconds),
+            connect_timeout=float(self.s3_connect_timeout_seconds),
+            read_timeout=float(self.s3_connect_timeout_seconds),
         )

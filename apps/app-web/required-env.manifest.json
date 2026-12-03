@@ -1,44 +1,46 @@
 {
-  "contract_version": 2,
+  "contract_version": 3,
   "source": "apps/app-web",
   "fields": [
     {
       "field": "node_env",
       "env": "NODE_ENV",
+      "required": false,
+      "has_default": true,
+      "sensitive": false,
+      "empty_ok": false,
       "group": "runtime",
-      "source": "code"
+      "description": ""
     },
     {
       "field": "environment",
       "env": "ENVIRONMENT",
+      "required": false,
+      "has_default": true,
+      "sensitive": false,
+      "empty_ok": false,
       "group": "runtime",
-      "source": "code",
-      "injected": true
+      "description": ""
     },
     {
       "field": "git_commit_sha",
       "env": "GIT_COMMIT_SHA",
+      "required": false,
+      "has_default": true,
+      "sensitive": false,
+      "empty_ok": false,
       "group": "runtime",
-      "source": "release",
-      "injected": true
+      "description": ""
     },
     {
       "field": "configuration_sha256",
       "env": "CONFIGURATION_SHA256",
-      "aliases": [],
       "required": false,
-      "injected": true,
       "has_default": true,
       "sensitive": false,
-      "group": "release",
-      "description": "Hash of the compiled deploy configuration; the deployment injects it.",
-      "source": "release",
       "empty_ok": false,
-      "scope": "env",
-      "provided_by": "",
-      "composed_from": "",
-      "ci": "forbidden",
-      "store_key": ""
+      "group": "release",
+      "description": "Hash of the compiled deploy configuration; the deployment injects it."
     },
     {
       "field": "llm_service_url",
@@ -46,63 +48,39 @@
       "required": false,
       "has_default": true,
       "sensitive": false,
+      "empty_ok": false,
       "group": "backend",
-      "source": "code",
       "description": "Base URL of the unified FastAPI backend service (truealpha-llm-service)."
     },
     {
       "field": "port",
       "env": "PORT",
-      "aliases": [],
       "required": false,
-      "injected": false,
       "has_default": true,
       "sensitive": false,
-      "group": "runtime",
-      "description": "",
-      "source": "code",
       "empty_ok": false,
-      "scope": "env",
-      "provided_by": "",
-      "composed_from": "",
-      "ci": "forbidden",
-      "store_key": ""
+      "group": "runtime",
+      "description": ""
     },
     {
       "field": "hostname",
       "env": "HOSTNAME",
-      "aliases": [],
       "required": false,
-      "injected": false,
       "has_default": true,
       "sensitive": false,
-      "group": "runtime",
-      "description": "",
-      "source": "code",
       "empty_ok": false,
-      "scope": "env",
-      "provided_by": "",
-      "composed_from": "",
-      "ci": "forbidden",
-      "store_key": ""
+      "group": "runtime",
+      "description": ""
     },
     {
       "field": "next_telemetry_disabled",
       "env": "NEXT_TELEMETRY_DISABLED",
-      "aliases": [],
       "required": false,
-      "injected": false,
       "has_default": true,
       "sensitive": false,
-      "group": "runtime",
-      "description": "Turns off Next.js telemetry; apps/app-web/Dockerfile sets it to 1.",
-      "source": "code",
       "empty_ok": false,
-      "scope": "env",
-      "provided_by": "",
-      "composed_from": "",
-      "ci": "forbidden",
-      "store_key": ""
+      "group": "runtime",
+      "description": "Turns off Next.js telemetry; apps/app-web/Dockerfile sets it to 1."
     }
   ]
 }

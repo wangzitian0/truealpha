@@ -55,7 +55,7 @@ def test_a_successful_call_is_one_row_that_names_the_bytes_it_received(call_ledg
     assert row.byte_length == len(body)
     assert row.duration_ms is not None and row.duration_ms >= 0
     assert row.cost == 1 and isinstance(row.cost, Decimal), "numeric in the ledger, never a binary float"
-    assert row.request_uri == "https://x/eod?symbol=A&apikey=REDACTED", "credentials never reach the ledger"
+    assert row.request_uri == "https://x/eod?symbol=A&apikey=[REDACTED]", "credentials never reach the ledger"
     assert row.capacity_window_id == f"twelvedata:day:{datetime.now(UTC).date().isoformat()}"
 
 
@@ -163,7 +163,7 @@ def test_credential_query_keys_are_blanked_whatever_their_casing() -> None:
     )
     assert (
         redacted
-        == "https://x/q?symbol=AAPL&APIKEY=REDACTED&ApiKey=REDACTED&access_token=REDACTED&X-Api-Key=REDACTED&client_secret=REDACTED"
+        == "https://x/q?symbol=AAPL&APIKEY=[REDACTED]&ApiKey=[REDACTED]&access_token=[REDACTED]&X-Api-Key=[REDACTED]&client_secret=[REDACTED]"
     )
     assert gateway.redact_uri("https://x/q?symbol=AAPL&date=2026-09-04") == "https://x/q?symbol=AAPL&date=2026-09-04"
     assert gateway.redact_uri("moomoo://US.AAPL") == "moomoo://US.AAPL"
@@ -1177,7 +1177,7 @@ def test_a_gateway_call_row_survives_the_rollback_of_the_callers_transaction(war
 
 
 def test_capacity_gate_delegates_local_sliding_window_to_sdk_rate_limit_window() -> None:
-    from infra2_sdk.service import RateLimitWindow
+    from infra2_sdk.http import RateLimitWindow
 
     clock = [0.0]
     slept: list[float] = []
@@ -1298,15 +1298,19 @@ def test_environment_tier_helpers_converged() -> None:
     assert failover_drill.is_production("preview") is False
 
 
-def test_llm_agent_binds_llm_call_context_and_preserves_replay_bytes(call_ledger, monkeypatch) -> None:
-    import structlog
-    from data_engine.sources import llm
+def test_llm_agent_binds_llm_call_context_and_preserves_replay_bytes(call_ledger, monkeypatch, capsys) -> None:
+    import logging
 
-    seen_ctx: list[dict[str, object]] = []
+    from data_engine.sources import llm
+    from infra2_sdk.telemetry import Telemetry
+
+    root_logger = logging.getLogger()
+    saved_handlers = list(root_logger.handlers)
+    saved_level = root_logger.level
     sent_bodies: list[bytes] = []
 
     def fake_transport(_url: str, _headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
-        seen_ctx.append(structlog.contextvars.get_contextvars())
+        logging.getLogger("data_engine.test_llm_agent_ctx").info("llm-transport-call")
         sent_bodies.append(body)
         return (
             200,
@@ -1319,25 +1323,37 @@ def test_llm_agent_binds_llm_call_context_and_preserves_replay_bytes(call_ledger
             ).encode(),
         )
 
+    Telemetry.init("truealpha.test", log_level=logging.INFO)
+    capsys.readouterr()
     monkeypatch.setattr(llm.settings, "llm_api_key", "test-key")
-    with gateway.run_scope("dagster:run-xyz"):
-        inv = llm.invoke(
-            None,
-            task=llm.HEADCOUNT_TASK,
-            cik=320193,
-            accession="0000320193-26-000001",
-            user_content="[0] 100: Total employees 100",
-            caller="test",
-            standard="headcount",
-            parse=lambda raw: json.loads(raw),
-            refusal=lambda msg: {"value": None, "reason": msg},
-            persist=False,
-            transport=fake_transport,
-        )
+    try:
+        with gateway.run_scope("dagster:run-xyz"):
+            inv = llm.invoke(
+                None,
+                task=llm.HEADCOUNT_TASK,
+                cik=320193,
+                accession="0000320193-26-000001",
+                user_content="[0] 100: Total employees 100",
+                caller="test",
+                standard="headcount",
+                parse=lambda raw: json.loads(raw),
+                refusal=lambda msg: {"value": None, "reason": msg},
+                persist=False,
+                transport=fake_transport,
+            )
+    finally:
+        root_logger.handlers[:] = saved_handlers
+        root_logger.setLevel(saved_level)
 
     assert inv.decision["value"] == 100
-    assert seen_ctx and seen_ctx[0].get("infra.llm.domain_run_id") == "dagster:run-xyz"
-    assert seen_ctx[0].get("infra.llm.prompt_sha256") == llm.HEADCOUNT_TASK.prompt_sha256
+    log_records = [
+        json.loads(line)
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("{") and "llm-transport-call" in line
+    ]
+    assert log_records
+    assert log_records[-1].get("infra.llm.domain_run_id") == "dagster:run-xyz"
+    assert log_records[-1].get("infra.llm.prompt_sha256") == llm.HEADCOUNT_TASK.prompt_sha256
     assert hashlib.sha256(sent_bodies[0]).hexdigest() == inv.request_sha256
 
 

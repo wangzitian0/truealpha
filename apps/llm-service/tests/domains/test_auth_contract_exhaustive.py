@@ -24,8 +24,6 @@ pytestmark = pytest.mark.gate
 
 _PUBLIC_ALLOWLIST: set[tuple[str, str]] = {
     ("GET", "/health"),
-    ("GET", "/livez"),
-    ("GET", "/readyz"),
     ("GET", "/openapi.json"),
     ("GET", "/docs"),
     ("GET", "/docs/oauth2-redirect"),

@@ -17,11 +17,13 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as clock_time
 from decimal import Decimal
-from types import MappingProxyType, SimpleNamespace
+from types import MappingProxyType
 from typing import Any, NoReturn, TypeVar
 
-from infra2_sdk.service import RateLimitWindow, request_with_retry
-from infra2_sdk.storage import redact_presigned_url as _sdk_redact_uri
+import httpx
+from infra2_sdk.http import RateLimitWindow
+from infra2_sdk.telemetry import Telemetry
+from infra2_sdk.telemetry import redact as _sdk_redact
 from truealpha_contracts.environment_contract import DAY_SECONDS, load_environment_contract
 
 from data_engine import db
@@ -140,10 +142,8 @@ def current_run_key() -> str | None:
 
 @contextmanager
 def script_run(name: str) -> Iterator[str]:
-    from infra2_sdk.telemetry import worker_run
-
     run_key = f"script:{name}:{int(_utcnow().timestamp())}"
-    with worker_run(f"truealpha.{name}", strict=False), run_scope(run_key):
+    with Telemetry.init(f"truealpha.{name}"), run_scope(run_key):
         yield run_key
 
 
@@ -204,7 +204,7 @@ class CallRecord:
 def redact_uri(uri: str | None) -> str | None:
     if not uri or (not uri.startswith(("http://", "https://")) and "?" not in uri and "@" not in uri):
         return uri
-    return _sdk_redact_uri(uri)
+    return _sdk_redact(uri)
 
 
 _pg_local = threading.local()
@@ -655,6 +655,61 @@ def _observe_http(call: CallRecord, response: Any) -> None:
         _fail_http(call, int(status), body)
 
 
+_IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "PUT", "DELETE", "OPTIONS"})
+_TRANSIENT_HTTP_ERRORS = (
+    httpx.TimeoutException,
+    httpx.NetworkError,
+    httpx.RemoteProtocolError,
+    ConnectionError,
+    TimeoutError,
+)
+
+
+def _retry_delay(response: Any | None, attempt_index: int, *, backoff_base: float, max_backoff: float) -> float:
+    if response is not None:
+        raw_after = getattr(response, "headers", {}).get("Retry-After") if hasattr(response, "headers") else None
+        if raw_after is not None:
+            try:
+                return max(0.0, min(float(max_backoff), float(str(raw_after).strip())))
+            except ValueError:
+                pass
+    return float(min(max_backoff, backoff_base * (2**attempt_index)))
+
+
+def retry_http_request(
+    send_fn: Callable[..., Any],
+    method: str,
+    url: str,
+    *,
+    max_attempts: int = 3,
+    retry_statuses: tuple[int, ...] = (429, 502, 503, 504),
+    backoff_base: float = 0.5,
+    max_backoff: float = 30.0,
+    retry_non_idempotent: bool = False,
+    sleep: Callable[[float], None] = time.sleep,
+    **kwargs: Any,
+) -> Any:
+    """Execute an HTTP send callback with transient status and transport retry backoff."""
+    upper_method = method.upper()
+    can_retry = upper_method in _IDEMPOTENT_METHODS or retry_non_idempotent
+    attempts = max(1, int(max_attempts)) if can_retry else 1
+    statuses = set(retry_statuses)
+    for attempt in range(attempts):
+        try:
+            response = send_fn(upper_method, url, **kwargs)
+        except _TRANSIENT_HTTP_ERRORS:
+            if attempt + 1 >= attempts:
+                raise
+            sleep(_retry_delay(None, attempt, backoff_base=backoff_base, max_backoff=max_backoff))
+            continue
+        status = getattr(response, "status_code", None)
+        if status is not None and int(status) in statuses and attempt + 1 < attempts:
+            sleep(_retry_delay(response, attempt, backoff_base=backoff_base, max_backoff=max_backoff))
+            continue
+        return response
+    raise AssertionError("unreachable")
+
+
 def _http_request(
     method: str,
     client: Any,
@@ -693,8 +748,8 @@ def _http_request(
                 response.headers = {}
             return response
 
-    return request_with_retry(
-        SimpleNamespace(request=_send),
+    return retry_http_request(
+        _send,
         method.upper(),
         url,
         max_attempts=max_attempts,

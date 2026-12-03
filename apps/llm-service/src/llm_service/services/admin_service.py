@@ -984,7 +984,7 @@ def get_ops_overview(*, database_url: str | None = None) -> OpsOverviewResponse:
             deps.append(
                 {
                     "name": s3_res.name,
-                    "status": s3_res.status.value,
+                    "status": "present" if s3_res.ok else "absent",
                     "elapsed_ms": round(s3_res.duration_ms, 2),
                     "detail": s3_res.detail,
                 }

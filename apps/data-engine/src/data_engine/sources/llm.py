@@ -15,8 +15,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from factors.shared import extraction as extraction_primitive
-from infra2_sdk.llm import DecodingSpec, LlmSettings, redact_llm_error
-from infra2_sdk.llm import schema_sha256 as sdk_schema_sha256
+from infra2_sdk.llm import DecodingSpec, LlmSettings
 from truealpha_contracts.common import canonical_sha256
 from truealpha_runtime.research_cards import (
     XHS_CARD_INSTRUCTIONS,
@@ -79,7 +78,7 @@ class ModelTask:
 
     @property
     def schema_sha256(self) -> str:
-        return sdk_schema_sha256(self.response_schema)
+        return canonical_sha256(self.response_schema)
 
 
 HEADCOUNT_TASK = ModelTask(prompt_version=PROMPT_VERSION, instructions=INSTRUCTIONS, response_schema=RESPONSE_SCHEMA)
@@ -113,17 +112,15 @@ class ModelNotConfigured(RuntimeError):
     pass
 
 
-class _RedactedStatusError(RuntimeError):
-    def __init__(self, status_code: int, provider_error_code: str | None = None) -> None:
-        super().__init__()
-        self.status_code = status_code
-        self.provider_error_code = provider_error_code
+_SAFE_PROVIDER_CODE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
 
 def redacted_http_error(status: int, provider_code: str | None = None) -> str:
-    """Format an HTTP failure with SDK redaction and without raw response bytes."""
-    detail = str(redact_llm_error(_RedactedStatusError(status, provider_code)))
-    return f"HTTP {status}: {detail}"
+    """Format an HTTP failure without raw provider response text."""
+    if provider_code is None:
+        return f"HTTP {status}: ModelHTTPError (http={status})"
+    safe_code = provider_code if _SAFE_PROVIDER_CODE_RE.fullmatch(provider_code) else "redacted"
+    return f"HTTP {status}: ModelHTTPError (http={status}, provider_code={safe_code})"
 
 
 class ModelHTTPError(RuntimeError):

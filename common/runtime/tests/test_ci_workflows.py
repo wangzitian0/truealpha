@@ -95,12 +95,12 @@ def _load_hooks():  # type: ignore[no-untyped-def]
 
 
 def test_runtime_hooks_manifest_is_schema_3_and_maps_each_check_to_its_cells() -> None:
-    from infra2_sdk.delivery import CELL_POLICIES, resolve_check_cells
+    from infra2_sdk.delivery import CELL_POLICIES
 
     hooks = _load_hooks()
     assert hooks.schema_version == 3
     assert _chained_checks(hooks) == []
-    resolved = {cell: [c.id for c in hooks.checks if cell in resolve_check_cells(c)] for cell in CELL_POLICIES}
+    resolved = {cell: [c.id for c in hooks.checks if cell in c.resolve_cells()] for cell in CELL_POLICIES}
     assert {cell: ids for cell, ids in resolved.items() if ids} == EXPECTED_CELL_CHECKS
 
 
@@ -164,18 +164,18 @@ def test_runtime_hooks_manifest_refuses_schema_2_and_shell_chains() -> None:
     assert _chained_checks(RuntimeHooksManifest.model_validate(with_chain)) == ["smoke"]
 
     with_empty_checks = {**raw, "checks": []}
-    with pytest.raises(ValueError, match="checks"):
+    with pytest.raises(ValueError, match="at least one check"):
         RuntimeHooksManifest.model_validate(with_empty_checks)
 
 
 def test_browser_check_uses_headless_shell_and_each_cell_fits_its_budget() -> None:
-    from infra2_sdk.delivery import CELL_POLICIES, resolve_check_cells
+    from infra2_sdk.delivery import CELL_POLICIES
 
     hooks = _load_hooks()
     walk_tree = next(row for row in hooks.checks if row.id == "walk_tree")
     assert "--only-shell" in walk_tree.bootstrap
     for cell in EXPECTED_CELL_CHECKS:
-        total = sum(row.timeout_seconds for row in hooks.checks if cell in resolve_check_cells(row))
+        total = sum(row.timeout_seconds for row in hooks.checks if cell in row.resolve_cells())
         assert total <= CELL_POLICIES[cell].budget_seconds, (cell, total)
 
 

@@ -1,9 +1,35 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+from enum import StrEnum
+
 from infra2_sdk.config import EnvironmentTier
-from infra2_sdk.service import Dependency, DependencyKind, DependencyManifest
 
 from truealpha_runtime.config import CoreRuntimeSettings, RuntimeSettings
+
+
+class DependencyKind(StrEnum):
+    CODE_DOMINANT = "code_dominant"
+
+
+@dataclass(frozen=True)
+class Dependency:
+    name: str
+    kind: DependencyKind
+    required_in: frozenset[EnvironmentTier]
+    env_vars: frozenset[str]
+
+
+@dataclass(frozen=True)
+class DependencyManifest:
+    dependencies: tuple[Dependency, ...]
+
+    def __iter__(self):
+        return iter(self.dependencies)
+
+    def required_for(self, tier: EnvironmentTier) -> frozenset[str]:
+        return frozenset(dep.name for dep in self.dependencies if tier in dep.required_in)
+
 
 _ALL = frozenset(EnvironmentTier)
 _IDENTITY_FIELDS = frozenset({"environment", "git_commit_sha"})

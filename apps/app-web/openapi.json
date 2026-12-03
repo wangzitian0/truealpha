@@ -1486,58 +1486,6 @@
         ]
       }
     },
-    "/livez": {
-      "get": {
-        "tags": [
-          "system"
-        ],
-        "summary": "Livez",
-        "operationId": "system_livez",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProbeResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/readyz": {
-      "get": {
-        "tags": [
-          "system"
-        ],
-        "summary": "Readyz",
-        "operationId": "system_readyz",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProbeResponse"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Service Unavailable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProbeResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/health": {
       "get": {
         "tags": [
@@ -2423,9 +2371,9 @@
       },
       "CheckDetail": {
         "properties": {
-          "status": {
-            "type": "string",
-            "title": "Status"
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
           },
           "detail": {
             "type": "string",
@@ -2434,19 +2382,14 @@
           "duration_ms": {
             "type": "number",
             "title": "Duration Ms"
-          },
-          "required": {
-            "type": "boolean",
-            "title": "Required"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "status",
+          "ok",
           "detail",
-          "duration_ms",
-          "required"
+          "duration_ms"
         ],
         "title": "CheckDetail"
       },
@@ -4125,39 +4068,6 @@
           "service"
         ],
         "title": "PrincipalKind"
-      },
-      "ProbeResponse": {
-        "properties": {
-          "status": {
-            "type": "string",
-            "title": "Status"
-          },
-          "service": {
-            "type": "string",
-            "title": "Service"
-          },
-          "reasons": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reasons"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "status",
-          "service"
-        ],
-        "title": "ProbeResponse"
       },
       "RankingsResponse": {
         "properties": {

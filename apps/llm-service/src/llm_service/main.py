@@ -10,7 +10,7 @@ import psycopg
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
-from infra2_sdk.config import assert_env
+from infra2_sdk.config import EnvironmentManifest, assert_env
 from infra2_sdk.service import init_service
 from starlette.types import ASGIApp, Receive, Scope, Send
 from truealpha_contracts.environment_contract import load_environment_contract
@@ -39,9 +39,17 @@ HEAD_ENVIRONMENTS_SQL = "select 1 from mart.served_head_environments limit 1"
 
 _SYSTEM_PROBES: dict[str, str] = {
     "/health": "system_health",
-    "/livez": "system_livez",
-    "/readyz": "system_readyz",
 }
+_DEPLOYED_REQUIRED_ENVS = frozenset(
+    {
+        "ENVIRONMENT",
+        "GIT_COMMIT_SHA",
+        "CONFIGURATION_SHA256",
+        "SECRET_KEY",
+        "S3_ENDPOINT",
+        "MCP_BEARER_TOKEN",
+    }
+)
 
 
 class _McpRuntime:
@@ -72,7 +80,17 @@ _mcp_runtime = _McpRuntime()
 
 
 def refuse_to_boot_on_a_missing_environment() -> None:
-    assert_env(ENV_MANIFEST_PATH, require_injected=settings.is_deployed)
+    manifest = EnvironmentManifest.from_file(ENV_MANIFEST_PATH)
+    if settings.is_deployed:
+        manifest = manifest.model_copy(
+            update={
+                "fields": tuple(
+                    f.model_copy(update={"required": True}) if f.env in _DEPLOYED_REQUIRED_ENVS else f
+                    for f in manifest.fields
+                )
+            }
+        )
+    assert_env(manifest)
 
 
 @asynccontextmanager
@@ -271,9 +289,9 @@ logging.getLogger().handlers.clear()
 init_service(
     app,
     "truealpha-llm-service",
-    require_issued_identity=True,
-    suppress_probe_telemetry=True,
     health_extra=_data_engine_health_extra,
+    check_timeout_seconds=10.0,
+    cache_seconds=0.0,
 )
 
 for route in app.routes:

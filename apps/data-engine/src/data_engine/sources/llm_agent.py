@@ -18,7 +18,8 @@ from typing import Any
 
 import httpx
 import httpx2
-from infra2_sdk.llm import DecodingSpec, LlmSettings, create_llm_agent, llm_call_context
+from infra2_sdk.llm import DecodingSpec, LlmSettings, create_llm_agent
+from infra2_sdk.telemetry import bind_log_context
 from openai import AsyncOpenAI
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ModelHTTPError as SdkModelHTTPError
@@ -241,24 +242,26 @@ def call_provider(
         timeout=float(task.timeout_seconds),
     )
     agent = create_llm_agent(
-        llm_cfg,
+        call_site,
+        settings=llm_cfg,
         model=ZaiModel(str(request_body["model"]), provider=ZaiProvider(openai_client=client)),
-        call_site=call_site,
         decoding=agent_decoding,
         instructions=task.instructions,
-        usage_limits=UsageLimits(request_limit=1),
         max_attempts=1,
         retries=0,
         capabilities=[_SeatRetry(budget, captured)],
     )
-    with llm_call_context(
-        call_site=call_site,
-        decoding_version=decoding.decoding_version,
-        domain_run_id=gateway.current_run_key(),
-        prompt_sha256=task.prompt_sha256,
-    ):
+    ctx_fields = {
+        k: v
+        for k, v in {
+            "infra.llm.domain_run_id": gateway.current_run_key(),
+            "infra.llm.prompt_sha256": task.prompt_sha256,
+        }.items()
+        if v is not None
+    }
+    with bind_log_context(**ctx_fields):
         try:
-            agent.run_sync(user_content)
+            agent.run_sync(user_content, usage_limits=UsageLimits(request_limit=1))
         except Exception as failure:
             return _after_failed_run(captured, failure)
         finally:
