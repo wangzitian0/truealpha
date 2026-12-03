@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from typing import Any
 
 import psycopg
@@ -212,7 +213,7 @@ def test_get_fund_valuations_deduplicates_decisions_across_served_heads() -> Non
                 conn.execute(
                     "insert into mart.current_pointer (pointer_id, content_sha256, environment, universe_id, "
                     "universe_version, factor_id, target_run_id, sequence, previous_run_id, advanced_at) "
-                    "values (%s, %s, (select environment from mart.environment_identity), %s, 'v1', 'f', %s, 0, null, "
+                    "values (%s, %s, (select environment from mart.environment_identity), %s, 'v1', 'gross_profit_per_employee', %s, 0, null, "
                     "now() - %s::interval)",
                     (f"current-pointer:{digit * 64}", digit * 64, uid, cid, age),
                 )
@@ -266,8 +267,10 @@ def test_rc4_fund_holdings_views_isolate_run_id_without_future_vintage_leakage()
                 "(entity_id, scheme, value, valid_from, transaction_time, source, raw_ref, method, confidence, mapping_version) "
                 "values "
                 "(%s, 'sec-series', 'S000999002', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'r0', 'asserted', 1, 'v1'), "
-                "(%s, 'name', 'RC4 Test ETF', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'r1', 'asserted', 1, 'v1')",
-                (fund_uuid, fund_uuid),
+                "(%s, 'name', 'RC4 Test ETF', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'r1', 'asserted', 1, 'v1'), "
+                "(%s, 'cik', '0001652044', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'r2', 'asserted', 1, 'v1'), "
+                "(%s, 'cik', '0000320193', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'r3', 'asserted', 1, 'v1')",
+                (fund_uuid, fund_uuid, i1, i2),
             )
             conn.execute(
                 "insert into staging.fund_holding_facts "
@@ -344,4 +347,4 @@ def test_rc4_fund_holdings_views_isolate_run_id_without_future_vintage_leakage()
             ).fetchone()
             assert run1_rows == [("Older Run Holding", "2026-06-30")]
             assert run2_rows == [("Newer Run Holding", "2026-09-30")]
-            assert cov1 == ("10.0",) or cov1 == ("10",)
+            assert cov1 is not None and Decimal(cov1[0]) == Decimal("10")
