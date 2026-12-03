@@ -11,14 +11,15 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from functools import lru_cache
 from types import SimpleNamespace
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import httpx
 import psycopg
 from infra2_sdk.service import request_with_retry
+from truealpha_contracts.calendar import (
+    xnys_session_close_utc,
+)
 from truealpha_contracts.environment_contract import load_environment_contract
 
 from data_engine.config import settings
@@ -56,86 +57,8 @@ UNADJUSTED = "none"
 DEFAULT_ADJUST = SPLIT_ADJUSTED
 DAILY_SERIES: tuple[str, ...] = (SPLIT_ADJUSTED, UNADJUSTED)
 DAILY_LOOKBACK_YEARS = 3
-MAX_BAR_LAG_SESSIONS = 1
 _RAW_REF_PREFIX = "twelvedata:time_series"
 _DAILY_TABLE = "staging.market_prices_daily"
-_XNYS_TZ = ZoneInfo("America/New_York")
-_XNYS_CLOSE_HOUR = 16
-_XNYS_EARLY_CLOSE_HOUR = 13
-
-
-def easter_sunday(year: int) -> date:
-    a_val, b_val, c_val = year % 19, year // 100, year % 100
-    d_val, e_val = b_val // 4, b_val % 4
-    f_val = (b_val + 8) // 25
-    g_val = (b_val - f_val + 1) // 3
-    h_val = (19 * a_val + b_val - d_val - g_val + 15) % 30
-    i_val, k_val = c_val // 4, c_val % 4
-    l_val = (32 + 2 * e_val + 2 * i_val - h_val - k_val) % 7
-    m_val = (a_val + 11 * h_val + 22 * l_val) // 451
-    return date(year, (h_val + l_val - 7 * m_val + 114) // 31, ((h_val + l_val - 7 * m_val + 114) % 31) + 1)
-
-
-def _nth_weekday(year: int, month: int, weekday: int, nth: int) -> date:
-    first = 1 + (weekday - date(year, month, 1).weekday()) % 7
-    return date(year, month, first + 7 * (nth - 1))
-
-
-def _observed_holiday(day: date, *, observe_saturday: bool = True) -> date | None:
-    if day.weekday() == 5:
-        return day - timedelta(days=1) if observe_saturday else None
-    return day + timedelta(days=1) if day.weekday() == 6 else day
-
-
-def xnys_holidays(year: int) -> set[date]:
-    last_may = date(year, 5, 31)
-    candidates: list[date | None] = [
-        _observed_holiday(date(year, 1, 1), observe_saturday=False),
-        _nth_weekday(year, 1, 0, 3),
-        _nth_weekday(year, 2, 0, 3),
-        easter_sunday(year) - timedelta(days=2),
-        last_may - timedelta(days=last_may.weekday()),
-        _observed_holiday(date(year, 6, 19)) if year >= 2021 else None,
-        _observed_holiday(date(year, 7, 4)),
-        _nth_weekday(year, 9, 0, 1),
-        _nth_weekday(year, 11, 3, 4),
-        _observed_holiday(date(year, 12, 25)),
-        date(2025, 1, 9) if year == 2025 else None,
-    ]
-    return {day for day in candidates if day is not None}
-
-
-def is_xnys_trading_day(day: date) -> bool:
-    return day.weekday() < 5 and day not in xnys_holidays(day.year)
-
-
-def most_recent_xnys_session(day: date) -> date:
-    curr = day
-    while not is_xnys_trading_day(curr):
-        curr -= timedelta(days=1)
-    return curr
-
-
-def oldest_session_within_lag(latest: date) -> date:
-    oldest = latest
-    for _ in range(MAX_BAR_LAG_SESSIONS):
-        oldest = most_recent_xnys_session(oldest - timedelta(days=1))
-    return oldest
-
-
-@lru_cache(maxsize=32)
-def xnys_early_close_days(year: int) -> set[date]:
-    early_closes = {_nth_weekday(year, 11, 3, 4) + timedelta(days=1)}
-    if is_xnys_trading_day(xmas_eve := date(year, 12, 24)):
-        early_closes.add(xmas_eve)
-    if date(year, 7, 4).weekday() in (1, 2, 3, 4) and is_xnys_trading_day(date(year, 7, 3)):
-        early_closes.add(date(year, 7, 3))
-    return early_closes
-
-
-def xnys_session_close_utc(trading_date: date) -> datetime:
-    hour = _XNYS_EARLY_CLOSE_HOUR if trading_date in xnys_early_close_days(trading_date.year) else _XNYS_CLOSE_HOUR
-    return datetime(trading_date.year, trading_date.month, trading_date.day, hour, 0, tzinfo=_XNYS_TZ).astimezone(UTC)
 
 
 class TwelveDataRateLimitError(Exception):

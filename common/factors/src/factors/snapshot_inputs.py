@@ -29,6 +29,7 @@ from truealpha_contracts.common import (
     content_ref,
     require_aware,
 )
+from truealpha_contracts.metrics import IssuerClass as OperatingBranch
 from truealpha_contracts.strategy import LaborEfficiencyTreePin, LargeModelValueV0Definition
 
 from factors.panel import definition_pins, snapshot_field_specs
@@ -79,12 +80,6 @@ class MetricFreshness(StrEnum):
     FRESH = "fresh"
     STALE = "stale"
     UNKNOWN = "unknown"
-
-
-class OperatingBranch(StrEnum):
-    NON_FINANCIAL = "non_financial"
-    FINANCIAL = "financial"
-    INSURANCE = "insurance"
 
 
 class CoreReasonCode(StrEnum):

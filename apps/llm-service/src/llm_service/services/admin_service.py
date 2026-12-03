@@ -439,20 +439,22 @@ def _parse_iso_utc(raw: Any) -> datetime | None:
 
 
 def _verdict_cadence_map(contract: Any, env: str | None) -> dict[str, float]:
-    verdicts_cfg = getattr(contract, "nightly_verdicts", None) or {}
-    checks = verdicts_cfg.get("checks", {})
-    per_universe = verdicts_cfg.get("per_universe", {})
+    verdicts_cfg = getattr(contract, "nightly_verdicts", None)
+    if verdicts_cfg is None:
+        return {}
+    checks = verdicts_cfg.get("checks", {}) if isinstance(verdicts_cfg, dict) else verdicts_cfg.checks
+    per_universe = verdicts_cfg.get("per_universe", {}) if isinstance(verdicts_cfg, dict) else verdicts_cfg.per_universe
     cadences: dict[str, float] = {
-        str(name): float(meta.get("cadence_hours", 24)) for name, meta in checks.items() if isinstance(meta, dict)
+        str(name): float(meta.get("cadence_hours", 24) if isinstance(meta, dict) else meta.cadence_hours)
+        for name, meta in checks.items()
     }
     scheduled_lanes = [contract.universes[k].lane_name for k in contract.scheduled_universes(env)]
     if not scheduled_lanes and not env:
         scheduled_lanes = [u.lane_name for u in contract.universes.values() if not u.is_sentinel]
     for name, meta in per_universe.items():
-        if isinstance(meta, dict):
-            cadence = float(meta.get("cadence_hours", 24))
-            for lane in scheduled_lanes:
-                cadences[f"{name}@{lane}"] = cadence
+        cadence = float(meta.get("cadence_hours", 24) if isinstance(meta, dict) else meta.cadence_hours)
+        for lane in scheduled_lanes:
+            cadences[f"{name}@{lane}"] = cadence
     return cadences
 
 
@@ -465,7 +467,12 @@ def _enrich_nightly_verdicts(
     contract = load_environment_contract()
     check_now = now or datetime.now(UTC)
     cadence_by_name = _verdict_cadence_map(contract, env)
-    all_per_universe = (getattr(contract, "nightly_verdicts", None) or {}).get("per_universe", {})
+    verdicts_cfg = getattr(contract, "nightly_verdicts", None)
+    all_per_universe = (
+        (verdicts_cfg.get("per_universe", {}) if isinstance(verdicts_cfg, dict) else verdicts_cfg.per_universe)
+        if verdicts_cfg is not None
+        else {}
+    )
     enriched: list[dict[str, Any]] = []
     seen: set[str] = set()
     for row in verdicts:
@@ -474,8 +481,9 @@ def _enrich_nightly_verdicts(
         seen.add(name)
         base_name = name.split("@", 1)[0]
         cadence_hours = cadence_by_name.get(name)
-        if cadence_hours is None and "@" in name and isinstance(all_per_universe.get(base_name), dict):
-            cadence_hours = float(all_per_universe[base_name].get("cadence_hours", 24))
+        if cadence_hours is None and "@" in name and base_name in all_per_universe:
+            meta = all_per_universe[base_name]
+            cadence_hours = float(meta.get("cadence_hours", 24) if isinstance(meta, dict) else meta.cadence_hours)
         max_age_hours = round(cadence_hours * 2.0, 2) if cadence_hours is not None else None
         ran_at_dt = _parse_iso_utc(item.get("ran_at"))
         delta_seconds = (check_now - ran_at_dt).total_seconds() if ran_at_dt else None
@@ -1532,7 +1540,12 @@ def get_admin_settings(*, database_url: str | None = None) -> AdminSettingsRespo
                 }
                 for e in contract.metric_applicability
             ],
-            standards_plane_schedules=dict(getattr(contract, "standards_plane_schedules", None) or {}),
+            standards_plane_schedules=(
+                sps.model_dump(mode="json")
+                if (sps := getattr(contract, "standards_plane_schedules", None)) is not None
+                and hasattr(sps, "model_dump")
+                else dict(sps or {})
+            ),
         )
 
     return with_ops_reader(_q, database_url=database_url)
@@ -1587,7 +1600,8 @@ def trigger_pipeline(
             raise ValueError("max_cells must be >= 1")
         if token_budget < 1000:
             raise ValueError("token_budget must be >= 1000")
-        threshold = (req.confidence_threshold or "0.60").strip() or "0.60"
+        default_threshold = str(confidence_band_thresholds()[1])
+        threshold = (req.confidence_threshold or default_threshold).strip() or default_threshold
         cfg = {
             "universe": target_universe,
             "max_cells": max_cells,

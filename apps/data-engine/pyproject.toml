@@ -19,7 +19,6 @@ dependencies = [
     "httpx2>=2.16",
     "openai>=3.57",
     "moomoo-api>=10.8.6808",
-    "pandas>=2.0.0",
     "psycopg[binary]>=3.2.0",
     "pydantic-settings>=2.2.0",
     "truealpha-contracts",

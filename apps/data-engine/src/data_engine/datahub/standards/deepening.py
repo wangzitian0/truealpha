@@ -8,6 +8,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from truealpha_contracts.confidence_bands import confidence_band_thresholds
 from truealpha_contracts.ports import RawObjectStore
 
 from data_engine.contracts.standards import STANDARDS
@@ -204,7 +205,7 @@ def run_uncertainty_deepening(
     *,
     universe: str = "topt",
     cutoff: datetime,
-    confidence_threshold: Decimal = Decimal("0.60"),
+    confidence_threshold: Decimal = confidence_band_thresholds()[1],
     max_cells: int = 8,
     token_budget: int = 200_000,
     http: Any = None,

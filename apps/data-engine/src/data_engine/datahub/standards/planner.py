@@ -8,6 +8,8 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
+from truealpha_contracts.confidence_bands import confidence_band_thresholds
+
 from data_engine.contracts.standards import MetricStandard
 from data_engine.datahub._helpers import OBSERVATION_VINTAGE_JOIN, has_table, safe_fetchall
 from data_engine.datahub.canonical_issuer import signed_predecessor_ciks
@@ -204,7 +206,7 @@ def deepening_cells(
     issuers: Sequence[UniverseIssuer],
     *,
     cutoff: datetime,
-    confidence_threshold: Decimal = Decimal("0.60"),
+    confidence_threshold: Decimal = confidence_band_thresholds()[1],
     max_cells: int = 10,
 ) -> list[DeepeningCandidate]:
     """Identify uncertain or incomplete `(issuer, standard)` cells for escalated token deepening."""

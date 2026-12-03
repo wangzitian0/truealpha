@@ -13,6 +13,7 @@ from importlib import resources
 from typing import Any, Literal
 
 from pydantic import Field, field_validator
+
 from truealpha_contracts.common import FrozenModel
 
 ORACLE_POLICY_RESOURCE = "oracle_policy.v1.json"

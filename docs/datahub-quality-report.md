@@ -45,7 +45,7 @@ of cells whose close did:
 | open, high, low, close | `RECONCILIATION_POLICY` | USD |
 | volume | `VOLUME_RECONCILIATION_POLICY` | shares |
 
-`common/runtime/src/truealpha_runtime/reconciliation_policies.py` holds every policy.
+`common/contracts/src/truealpha_contracts/reconciliation_policies.py` holds every policy.
 Each policy holds its version, its source order and its tolerance.
 
 Volume is not a price: it is each vendor's own aggregation of the consolidated tape and settles later than prices. Superseded `market-volume-fusion:v1` used a 2% tolerance; active `market-volume-fusion:v2` in `reconciliation_policies.py` enforces `CONSENSUS_RELATIVE_TOLERANCE` (`0.1%`, `MEDIAN_CONSENSUS`), moving strictly by measured spread.

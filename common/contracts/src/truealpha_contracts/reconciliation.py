@@ -13,6 +13,7 @@ from itertools import combinations
 from typing import Any
 
 from pydantic import Field, field_validator
+
 from truealpha_contracts.common import (
     SHA256_PATTERN,
     AwareDatetime,

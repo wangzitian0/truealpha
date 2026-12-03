@@ -6,7 +6,7 @@ import functools
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
@@ -189,36 +189,3 @@ class OmitNoneFields(BaseModel):
     @_p.model_serializer(mode="wrap")
     def omit_absent_fields(self, handler: _p.SerializerFunctionWrapHandler) -> dict[str, Any]:
         return drop_none_fields(handler(self), *self.omit_none_fields)
-
-
-class AttrBox(dict[str, Any]):
-    optional_attrs: ClassVar[tuple[str, ...]] = ()
-
-    def __getattr__(self, name: str) -> Any:
-        if name in self.optional_attrs:
-            return self.get(name)
-        try:
-            return self[name]
-        except KeyError as exc:
-            raise AttributeError(name) from exc
-
-    def model_dump(
-        self, *, mode: str = "json", exclude: set[str] | None = None, include: set[str] | None = None
-    ) -> dict[str, Any]:
-        return {
-            k: (v.model_dump(mode=mode) if hasattr(v, "model_dump") else dict(v) if isinstance(v, Mapping) else v)
-            for k, v in self.items()
-            if (not exclude or k not in exclude) and (include is None or k in include)
-        }
-
-    def model_dump_json(self) -> str:
-        return json.dumps(self, default=lambda x: x.model_dump(mode="json") if hasattr(x, "model_dump") else str(x))
-
-    def model_copy(self, *, update: Mapping[str, Any] | None = None) -> AttrBox:
-        return type(self)({**self, **(update or {})})
-
-
-def box_attrs(o: Any, cls: type[AttrBox] = AttrBox) -> Any:
-    if type(o) is dict:
-        return cls({k: box_attrs(v, cls) for k, v in o.items()})
-    return tuple(box_attrs(x, cls) for x in o) if isinstance(o, (list, tuple)) else o

@@ -7,6 +7,7 @@ from typing import Any
 
 import dagster as dg
 from truealpha_contracts.common import CaptureEnvironment
+from truealpha_contracts.confidence_bands import confidence_band_thresholds
 
 from data_engine import db
 from data_engine.config import settings
@@ -208,7 +209,7 @@ def pipeline_trigger_sensor(context: dg.SensorEvaluationContext):
                         universe=str(cfg.get("universe") or "topt"),
                         max_cells=int(cfg.get("max_cells") or 8),
                         token_budget=int(cfg.get("token_budget") or 200_000),
-                        confidence_threshold=str(cfg.get("confidence_threshold") or "0.60"),
+                        confidence_threshold=str(cfg.get("confidence_threshold") or confidence_band_thresholds()[1]),
                     )
                 except Exception as exc:  # noqa: BLE001
                     context.log.warning(f"Skipping invalid deepening trigger request {request_id}: {exc}")

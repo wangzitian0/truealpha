@@ -1,6 +1,5 @@
 {
   "apps/data-engine/tests/capture_core/test_environment_identity_declaration.py": 2.74,
-  "apps/data-engine/tests/contracts/test_calendar.py": 0.0,
   "apps/data-engine/tests/contracts/test_capture_control.py": 0.0,
   "apps/data-engine/tests/contracts/test_datahub.py": 0.0,
   "apps/data-engine/tests/contracts/test_evidence_graph.py": 0.0,
@@ -55,6 +54,7 @@
   "apps/llm-service/tests/test_pg_session_jit.py": 0.38,
   "apps/llm-service/tests/test_telemetry.py": 9.91,
   "apps/llm-service/tests/test_wave4_cards_and_backtest_trigger.py": 0.01,
+  "common/contracts/tests/test_calendar.py": 0.0,
   "common/contracts/tests/test_confidence.py": 0.0,
   "common/contracts/tests/test_content_addressing_is_shared.py": 0.0,
   "common/contracts/tests/test_environment_contract.py": 0.01,

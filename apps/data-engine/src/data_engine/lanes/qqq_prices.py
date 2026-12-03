@@ -10,6 +10,7 @@ from typing import Any
 import dagster as dg
 import psycopg
 from pydantic import Field
+from truealpha_contracts.calendar import MAX_BAR_LAG_SESSIONS
 from truealpha_contracts.environment_contract import UTILIZATION_CEILING
 from truealpha_contracts.universes import lane_name
 
@@ -18,7 +19,6 @@ from data_engine.config import settings
 from data_engine.datahub.capture_core.source_registrations import origin_per_key_cost
 from data_engine.datahub.capture_core.universe_plane import resolve_universe_corpus
 from data_engine.datahub.market_prices import (
-    MAX_BAR_LAG_SESSIONS,
     TWELVE_DATA_SEAT,
     TwelveDataApiError,
     TwelveDataClient,

@@ -15,8 +15,8 @@ from factors.snapshot_inputs import CoreSnapshotInput
 from truealpha_contracts.confidence import wilson_95_upper_bound
 from truealpha_contracts.metrics import INPUT_KEY_ALIASES, METRICS
 from truealpha_contracts.models import DataSource
+from truealpha_contracts.oracle_policy import load_oracle_policy
 
-from data_engine.contracts.oracle_policy import load_oracle_policy
 from data_engine.contracts.sentinel_known_answers import SentinelKnownAnswer, load_sentinel_known_answers
 from data_engine.datahub._helpers import (
     CAPTURE_OBSERVATION_JOIN,

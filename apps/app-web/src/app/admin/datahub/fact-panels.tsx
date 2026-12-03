@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { formatCell, formatCompactUtc, formatRatio, formatShortSha } from "@/client/format";
 import { ResearchTable } from "@/components/research-table";
+import { confidenceBand } from "@/contracts/confidenceBands.generated";
 
 export function safeCell(value: unknown): string {
   if (value === null || value === undefined || value === "") return formatCell(null);
@@ -174,12 +175,12 @@ function resolveTierSummary(
   let high = 0;
   let med = 0;
   let low = 0;
-  // Fallback thresholds match confidence_bands.v1.json (high_from=0.80, medium_from=0.60).
   for (const cell of cellEntries) {
     const tier = typeof cell.tier === "string" ? cell.tier.trim().toLowerCase() : "";
     const confNum = Number(cell.confidence);
-    if (tier === "high" || (!tier && Number.isFinite(confNum) && confNum >= 0.80)) high += 1;
-    else if (tier === "medium" || (!tier && Number.isFinite(confNum) && confNum >= 0.60)) med += 1;
+    const band = tier || (confidenceBand(confNum) ?? "low");
+    if (band === "high") high += 1;
+    else if (band === "medium") med += 1;
     else low += 1;
   }
   return `${high} / ${med} / ${low}`;

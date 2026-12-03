@@ -104,7 +104,7 @@ def _chart_settles_its_session(key: FetchKey, body: bytes) -> bool:
 
 
 def _session_is_final(body: bytes, end: date) -> bool:
-    from data_engine.datahub.market_prices import is_xnys_trading_day, xnys_session_close_utc
+    from truealpha_contracts.calendar import is_xnys_trading_day, xnys_session_close_utc
 
     if end > gateway._utcnow().date():
         return False

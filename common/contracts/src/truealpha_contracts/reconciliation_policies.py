@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from truealpha_runtime.reconciliation import CONSENSUS_RELATIVE_TOLERANCE, ConflictBehavior, ReconciliationPolicy
+from truealpha_contracts.reconciliation import CONSENSUS_RELATIVE_TOLERANCE, ConflictBehavior, ReconciliationPolicy
 
 _MKT_SOURCES = ("yahoo-chart:v1", "twelve-data:v1", "moomoo-kline:v1")
 

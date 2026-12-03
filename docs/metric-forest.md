@@ -385,13 +385,9 @@ exist or cannot be computed**:
 under a uniform capital charge (JPM's negative GPPE), one-offs, currency effects, outliers,
 winsorization and class-specific adjustments are expressed as declared, versioned edges
 (parameters, per-class bindings) and node policies in this forest — never as a change to the
-captured fact, which stays available for every other consumer.
-
-In the registry this is `truealpha_contracts.metrics.PHYSICALLY_NON_NEGATIVE`: `must-be-non-negative`
-is reserved for the quantities listed there, each with the reason it cannot be negative, and
-`test_must_be_non_negative_is_reserved_for_physical_quantities` fails when any other node forbids
-a negative value. Every new node (MVA, SBC, labor cost, marketing cost, …) is therefore
-`may-be-negative` or `sign-is-signal` unless it is a physical quantity.
+captured fact, which stays available for every other consumer. Every new node (MVA, SBC,
+labor cost, marketing cost, …) is `may-be-negative` or `sign-is-signal` unless it is a
+non-negative physical quantity enforced by the node's `sign_policy`.
 
 ## 7. The wide row, generated from the registry
 

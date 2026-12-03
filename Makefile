@@ -138,6 +138,7 @@ test-web:
 contract-conformance:
 	uv run python common/contracts/conformance/export_environment_contract.py --check
 	uv run python common/contracts/conformance/export_strategy_definitions.py --check
+	uv run python common/contracts/conformance/export_confidence_bands.py --check
 
 # The one pre-PR command: static checks on the changed files, then the named tests.
 check:

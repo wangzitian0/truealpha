@@ -15,8 +15,8 @@ from factors.panel import ALL_ISSUER_CLASSES, IssuerClass, snapshot_field_specs
 from psycopg import Connection
 from truealpha_contracts.common import canonical_sha256
 from truealpha_contracts.confidence import ContinuousConfidencePolicy, SourceConfidenceEvidence
-from truealpha_contracts.universes import key_of_lane, record
-from truealpha_runtime.reconciliation import (
+from truealpha_contracts.confidence_bands import confidence_band
+from truealpha_contracts.reconciliation import (
     MEDIAN_QUORUM_GROUPS,
     ConflictBehavior,
     ReconciliationOutcome,
@@ -25,11 +25,12 @@ from truealpha_runtime.reconciliation import (
     SourceAssertion,
     reconcile_source_assertions,
 )
-from truealpha_runtime.reconciliation_policies import (
+from truealpha_contracts.reconciliation_policies import (
     FIELD_RECONCILIATION_POLICIES,
     FINANCIAL_FACT_RECONCILIATION_POLICY,
     INDEX_MEMBERSHIP_POLICY,
 )
+from truealpha_contracts.universes import key_of_lane, record
 
 from data_engine.datahub._helpers import CAPTURE_OBSERVATION_JOIN, execute_many, fetch_run_cutoff, parse_decimal
 from data_engine.datahub.capture_core.executor import SERVED_BY_FAILOVER
@@ -1062,9 +1063,9 @@ def build_report(
     lineages = sorted({o.lineage for o in all_origins if o.value is not None})
     tier_counts = {
         name: {
-            "high": sum(1 for grade in cells.values() if grade.confidence >= Decimal("0.80")),
-            "medium": sum(1 for grade in cells.values() if Decimal("0.60") <= grade.confidence < Decimal("0.80")),
-            "low": sum(1 for grade in cells.values() if grade.confidence < Decimal("0.60")),
+            "high": sum(1 for grade in cells.values() if confidence_band(grade.confidence) == "high"),
+            "medium": sum(1 for grade in cells.values() if confidence_band(grade.confidence) == "medium"),
+            "low": sum(1 for grade in cells.values() if confidence_band(grade.confidence) == "low"),
         }
         for name, cells in grades.items()
     }

@@ -13,7 +13,7 @@ from data_engine.contracts.standards import (
 )
 from pydantic import ValidationError
 from truealpha_contracts.metrics import METRICS
-from truealpha_runtime.reconciliation import ReconciliationPolicy
+from truealpha_contracts.reconciliation import ReconciliationPolicy
 
 pytestmark = pytest.mark.contract
 

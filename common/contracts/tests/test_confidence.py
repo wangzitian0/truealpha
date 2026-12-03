@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import subprocess
+import sys
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -11,6 +14,7 @@ from truealpha_contracts.confidence import (
     SourceConfidenceEvidence,
     wilson_95_upper_bound,
 )
+from truealpha_contracts.confidence_bands import confidence_band, confidence_band_thresholds
 
 pytestmark = pytest.mark.contract
 
@@ -79,3 +83,15 @@ def test_wilson_95_upper_bound() -> None:
     assert wilson_95_upper_bound(0, 0) is None
     assert wilson_95_upper_bound(0, 80) == 0.045818
     assert wilson_95_upper_bound(1, 10) == 0.40415
+
+
+def test_confidence_bands_ts_conformance() -> None:
+    hi, med = confidence_band_thresholds()
+    assert confidence_band(hi) == "high"
+    assert confidence_band(hi - Decimal("0.01")) == "medium"
+    assert confidence_band(med) == "medium"
+    assert confidence_band(med - Decimal("0.01")) == "low"
+    assert confidence_band(None) is None
+    export_py = Path(__file__).resolve().parents[1] / "conformance" / "export_confidence_bands.py"
+    proc = subprocess.run([sys.executable, str(export_py), "--check"], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr

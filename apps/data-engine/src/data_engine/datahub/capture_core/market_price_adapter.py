@@ -10,9 +10,9 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from truealpha_contracts import reconciliation_policies
 from truealpha_contracts.common import canonical_sha256
 from truealpha_contracts.models import DataSource
-from truealpha_runtime import reconciliation_policies
 
 from data_engine.contracts.datahub import CaptureWorkItem
 from data_engine.contracts.obligation_reason_codes import ObligationReasonCode
@@ -280,7 +280,7 @@ def _serves_session(quote: MarketPriceQuote, target: MarketPriceTarget) -> bool:
 
 
 def last_settled_session_date(cutoff: datetime) -> date:
-    from data_engine.contracts.calendar import settled_session_for_cutoff
+    from truealpha_contracts.calendar import settled_session_for_cutoff
 
     return settled_session_for_cutoff(cutoff)
 
