@@ -10,6 +10,8 @@ from pydantic import SerializerFunctionWrapHandler, model_serializer
 from truealpha_contracts.common import FrozenModel, drop_none_fields, load_data_json
 from truealpha_contracts.execution import AvailabilityStatus, InputEvidenceStatus
 
+from truealpha_runtime.db_pool import pooled_connection
+
 NO_SERVED_ROW: Final = "no_row_in_served_head"
 KNOWN_ENTITY_DISPLAY: Final[dict[str, tuple[str, str]]] = {
     k: (v[0], v[1]) for k, v in load_data_json("registries.v1.json")["known_entity_display"].items()
@@ -198,7 +200,7 @@ def _display_keys_for_row(row: dict[str, Any]) -> tuple[str, ...]:
 
 def _query_rows(database_url: str, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
     with (
-        psycopg.connect(database_url, connect_timeout=5) as conn,
+        pooled_connection(database_url, connect_timeout=5, connect_fn=psycopg.connect) as conn,
         conn.cursor(row_factory=dict_row) as cur,
     ):
         cur.execute("set local role mart_readonly")

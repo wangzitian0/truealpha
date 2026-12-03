@@ -1,0 +1,277 @@
+"""Shared read-only `mart` DTOs and helpers for domain services (zero sibling service imports)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, Field
+from truealpha_contracts.environment_contract import UnknownUniverse, load_environment_contract
+from truealpha_contracts.strategy import ExclusionReason
+from truealpha_contracts.universes import id_prefix_like, universes_with_role
+from truealpha_runtime.issuer_modules_mart import (
+    ENTITY_DISPLAY_SQL,
+    _display_keys_for_row,
+    resolve_static_entity_display,
+)
+from truealpha_runtime.research_report_mart import POINTER_HEAD_SQL
+
+from llm_service.services._db import with_mart_readonly
+
+SERVED_HEAD_SQL = "select run_id, freshness, availability from mart.served_head"
+DASHBOARD_STRATEGY_ID = "large_model_value_v0"
+
+EXCLUSION_LABELS: dict[str, str] = {
+    reason.value: reason.value.replace("_", " ").capitalize() for reason in ExclusionReason
+}
+
+WIDE_PANEL_INPUT_KEYS: tuple[str, ...] = (
+    "gross_profit",
+    "pre_provision_profit",
+    "revenue_total",
+    "total_assets",
+    "stockholders_equity",
+    "tangible_common_equity",
+    "employees_total",
+    "last_close",
+    "shares_outstanding",
+)
+GPPE_VARIANT_KEYS: tuple[str, ...] = (
+    "gppe_uniform_charge_v0",
+    "gppe_banking_tce_v1",
+    "gppe_operating_financial_v1",
+)
+RANKING_PANEL_INPUT_KEYS: tuple[str, ...] = (
+    "operating_gross_profit",
+    "capital_adjusted_gross_profit",
+    "tangible_common_equity",
+    "total_gross_return",
+    "employees_total",
+)
+
+_PANEL_NODE_KEY_ALIASES: dict[str, tuple[str, ...]] = {
+    "revenue_total": ("revenue_total", "revenue"),
+    "last_close": ("last_close", "price"),
+}
+_PRESERVED_AVAILABILITY_STATUSES = frozenset({"not_applicable", "low_confidence", "stale", "error"})
+
+
+class EntityDisplayItem(BaseModel):
+    issuer_id: str
+    ticker: str
+    display_name: str | None = None
+    label: str
+
+
+class WidePanelCellDto(BaseModel):
+    node_key: str
+    period: str | None = None
+    value: str | None = None
+    confidence: str | None = None
+    availability: str = "unavailable"
+
+
+class DecisionProvenanceDto(BaseModel):
+    operating_period_end: str | None = None
+    revenue_period_end: str | None = None
+    shares_period_end: str | None = None
+    universe_id: str | None = None
+    universe_version: str | None = None
+    universe_sha256: str | None = None
+    gppe_definition_sha256: str | None = None
+    tier_definition_sha256: str | None = None
+
+
+class StrategyDecisionItemDto(BaseModel):
+    issuer_id: str
+    label: str
+    cutoff_at: str
+    outcome: str
+    eligible: bool
+    tier: str | None = None
+    capital_adjusted_labor_efficiency: str | None = None
+    labor_efficiency_metric: str | None = None
+    current_price_to_sales: str | None = None
+    target_price_to_sales: str | None = None
+    current_price_to_gross_profit: str | None = None
+    target_price_to_gross_profit: str | None = None
+    valuation_basis: str | None = None
+    current_multiple: str | None = None
+    target_multiple: str | None = None
+    valuation_gap: str | None = None
+    confidence: str | None = None
+    exclusion_reason: str | None = None
+    exclusion_label: str | None = None
+    rank: int | None = None
+    target_weight: str | None = None
+    peg: str | None = None
+    peg_rank: int | None = None
+    availability: str = "unavailable"
+    source_evidence_status: str | None = None
+    peg_reason_codes: list[str] = Field(default_factory=list)
+    trace_id: str = ""
+    gppe_variants: dict[str, WidePanelCellDto | None] = Field(default_factory=dict)
+    panel_inputs: dict[str, WidePanelCellDto | None] = Field(default_factory=dict)
+    provenance: DecisionProvenanceDto = Field(default_factory=DecisionProvenanceDto)
+
+
+def served_run_predicate(column: str, universe_prefix: str | None = None) -> str:
+    """Require a non-withheld non-canary `mart.served_head` match, failing closed when empty."""
+    prefix_filter = f"starts_with(h.universe_id, '{universe_prefix}') and " if universe_prefix else ""
+    return (
+        f"{column} in (select h.run_id from mart.served_head h "
+        f"where {prefix_filter}h.run_id is not null and not starts_with(h.universe_id, 'universe:canary-'))"
+    )
+
+
+def resolve_governed_head_run_id(cur: Any, universe_like: str) -> tuple[str | None, str | None]:
+    """Resolve the governed served run id for `universe_like`, failing closed when unavailable."""
+    cur.execute(POINTER_HEAD_SQL, (universe_like,))
+    row = cur.fetchone()
+    if row is None:
+        return None, "no served head for strategy"
+    if row.get("availability") == "unavailable" or row.get("run_id") is None:
+        reason = str(row.get("staleness_reason") or "").strip() or "older_than_30d"
+        return None, f"head_unavailable: {reason}"
+    return str(row["run_id"]), None
+
+
+def id_prefix_like_for_role(role: str) -> str:
+    return id_prefix_like(universes_with_role(role)[0])  # type: ignore[arg-type]
+
+
+def display_label(issuer_id: str, display_map: dict[str, EntityDisplayItem]) -> str:
+    if item := display_map.get(issuer_id):
+        return item.label
+    return resolve_static_entity_display(issuer_id)[2]
+
+
+def load_entity_display_items_from_cursor(cur: Any) -> dict[str, EntityDisplayItem]:
+    """Load `mart.entity_identity` issuer display items indexed by canonical and legacy keys."""
+    cur.execute(ENTITY_DISPLAY_SQL)
+    out: dict[str, EntityDisplayItem] = {}
+    for row in cur.fetchall():
+        issuer_id = str(row.get("issuer_id") or "").strip()
+        if not issuer_id:
+            continue
+        ticker = str(row.get("ticker") or "").strip()
+        display_name = str(row.get("display_name") or "").strip() or None
+        if ticker and display_name:
+            label = display_name if display_name.startswith(f"{ticker} ·") else f"{ticker} · {display_name}"
+        else:
+            label = ticker or display_name or issuer_id
+        item = EntityDisplayItem(issuer_id=issuer_id, ticker=ticker, display_name=display_name, label=label)
+        for idx, key in enumerate(_display_keys_for_row(row)):
+            if idx == 0:
+                out[key] = item
+            else:
+                out.setdefault(key, item)
+    return out
+
+
+def load_entity_display_items(*, database_url: str | None = None) -> dict[str, EntityDisplayItem]:
+    return with_mart_readonly(load_entity_display_items_from_cursor, database_url=database_url)
+
+
+def load_wide_panel_from_cursor(cur: Any, node_keys: tuple[str, ...]) -> dict[str, dict[str, WidePanelCellDto]]:
+    requested = set(node_keys)
+    query_keys: list[str] = []
+    seen_q: set[str] = set()
+    for key in node_keys:
+        for candidate in _PANEL_NODE_KEY_ALIASES.get(key, (key,)):
+            if candidate not in seen_q:
+                seen_q.add(candidate)
+                query_keys.append(candidate)
+
+    sql = f"""
+      select coalesce(ei.legacy_id, v.issuer_id) as issuer_id,
+             v.node_key, v.period, v.value::text as value,
+             v.confidence::text as confidence,
+             coalesce(v.availability_status, 'unavailable') as availability_status
+      from mart.metric_node_values v
+      left join lateral (
+        select ei.legacy_id from mart.entity_identity ei
+        where ei.entity_id::text = v.issuer_id order by ei.legacy_id limit 1
+      ) ei on true
+      where {served_run_predicate("v.run_id")}
+        and v.node_key = any(%s::text[])
+      order by coalesce(ei.legacy_id, v.issuer_id), v.node_key, v.period desc
+    """
+
+    alias_targets = {
+        "revenue": "revenue_total",
+        "price": "last_close",
+    }
+
+    cur.execute(sql, (query_keys,))
+    by_issuer: dict[str, dict[str, WidePanelCellDto]] = {}
+    for row in cur.fetchall():
+        iid = row.get("issuer_id")
+        nkey = row.get("node_key")
+        if not isinstance(iid, str) or not isinstance(nkey, str):
+            continue
+        bucket = by_issuer.setdefault(iid, {})
+        targets = [nkey] if nkey in requested else []
+        if (aliased := alias_targets.get(nkey)) and aliased in requested and aliased not in targets:
+            targets.append(aliased)
+        for target_key in targets:
+            if target_key in bucket:
+                continue
+            bucket[target_key] = WidePanelCellDto(
+                node_key=target_key,
+                period=row.get("period"),
+                value=row.get("value"),
+                confidence=row.get("confidence"),
+                availability=str(row.get("availability_status") or "unavailable"),
+            )
+    return by_issuer
+
+
+def normalize_peg_convention(value: str | None) -> str:
+    if value in {"consensus", "analyst_consensus"}:
+        return "consensus"
+    if value in {"guidance", "company_guidance"}:
+        return "guidance"
+    if value in {"geometric_cagr", "cagr_3y"}:
+        return "geometric_cagr"
+    return "historical_cagr"
+
+
+def normalize_ranking_universe(value: str | None) -> str | None:
+    clean = (value or "").strip().lower()
+    if not clean:
+        keys = universes_with_role("strategy")
+        return keys[0] if keys else None
+    if clean == "all":
+        return "all"
+    if clean.startswith("universe-list:"):
+        clean = clean.split(":", 1)[1].strip()
+    contract = load_environment_contract()
+    if clean in contract.universes:
+        return clean
+    for key, rec in contract.universes.items():
+        if clean.startswith(rec.id_prefix):
+            return key
+    try:
+        return contract.universe_of_id(clean)
+    except UnknownUniverse:
+        return None
+
+
+def matches_ranking_universe(universe_id: str | None, universe: str) -> bool:
+    if universe == "all":
+        return True
+    if not universe_id:
+        return False
+    try:
+        return load_environment_contract().universe_of_id(universe_id) == universe
+    except UnknownUniverse:
+        return False
+
+
+def resolve_decision_availability(avail_status: Any, outcome_value: str, *, has_metrics: bool) -> str:
+    status = str(avail_status or "").strip()
+    if status in _PRESERVED_AVAILABILITY_STATUSES:
+        return status
+    if outcome_value == "excluded":
+        return "excluded"
+    return "available" if has_metrics else "unavailable"

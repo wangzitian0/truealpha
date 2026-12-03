@@ -207,6 +207,8 @@ grant select on mart.entity_identity to app_ops_reader;
 grant select on mart.issuer_basic_info to mart_readonly, app_ops_reader;
 grant select on mart.fund_holdings, mart.fund_holdings_resolved, mart.fund_holdings_coverage, mart.fund_holdings_valuation to mart_readonly;
 grant select on mart.fund_holdings, mart.fund_holdings_resolved, mart.fund_holdings_coverage, mart.fund_holdings_valuation to app_ops_reader;
+grant select on mart.fund_holdings_coverage_by_run, mart.fund_holdings_valuation_by_run to mart_readonly;
+grant select on mart.fund_holdings_coverage_by_run, mart.fund_holdings_valuation_by_run to app_ops_reader;
 grant select on mart.entity_display_resolution to mart_readonly;
 grant select on mart.entity_display_resolution to app_ops_reader;
 -- The /admin/datahub dashboard (#641 D5) joins heads to their quality grades and

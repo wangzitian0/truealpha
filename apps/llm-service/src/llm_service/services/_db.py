@@ -2,75 +2,29 @@
 
 from __future__ import annotations
 
-import atexit
-import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Literal
 
 import psycopg
-from psycopg.rows import dict_row
-from psycopg_pool import ConnectionPool
 from truealpha_runtime.access import AccessContext
+from truealpha_runtime.db_pool import close_pools, pooled_connection
 
 from llm_service.config import settings
 
 DatabaseRole = Literal["app_runtime", "mart_readonly", "app_ops_reader"]
 _ALLOWED_ROLES: frozenset[str] = frozenset({"app_runtime", "mart_readonly", "app_ops_reader"})
 _STATEMENT_TIMEOUT = "5s"
-_ORIG_PSYCOPG_CONNECT = psycopg.connect
-_POOL_LOCK = threading.Lock()
-_POOLS: dict[str, ConnectionPool[psycopg.Connection[dict[str, Any]]]] = {}
-
-
-def _get_pool(dsn: str) -> ConnectionPool[psycopg.Connection[dict[str, Any]]]:
-    with _POOL_LOCK:
-        pool = _POOLS.get(dsn)
-        if pool is None:
-            timeout = float(settings.database_connect_timeout_seconds)
-            pool = ConnectionPool(
-                dsn,
-                min_size=0,
-                max_size=8,
-                timeout=timeout,
-                kwargs={
-                    "connect_timeout": settings.database_connect_timeout_seconds,
-                    "row_factory": dict_row,
-                },
-                open=True,
-            )
-            _POOLS[dsn] = pool
-        return pool
-
-
-def close_pools() -> None:
-    """Close all open PostgreSQL connection pools cleanly."""
-    with _POOL_LOCK:
-        pools = list(_POOLS.values())
-        _POOLS.clear()
-    for pool in pools:
-        pool.close()
-
-
-atexit.register(close_pools)
-
-
-def _connect(*, database_url: str | None = None) -> psycopg.Connection[dict[str, Any]]:
-    return psycopg.connect(
-        database_url or settings.database_url,
-        connect_timeout=settings.database_connect_timeout_seconds,
-        row_factory=dict_row,
-    )
 
 
 @contextmanager
 def _role_connection(*, database_url: str | None = None) -> Iterator[psycopg.Connection[dict[str, Any]]]:
-    if database_url is not None or psycopg.connect is not _ORIG_PSYCOPG_CONNECT:
-        with _connect(database_url=database_url) as conn:
-            yield conn
-        return
-    pool = _get_pool(settings.database_url)
-    with pool.connection() as conn, conn.transaction():
+    with pooled_connection(
+        database_url or settings.database_url,
+        connect_timeout=settings.database_connect_timeout_seconds,
+        connect_fn=psycopg.connect,
+        force_direct=database_url is not None,
+    ) as conn:
         yield conn
 
 
@@ -128,3 +82,14 @@ def with_owner_scoped_runtime[T](
             cur.execute("select set_config('truealpha.tenant_id', %s, true)", (context.tenant_id,))
             cur.execute("select set_config('truealpha.principal_id', %s, true)", (context.principal_id,))
             return fn(cur)
+
+
+__all__ = [
+    "DatabaseRole",
+    "close_pools",
+    "with_app_runtime",
+    "with_mart_readonly",
+    "with_ops_reader",
+    "with_owner_scoped_runtime",
+    "with_role_client",
+]

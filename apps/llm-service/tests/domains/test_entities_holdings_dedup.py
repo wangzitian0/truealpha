@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from typing import Any
 
 import psycopg
@@ -79,6 +80,8 @@ def test_get_fund_valuations_passes_join_run_id_twice(monkeypatch: pytest.Monkey
     assert resp.funds[0].lines[0].ticker == "GOOG"
     assert resp.funds[0].lines[0].valuation_gap == "0.25"
     assert calls[0][1] == ("capture-run:" + "a" * 64,)
+    assert any("mart.fund_holdings_valuation_by_run" in sql for sql, _ in calls)
+    assert any("mart.fund_holdings_coverage_by_run" in sql and p == ("capture-run:" + "a" * 64,) for sql, p in calls)
 
 
 @pytest.mark.deps
@@ -210,7 +213,7 @@ def test_get_fund_valuations_deduplicates_decisions_across_served_heads() -> Non
                 conn.execute(
                     "insert into mart.current_pointer (pointer_id, content_sha256, environment, universe_id, "
                     "universe_version, factor_id, target_run_id, sequence, previous_run_id, advanced_at) "
-                    "values (%s, %s, (select environment from mart.environment_identity), %s, 'v1', 'f', %s, 0, null, "
+                    "values (%s, %s, (select environment from mart.environment_identity), %s, 'v1', 'gross_profit_per_employee', %s, 0, null, "
                     "now() - %s::interval)",
                     (f"current-pointer:{digit * 64}", digit * 64, uid, cid, age),
                 )
@@ -243,3 +246,105 @@ def test_get_fund_valuations_deduplicates_decisions_across_served_heads() -> Non
     assert holdings[0].ticker == "GOOG"
     # The QQQ fund_consolidation run matches scope.capture_run_id = join_run_id (priority_rank = 0), so 0.42 wins cleanly.
     assert holdings[0].valuation_gap == "0.42"
+
+
+@pytest.mark.deps
+def test_rc4_fund_holdings_views_isolate_run_id_without_future_vintage_leakage() -> None:
+    """CF-8 / RC4: Pinning fund_holdings_coverage_by_run and valuation_by_run isolates run_1 from newer run_2."""
+    from truealpha_runtime.mart_refresh import refresh_mart_materialized_views
+    from truealpha_runtime.testing import isolated_test_database
+
+    with isolated_test_database("rc4_run_pin") as db:
+        db_url = str(db)
+        with psycopg.connect(db_url) as conn:
+            fund_uuid = conn.execute(
+                "select staging.entity_mint('fund', 'sec-series', 'S000999002', 'rc4-test')"
+            ).fetchone()[0]  # type: ignore[index]
+            i1 = conn.execute("select staging.entity_mint('issuer', 'cik', '0001652044', 'rc4-test')").fetchone()[0]  # type: ignore[index]
+            i2 = conn.execute("select staging.entity_mint('issuer', 'cik', '0000320193', 'rc4-test')").fetchone()[0]  # type: ignore[index]
+            conn.execute(
+                "insert into staging.entity_aliases "
+                "(entity_id, scheme, value, valid_from, transaction_time, source, raw_ref, method, confidence, mapping_version) "
+                "values "
+                "(%s, 'sec-series', 'S000999002', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'r0', 'asserted', 1, 'v1'), "
+                "(%s, 'name', 'RC4 Test ETF', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'r1', 'asserted', 1, 'v1'), "
+                "(%s, 'cik', '0001652044', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'r2', 'asserted', 1, 'v1'), "
+                "(%s, 'cik', '0000320193', '2026-01-01', '2026-01-01T00:00:00Z', 'test', 'r3', 'asserted', 1, 'v1')",
+                (fund_uuid, fund_uuid, i1, i2),
+            )
+            conn.execute(
+                "insert into staging.fund_holding_facts "
+                "(fund_id, holding_id, holding_name, report_period, transaction_time, recorded_at, cusip, isin, "
+                "value_usd, percent_of_net_assets, confidence, raw_ref) values "
+                "(%s, %s, 'Older Run Holding', '2026-06-30', '2026-06-30T00:00:00Z', '2026-06-30T01:00:00Z', '02079K107', 'US02079K1079', 500, 10.0, 0.99, 'raw:1'), "
+                "(%s, %s, 'Newer Run Holding', '2026-09-30', '2026-09-30T00:00:00Z', '2026-09-30T01:00:00Z', '037833100', 'US0378331005', 900, 20.0, 0.99, 'raw:2')",
+                (fund_uuid, i1, fund_uuid, i2),
+            )
+            sp_id = f"schedule-policy:{'e' * 64}"
+            scope_id = f"capture-scope:{'f' * 64}"
+            conn.execute(
+                "insert into raw.capture_schedule_policies "
+                "(schedule_policy_id, content_sha256, policy_version, demanded_cadence, provider_availability_cadence, freshness_max_age, retry_policy, payload) "
+                "values (%s, %s, 'test-policy:v1', interval '1 day', 'manual-only:v1', interval '30 days', '{}'::jsonb, '{}'::jsonb)",
+                (sp_id, "e" * 64),
+            )
+            run_ids: list[str] = []
+            for seq, cutoff in enumerate(("2026-06-30T00:00:00Z", "2026-09-30T00:00:00Z"), start=1):
+                cpay = {
+                    "campaign_policy_id": f"rc4.policy:{seq}",
+                    "environment": "local_test",
+                    "cutoff": cutoff,
+                    "universe_refs": [
+                        {
+                            "content_sha256": "d" * 64,
+                            "universe_id": "universe:qqq-us-2026-09-30",
+                            "universe_version": "2026-09-30",
+                        }
+                    ],
+                }
+                crow = conn.execute(
+                    "select 'capture-campaign:' || raw.canonical_sha256(jsonb_build_object('kind', 'capture-campaign', 'identity', %s::jsonb)), raw.canonical_sha256(%s::jsonb)",
+                    (json.dumps(cpay), json.dumps(cpay)),
+                ).fetchone()
+                assert crow is not None
+                camp_id, camp_sha = crow
+                conn.execute(
+                    "insert into raw.capture_campaigns (campaign_id, content_sha256, policy_id, environment, cutoff, cutoff_canonical, universe_refs) "
+                    "values (%s, %s, %s, 'local_test', %s::timestamptz, %s, %s::jsonb)",
+                    (camp_id, camp_sha, f"rc4.policy:{seq}", cutoff, cutoff, json.dumps(cpay["universe_refs"])),
+                )
+                rpay = {
+                    "campaign_id": camp_id,
+                    "run_sequence": seq,
+                    "schedule_policy_id": sp_id,
+                    "capture_scope_id": scope_id,
+                }
+                rrow = conn.execute(
+                    "select 'capture-run:' || raw.canonical_sha256(jsonb_build_object('kind', 'capture-run', 'identity', %s::jsonb)), raw.canonical_sha256(%s::jsonb)",
+                    (json.dumps(rpay), json.dumps(rpay)),
+                ).fetchone()
+                assert rrow is not None
+                conn.execute(
+                    "insert into raw.capture_runs (run_id, campaign_id, run_sequence, schedule_policy_id, capture_scope_id, content_sha256) "
+                    "values (%s, %s, %s, %s, %s, %s)",
+                    (rrow[0], camp_id, seq, sp_id, scope_id, rrow[1]),
+                )
+                run_ids.append(str(rrow[0]))
+            conn.commit()
+            refresh_mart_materialized_views(conn, concurrently=False)
+
+            run1_rows = conn.execute(
+                "select holding_name, report_period::text from mart.fund_holdings_valuation_by_run where run_id = %s",
+                (run_ids[0],),
+            ).fetchall()
+            run2_rows = conn.execute(
+                "select holding_name, report_period::text from mart.fund_holdings_valuation_by_run where run_id = %s",
+                (run_ids[1],),
+            ).fetchall()
+            cov1 = conn.execute(
+                "select total_weight_pct::text from mart.fund_holdings_coverage_by_run where run_id = %s",
+                (run_ids[0],),
+            ).fetchone()
+            assert run1_rows == [("Older Run Holding", "2026-06-30")]
+            assert run2_rows == [("Newer Run Holding", "2026-09-30")]
+            assert cov1 is not None and Decimal(cov1[0]) == Decimal("10")

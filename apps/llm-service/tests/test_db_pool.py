@@ -8,6 +8,7 @@ from typing import Any
 import psycopg
 import pytest
 from llm_service.services import _db
+from truealpha_runtime import db_pool
 
 
 class _FakeTransaction:
@@ -70,7 +71,7 @@ def test_role_client_uses_and_closes_lazy_pool_per_dsn(monkeypatch: pytest.Monke
             self.closed = True
             events.append("pool_close")
 
-    monkeypatch.setattr(_db, "ConnectionPool", _FakePool)
+    monkeypatch.setattr(db_pool, "ConnectionPool", _FakePool)
     monkeypatch.setattr(_db.settings, "database_url", "postgresql://runtime@db:55432/truealpha")
     _db.close_pools()
     events.clear()
@@ -114,8 +115,11 @@ def test_explicit_database_url_bypasses_pool(monkeypatch: pytest.MonkeyPatch) ->
         return _FakeConn()
 
     monkeypatch.setattr(psycopg, "connect", _fake_connect)
-    monkeypatch.setattr(_db, "_get_pool", lambda _dsn: pytest.fail("should not use pool when monkeypatched"))
+    monkeypatch.setattr(db_pool, "_get_pool", lambda *_a, **_k: pytest.fail("should not use pool when monkeypatched"))
 
     res = _db.with_ops_reader(lambda _cur: "direct")
     assert res == "direct"
     assert len(connected) == 1
+    res_explicit = _db.with_ops_reader(lambda _cur: "explicit", database_url="postgresql://explicit@db:55432/truealpha")
+    assert res_explicit == "explicit"
+    assert connected[-1] == "postgresql://explicit@db:55432/truealpha"
