@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
+import pytest
 from data_engine.datahub import _helpers
 from data_engine.datahub.capture_core.concept_mapping import DEFAULT_RULESET
 from data_engine.datahub.capture_core.headcount import InMemoryHeadcountExtractor
@@ -18,6 +19,8 @@ from data_engine.datahub.strategy_history import HistoryIssuer, _ChunkedFactsLoa
 from data_engine.lanes.standards import history_run_config
 from data_engine.run_launcher import UNIVERSE_TAG, launch_tags
 from factors.snapshot_inputs import OperatingBranch
+
+pytestmark = pytest.mark.contract
 
 
 def test_cover_ratio_reader_reuses_http_and_caches_submissions_and_parsed_accessions(monkeypatch: Any) -> None:
@@ -547,7 +550,10 @@ def test_cover_ratio_reader_persistent_cache_skips_archive_download_and_degrades
 
         def execute(self, sql: str, params: tuple[Any, ...] = ()) -> _FakeCursor:
             normalized = " ".join(sql.lower().split())
-            if "to_regclass('staging.sec_filing_covers')" in normalized:
+            if "to_regclass" in normalized and (
+                (params and params[0] == "staging.sec_filing_covers")
+                or "to_regclass('staging.sec_filing_covers')" in normalized
+            ):
                 return _FakeCursor([(self.with_table,)])
             if "from staging.sec_filing_covers" in normalized:
                 parser_version, ciks = params

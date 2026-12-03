@@ -10,6 +10,8 @@ import pytest
 from llm_service.services import _db
 from truealpha_runtime import db_pool
 
+pytestmark = pytest.mark.contract
+
 
 class _FakeTransaction:
     def __init__(self, events: list[str]) -> None:

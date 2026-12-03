@@ -32,8 +32,19 @@ pytestmark = pytest.mark.deps
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MIGRATION = REPO_ROOT / "db" / "migrations" / "0003_mart.sql"
+DEEPENING_ARTIFACT_MIGRATION = (
+    REPO_ROOT / "db" / "migrations" / "20261203T1200_runtime_immutability_and_deepening_artifact.sql"
+)
+SERVED_ARTIFACT_SEED_MIGRATIONS = (MIGRATION, DEEPENING_ARTIFACT_MIGRATION)
 #: Squashed baseline defining `mart.served_head` and its seed rows.
 LIVE_VERSION_MIGRATION = MIGRATION
+
+
+def _all_served_artifact_seed_rows() -> list[dict[str, object]]:
+    return [
+        dict(row) for path in SERVED_ARTIFACT_SEED_MIGRATIONS for row in read_seed_rows(path, "mart.served_artifact")
+    ]
+
 
 AS_OF = datetime(2026, 10, 6, 12, 0, tzinfo=UTC)
 HOUR = timedelta(hours=1)
@@ -560,7 +571,7 @@ def test_the_reader_roles_can_read_the_served_head_and_its_tables(conn: psycopg.
     conn.execute(sql.SQL("set local role {}").format(sql.Identifier(role)))
     (row,) = served(conn, "universe:topt-us-roles")
     assert (row["head_run_id"], row["freshness"]) == (run_id, "stale")
-    registry_rows = len(read_seed_rows(MIGRATION, "mart.served_artifact"))
+    registry_rows = len(_all_served_artifact_seed_rows())
     limit_rows = len(read_seed_rows(MIGRATION, "mart.freshness_limit"))
     assert conn.execute("select count(*) from mart.served_artifact").fetchone() == (registry_rows,)
     assert conn.execute("select count(*) from mart.freshness_limit").fetchone() == (limit_rows,)
@@ -649,7 +660,11 @@ def test_a_missing_withhold_limit_fails_closed(conn: psycopg.Connection) -> None
     assert (row["availability"], row["run_id"], row["head_run_id"]) == ("unavailable", None, run_id)
 
 
-@pytest.mark.parametrize("migration", [MIGRATION], ids=["0003_mart"])
+@pytest.mark.parametrize(
+    "migration",
+    [MIGRATION, DEEPENING_ARTIFACT_MIGRATION],
+    ids=["0003_mart", "20261203T1200_runtime_immutability_and_deepening_artifact"],
+)
 def test_a_replay_with_no_change_takes_no_strong_lock(conn: psycopg.Connection, migration: Path) -> None:
     """Boot-lock rule: a replay on a settled database holds only three lock modes. They are
     ACCESS SHARE, ROW EXCLUSIVE and the SHARE UPDATE EXCLUSIVE of a comment. A strong lock on a
@@ -681,6 +696,6 @@ def test_the_database_holds_exactly_the_seed_in_the_migration(conn: psycopg.Conn
     )
     columns = "artifact_key, lane, schedule_name, universe_like, family, served_to, wired"
     registry = conn.execute(f"select {columns} from mart.served_artifact").fetchall()
-    seeded = [tuple(row.values()) for row in read_seed_rows(MIGRATION, "mart.served_artifact")]
+    seeded = [tuple(row.values()) for row in _all_served_artifact_seed_rows()]
     assert sorted(registry, key=lambda row: row[0]) == sorted(seeded, key=lambda row: row[0])
     assert registry

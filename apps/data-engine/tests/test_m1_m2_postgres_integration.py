@@ -46,15 +46,15 @@ def _issuer_id(name: str) -> str:
 
 @pytest.fixture
 def connection():
-    from truealpha_runtime.testing import guard_db_write
+    from truealpha_runtime.testing import guard_db_write, skip_or_fail
 
     url = guard_db_write(os.environ.get("TRUEALPHA_TEST_DATABASE_URL"))
     try:
         conn = psycopg.connect(url, connect_timeout=3, autocommit=False)
     except psycopg.OperationalError as error:
-        if os.environ.get("DATABASE_URL") or os.environ.get("TRUEALPHA_REQUIRE_RUNTIME"):
+        if os.environ.get("DATABASE_URL"):
             pytest.fail(f"configured Postgres is unreachable: {error}", pytrace=False)
-        pytest.skip("no local Postgres; CI runs the required integration coverage")
+        skip_or_fail("no local Postgres; CI runs the required integration coverage")
 
     try:
         with conn.cursor() as cur:
@@ -63,12 +63,12 @@ def connection():
             )
             res = cur.fetchone()
             if not (res and res[0] and res[1]):
-                if os.environ.get("DATABASE_URL") or os.environ.get("TRUEALPHA_REQUIRE_RUNTIME"):
+                if os.environ.get("DATABASE_URL"):
                     pytest.fail(
                         "Connected to Postgres but M1/M2 mart tables are absent — run migrations before this shard.",
                         pytrace=False,
                     )
-                pytest.skip("PostgreSQL mart tables not available")
+                skip_or_fail("PostgreSQL mart tables not available")
         yield conn
     finally:
         conn.rollback()

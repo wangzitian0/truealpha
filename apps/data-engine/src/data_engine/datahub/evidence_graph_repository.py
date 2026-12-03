@@ -110,7 +110,7 @@ class PostgresEvidenceGraphRepository:
         node_ids = node_ids[:max_nodes]
         if root.node_id not in node_ids:
             node_ids = [root.node_id, *node_ids][:max_nodes]
-        nodes = tuple(self._load_node(node_id) for node_id in node_ids)
+        nodes = self._load_nodes(node_ids)
         edge_rows = self._connection.execute(
             "select edge_id, from_kind, from_id, to_kind, to_id, relation, valid_from, valid_to, transaction_time, recorded_at "
             "from staging.evidence_edges where from_id = any(%s) and to_id = any(%s)",
@@ -127,21 +127,27 @@ class PostgresEvidenceGraphRepository:
         )
         return ProvenanceClosure(root=root, reverse=reverse, nodes=nodes, edges=edges, truncated=truncated)
 
-    def _load_node(self, node_id: str) -> EvidenceNode:
-        row = self._connection.execute(
+    def _load_nodes(self, node_ids: list[str]) -> tuple[EvidenceNode, ...]:
+        if not node_ids:
+            return ()
+        rows = self._connection.execute(
             "select node_id, kind, content_sha256, valid_from, valid_to, transaction_time, recorded_at, supersedes_node_id "
-            "from staging.evidence_nodes where node_id = %s",
-            (node_id,),
-        ).fetchone()
-        if row is None:
-            raise LookupError(f"evidence node not found: {node_id}")
-        kind = EvidenceNodeKind(row[1])
-        return EvidenceNode(
-            ref=EvidenceNodeRef(kind=kind, node_id=row[0]),
-            content_sha256=row[2],
-            stamp=_stamp_from_row(row, 3),
-            supersedes=EvidenceNodeRef(kind=kind, node_id=row[7]) if row[7] is not None else None,
-        )
+            "from staging.evidence_nodes where node_id = any(%s)",
+            (node_ids,),
+        ).fetchall()
+        by_id: dict[str, EvidenceNode] = {}
+        for row in rows:
+            kind = EvidenceNodeKind(row[1])
+            by_id[str(row[0])] = EvidenceNode(
+                ref=EvidenceNodeRef(kind=kind, node_id=row[0]),
+                content_sha256=row[2],
+                stamp=_stamp_from_row(row, 3),
+                supersedes=EvidenceNodeRef(kind=kind, node_id=row[7]) if row[7] is not None else None,
+            )
+        missing = next((node_id for node_id in node_ids if node_id not in by_id), None)
+        if missing is not None:
+            raise LookupError(f"evidence node not found: {missing}")
+        return tuple(by_id[node_id] for node_id in node_ids)
 
     def advance(self, pointer: CurrentPointer) -> CurrentPointer:
         key = pointer.key

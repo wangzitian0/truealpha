@@ -18,6 +18,8 @@ from factors.panel import (
     evaluate_wide_panel,
 )
 
+pytestmark = pytest.mark.contract
+
 
 def test_evaluate_panel_expression_decimal_matches_polars_wide_panel_for_market_ratios() -> None:
     inputs = {

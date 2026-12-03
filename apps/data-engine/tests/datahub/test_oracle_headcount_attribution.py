@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import pytest
 from data_engine.contracts.sentinel_known_answers import SentinelKnownAnswer
 from data_engine.datahub.confidence_report import (
     OriginValue,
@@ -16,6 +17,8 @@ from data_engine.datahub.oracle_outcomes import (
     compare_known_answer,
     oracle_outcome_mass_by_origin,
 )
+
+pytestmark = pytest.mark.contract
 
 CUTOFF = datetime(2026, 11, 1, 22, 0, tzinfo=UTC)
 KNOWABLE = datetime(2026, 10, 30, 12, 0, tzinfo=UTC)

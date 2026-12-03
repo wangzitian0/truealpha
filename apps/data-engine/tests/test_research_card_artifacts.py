@@ -6,10 +6,13 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from data_engine.datahub import research_card_artifacts as mod
 from truealpha_contracts.execution import AvailabilityStatus
 from truealpha_runtime.research_cards import CardKind, CardSubject, ClaimClass
 from truealpha_runtime.research_report import ReportSectionKind, ResearchReportKind
+
+pytestmark = pytest.mark.contract
 
 
 def test_materialize_head_research_cards_enriches_paginates_ranking_and_includes_etf(monkeypatch: Any) -> None:

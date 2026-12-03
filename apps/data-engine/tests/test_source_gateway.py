@@ -995,15 +995,15 @@ def warehouse_seat(monkeypatch):
     import uuid
 
     import psycopg
-    from truealpha_runtime.testing import guard_db_write
+    from truealpha_runtime.testing import guard_db_write, skip_or_fail
 
     url = guard_db_write()
     try:
         psycopg.connect(url, connect_timeout=3).close()
     except psycopg.OperationalError as error:
-        if os.environ.get("DATABASE_URL") or os.environ.get("TRUEALPHA_REQUIRE_RUNTIME"):
+        if os.environ.get("DATABASE_URL"):
             pytest.fail(f"configured Postgres is unreachable: {error}", pytrace=False)
-        pytest.skip("no local Postgres; CI runs the required integration coverage")
+        skip_or_fail("no local Postgres; CI runs the required integration coverage")
     monkeypatch.setattr(gateway, "_writer", gateway.postgres_writer)
     monkeypatch.setattr(gateway.settings, "external_call_ledger", "postgres")
     seat = f"gate-test-{uuid.uuid4().hex[:12]}"

@@ -94,15 +94,14 @@ def test_vendor_accounts_shares_seats_and_live_readiness() -> None:
         "none_published",
         "not_known",
     }
-    for _n, lim in limits:
-        if lim.get("amount") is not None:
-            e = lim["evidence"]
-            ok = (
-                (e["source"] and e["checked_at"])
-                if e["kind"] == "published"
-                else e["kind"] in ("measured", "self_imposed")
-            )
-            assert ok
+    bounded = [(n, lim) for n, lim in limits if lim.get("amount") is not None]
+    assert bounded
+    for _n, lim in bounded:
+        e = lim["evidence"]
+        ok = (
+            (e["source"] and e["checked_at"]) if e["kind"] == "published" else e["kind"] in ("measured", "self_imposed")
+        )
+        assert ok
     pace = next(x for x in contract.vendor_accounts.accounts["yahoo"].limits if x.id == "pace")
     assert pace.evidence.kind == "self_imposed" and not pace.divided
     assert {contract.account_share("yahoo", e).share_in_window(1) for e in ENVIRONMENTS} == {pace.amount}

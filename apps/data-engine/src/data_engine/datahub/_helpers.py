@@ -207,7 +207,7 @@ def safe_fetchone(connection: Any, sql: str, params: Sequence[Any] = ()) -> Any 
 def has_table(connection: Any, qualified_name: str) -> bool:
     def _probe() -> bool:
         with connection.cursor() as cur:
-            cur.execute(f"select to_regclass('{qualified_name}')")
+            cur.execute("select to_regclass(%s)", (qualified_name,))
             res = cur.fetchone()
             return bool(res and res[0])
 

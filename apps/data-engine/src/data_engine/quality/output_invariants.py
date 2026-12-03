@@ -25,6 +25,8 @@ from truealpha_contracts.environment_contract import EnvironmentContract, load_e
 from truealpha_contracts.strategy import load_live_strategy_definition
 from truealpha_contracts.universes import id_prefix_like, universes_with_role
 
+from data_engine.config import settings
+
 SERVED_UNIVERSE_LIKES = tuple(id_prefix_like(k) for k in universes_with_role("strategy"))
 _SERVED_UNIVERSE_SQL = " or ".join(f"universe_id like '{p}'" for p in SERVED_UNIVERSE_LIKES)
 _MAX_INPUT_AGE_DAYS = load_live_strategy_definition().eligibility.maximum_input_age_days
@@ -717,10 +719,17 @@ def render_invariants(contract: EnvironmentContract) -> tuple[Invariant, ...]:
 INVARIANTS: tuple[Invariant, ...] = render_invariants(load_environment_contract())
 
 
-def _rows(connection: Any, sql: str) -> list[tuple]:
+def _rows(connection: Any, sql: str, params: tuple[Any, ...] | None = None) -> list[tuple]:
     with connection.cursor() as cursor:
-        cursor.execute(sql)
+        if params is None:
+            cursor.execute(sql)
+        else:
+            cursor.execute(sql, params)
         return cursor.fetchall()
+
+
+def _default_connect(database_url: str) -> Any:
+    return psycopg.connect(database_url, connect_timeout=settings.database_connect_timeout_seconds)
 
 
 _INSERT_RESULT_SQL = """
@@ -760,7 +769,7 @@ def check(
     *,
     require_coverage: bool = False,
     invariants: Sequence[Invariant] = INVARIANTS,
-    connect: Callable[[str], Any] = psycopg.connect,
+    connect: Callable[[str], Any] = _default_connect,
     persist: bool = False,
     dagster_run_id: str | None = None,
     checked_at: datetime | None = None,
@@ -773,7 +782,7 @@ def check(
         for invariant in invariants:
             missing_table = False
             if invariant.requires_table is not None:
-                reg = _rows(connection, f"select to_regclass('{invariant.requires_table}')")
+                reg = _rows(connection, "select to_regclass(%s)", (invariant.requires_table,))
                 missing_table = not reg or reg[0][0] is None
             if missing_table:
                 population = 0
