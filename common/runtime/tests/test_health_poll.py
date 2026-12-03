@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 
-from infra2_sdk.delivery import RuntimeHooksManifest, resolve_check_cells
+from infra2_sdk.delivery import RuntimeHooksManifest
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -112,8 +112,8 @@ def test_runtime_hooks_manifest_smoke_and_cells() -> None:
     manifest = RuntimeHooksManifest.from_file(_REPO_ROOT / "runtime-hooks.manifest.json")
     by_id = {row.id: row for row in manifest.checks}
     assert "health" not in by_id
-    assert resolve_check_cells(by_id["smoke"]) == ("preview.operation", "staging.operation", "prod.operation")
-    assert resolve_check_cells(by_id["nightly_verdicts"]) == ("scheduled_audit",)
+    assert by_id["smoke"].resolve_cells() == ("preview.operation", "staging.operation", "prod.operation")
+    assert by_id["nightly_verdicts"].resolve_cells() == ("scheduled_audit",)
     assert "infra2_sdk.delivery poll" in " ".join(by_id["smoke"].argv)
     assert "truealpha_tools.nightly_verdicts" in " ".join(by_id["nightly_verdicts"].argv)
     assert by_id["nightly_verdicts"].bootstrap == ""

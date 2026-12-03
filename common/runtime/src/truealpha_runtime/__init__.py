@@ -2,7 +2,6 @@
 
 from truealpha_runtime.checks import (
     DatabaseCheck,
-    DependencyStatus,
     GraphStoreCheck,
     ObjectStorageCheck,
     ProbeResult,
@@ -23,7 +22,6 @@ __all__ = [
     "DatabaseCheck",
     "Dependency",
     "DependencyManifest",
-    "DependencyStatus",
     "EnvironmentTier",
     "GraphStoreCheck",
     "ObjectStorageCheck",

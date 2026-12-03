@@ -16,7 +16,6 @@ from typing import Any
 
 import httpx
 import psycopg
-from infra2_sdk.service import request_with_retry
 from truealpha_contracts.calendar import (
     xnys_session_close_utc,
 )
@@ -199,8 +198,8 @@ class TwelveDataClient:
                     data=data,
                 )
 
-            final = request_with_retry(
-                SimpleNamespace(request=_send),
+            final = gateway.retry_http_request(
+                _send,
                 "GET",
                 url,
                 max_attempts=self.max_retries + 1,

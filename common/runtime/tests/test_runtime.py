@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 
 import pytest
 from botocore.exceptions import ClientError
-from infra2_sdk.storage import S3Settings
+from infra2_sdk.storage import S3
 from truealpha_contracts.models import DataSource, RawCapture
 from truealpha_runtime import (
     DEPENDENCY_MANIFEST,
@@ -130,7 +130,7 @@ def test_runtime_settings_converts_to_s3_settings():
     assert s3.bucket == "my-bucket"
     assert settings.s3_raw_prefix == "raw"
     assert s3.use_path_style is True
-    assert isinstance(s3, S3Settings)
+    assert isinstance(s3, S3)
 
     with pytest.raises(ValueError, match="S3_ENDPOINT"):
         RuntimeSettings(_env_file=None, environment="test", s3_endpoint=None).to_s3_settings()
@@ -162,10 +162,8 @@ def test_s3_raw_object_store_and_check_refuse_blank_endpoint():
         store.store(capture)
     with pytest.raises(RuntimeError, match="S3_ENDPOINT is not configured"):
         store.get(ref)
-    from truealpha_runtime.checks import DependencyStatus
-
     result = ObjectStorageCheck(settings, store=store).probe()
-    assert result.status is DependencyStatus.ABSENT
+    assert result.ok is False
     assert "S3_ENDPOINT is not configured" in (result.detail or "")
 
 

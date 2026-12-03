@@ -36,16 +36,14 @@ STATE_PROBE = """
 import json, logging
 import data_engine.dagster_defs
 from opentelemetry import trace
+from opentelemetry.instrumentation.logging.handler import LoggingHandler
 
 provider = trace.get_tracer_provider()
 resource = getattr(provider, "resource", None)
 print(json.dumps({
     "sdk_provider": hasattr(provider, "resource"),
     "service_name": resource.attributes.get("service.name") if resource else None,
-    "otlp_log_handlers": sum(
-        type(h).__name__ == "LoggingHandler" and type(h).__module__.startswith("opentelemetry")
-        for h in logging.getLogger().handlers
-    ),
+    "otlp_log_handlers": sum(isinstance(h, LoggingHandler) for h in logging.getLogger().handlers),
 }))
 """
 
@@ -99,17 +97,14 @@ def test_with_an_endpoint_and_the_rendered_identity_the_code_location_configures
     }
 
 
-@pytest.mark.parametrize(
-    ("missing", "named"),
-    [("OTEL_SERVICE_NAME", "OTEL_SERVICE_NAME"), ("OTEL_RESOURCE_ATTRIBUTES", "infra.iac.ref")],
-)
-def test_with_an_endpoint_but_without_the_identity_the_code_location_refuses_to_load(missing: str, named: str) -> None:
-    environ = {key: value for key, value in DEPLOYED.items() if key != missing}
-    result = run_python_probe(STATE_PROBE, {**environ, "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:9"})
-    assert result.returncode != 0, "the code location loaded and would have exported untagged telemetry"
-    assert "telemetry requires issued identity attributes when OTLP endpoint is set" in result.stderr
-    assert named in result.stderr
-    assert IAC_REF not in result.stderr, "names only, never values"
+def test_with_an_endpoint_and_no_issued_identity_loads_with_default_service_name() -> None:
+    environ = {"ENVIRONMENT": "production"}
+    with OtlpCollectorStub() as collector:
+        result = run_python_probe(STATE_PROBE, {**environ, "OTEL_EXPORTER_OTLP_ENDPOINT": collector.endpoint})
+    assert result.returncode == 0, result.stderr
+    state = _probe_state(result.stdout)
+    assert state["sdk_provider"] is True
+    assert state["service_name"] == "truealpha"
 
 
 def test_an_error_log_reaches_the_collector_under_the_rendered_identity() -> None:

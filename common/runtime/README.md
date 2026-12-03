@@ -33,15 +33,12 @@ It is the application half of infra2 `ops.observability` section 4.2:
   local development, CI and every test are unaffected. On the host network, the Dagster
   roles export to the host-loopback collector (`127.0.0.1:14318`, `#1231`); a process with
   no collector access is simply issued no endpoint.
-- On, the identity is consumed from infra2's deploy and never defaulted: `OTEL_SERVICE_NAME`
-  plus `deployment.environment.name`, `infra.service.id`, `service.version` and
-  `infra.iac.ref` in `OTEL_RESOURCE_ATTRIBUTES`. A missing key refuses startup by name.
-  `ENVIRONMENT` is not consulted for OTEL identity: a preview stack
-  runs with `ENVIRONMENT=staging` and its own `deployment.environment.name` (`pr-12`,
-  `canary-preview`, ...), which is exported as issued.
+- On, OpenTelemetry exports use the standard OTel environment variables (`OTEL_EXPORTER_OTLP_ENDPOINT`,
+  `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_EXPORTER_OTLP_HEADERS`) configured by infra2.
+  When `OTEL_RESOURCE_ATTRIBUTES` omits an alias, `ENVIRONMENT` supplies the canonical tier name.
 - Services with HTTP APIs (`llm_service.main`) call `infra2_sdk.service.init_service` for
-  FastAPI instrumentation, `X-Request-ID`, `/livez`, `/readyz`, `/health`, and probe suppression;
-  worker processes (`data_engine.dagster_defs`) call `infra2_sdk.telemetry.init_worker`. The Next.js app is not
+  FastAPI instrumentation, `X-Request-ID`, `/health`, and probe suppression on `/health` and `/api/health`;
+  worker processes (`data_engine.dagster_defs`) call `infra2_sdk.telemetry.Telemetry.init`. The Next.js app is not
   a Python service and is out of scope.
 - Complements init.md rule 9: Dagster's UI remains the surface for pipeline runs; this adds
   application-level signals (request errors, latency, logs) that infra2 can alert on.

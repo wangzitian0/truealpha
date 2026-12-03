@@ -125,12 +125,12 @@ jobs:
             ci-image-check/truealpha-llm-service:build llm_service.main:app --host 0.0.0.0 --port 8000)"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
           for _ in $(seq 1 20); do
-            if curl -fsS http://127.0.0.1:18000/livez >/dev/null; then
+            if body="$(curl -fsS --max-time 12 http://127.0.0.1:18000/health)" && grep -q "truealpha-llm-service" <<<"$body"; then
               exit 0
             fi
             sleep 1
           done
-          echo "::error::truealpha-llm-service failed /livez container smoke" >&2
+          echo "::error::truealpha-llm-service failed /health container smoke" >&2
           docker logs "$cid" >&2 || true
           exit 1
       - name: Smoke-test truealpha-app-web container boot

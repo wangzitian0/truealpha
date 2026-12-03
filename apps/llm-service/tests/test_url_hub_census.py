@@ -20,7 +20,7 @@ _DOMAIN_PREFIXES = (
     "/api/v1/auth",
     "/api/v1/admin",
 )
-_SYSTEM_PATHS = frozenset({"/livez", "/readyz", "/health"})
+_SYSTEM_PATHS = frozenset({"/health"})
 
 
 @pytest.mark.anyio

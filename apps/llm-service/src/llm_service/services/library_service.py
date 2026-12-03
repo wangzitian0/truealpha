@@ -10,7 +10,6 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from infra2_sdk.storage import create_s3_client, is_not_found, put_object_bytes, read_object_bytes
 from pydantic import BaseModel, Field
 from truealpha_contracts.common import require_stable_and_immutable
 from truealpha_runtime.access import AccessContext
@@ -33,6 +32,7 @@ from truealpha_runtime.research_report import (
     render_report_markdown,
 )
 from truealpha_runtime.research_report_mart import MartResearchReadRepository
+from truealpha_runtime.storage import is_not_found, put_object_bytes, read_object_bytes
 from truealpha_runtime.strategy_run_postgres import PostgresStrategyRunRepository
 
 from llm_service.config import settings
@@ -161,16 +161,23 @@ class LibraryReportResponse(BaseModel):
 
 
 _s3_client_lock = threading.Lock()
-_s3_client_cache: tuple[tuple[Any, Any], Any] | None = None
+_s3_client_cache: tuple[tuple[Any, ...], Any] | None = None
 
 
 def _s3_client() -> Any:
     global _s3_client_cache
-    key = (create_s3_client, settings.to_s3_settings())
+    key = (
+        settings.s3_endpoint,
+        settings.s3_bucket,
+        settings.s3_access_key,
+        settings.s3_secret_key.get_secret_value(),
+        settings.s3_region,
+        settings.s3_connect_timeout_seconds,
+    )
     with _s3_client_lock:
         if _s3_client_cache is not None and _s3_client_cache[0] == key:
             return _s3_client_cache[1]
-        client = create_s3_client(key[1])
+        client = settings.to_s3_settings().client()
         _s3_client_cache = (key, client)
         return client
 
@@ -757,7 +764,6 @@ __all__ = [
     "build_library_report",
     "clamp_list_limit",
     "create_document",
-    "create_s3_client",
     "delete_document",
     "export_or_render_card",
     "get_document_detail",

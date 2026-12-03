@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import bcrypt
 import jwt
-from infra2_sdk.service import RateLimitWindow
+from infra2_sdk.http import RateLimitWindow
 from pydantic import BaseModel
 from truealpha_runtime.access import AccessContext, AuthenticationMethod, PrincipalKind
 

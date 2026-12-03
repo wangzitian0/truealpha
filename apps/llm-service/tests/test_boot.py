@@ -27,7 +27,7 @@ def test_a_deployed_boot_refuses_a_missing_injected_value_by_name(monkeypatch: p
     refusal happens before the MCP session manager starts, so nothing is left half-open."""
     monkeypatch.delenv("GIT_COMMIT_SHA", raising=False)
     monkeypatch.setattr(main, "settings", Settings(_env_file=None, environment="staging"))
-    with pytest.raises(RuntimeError, match="GIT_COMMIT_SHA") as failure:
+    with pytest.raises(ValueError, match="GIT_COMMIT_SHA") as failure:
         with TestClient(main.app):
             pass
     assert "postgresql://" not in str(failure.value), "names only, never values"
@@ -42,7 +42,7 @@ def test_a_deployed_boot_refuses_a_missing_mcp_credential(monkeypatch: pytest.Mo
     monkeypatch.setenv("S3_ENDPOINT", "http://127.0.0.1:9000")
     monkeypatch.delenv("MCP_BEARER_TOKEN", raising=False)
     monkeypatch.setattr(main, "settings", Settings(_env_file=None, environment="staging"))
-    with pytest.raises(RuntimeError) as failure:
+    with pytest.raises(ValueError) as failure:
         main.refuse_to_boot_on_a_missing_environment()
     assert "MCP_BEARER_TOKEN" in str(failure.value)
     assert "GIT_COMMIT_SHA" not in str(failure.value)
@@ -63,7 +63,7 @@ def test_a_deployed_boot_refuses_a_missing_configuration_hash(monkeypatch: pytes
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("CONFIGURATION_SHA256", raising=False)
     monkeypatch.setattr(main, "settings", Settings(_env_file=None, environment="staging"))
-    with pytest.raises(RuntimeError, match="CONFIGURATION_SHA256"):
+    with pytest.raises(ValueError, match="CONFIGURATION_SHA256"):
         main.refuse_to_boot_on_a_missing_environment()
 
 

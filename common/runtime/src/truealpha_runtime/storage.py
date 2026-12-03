@@ -10,11 +10,46 @@ from dataclasses import dataclass
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
-from infra2_sdk.storage import S3Settings, create_s3_client, is_not_found, read_object_bytes
-from infra2_sdk.storage import ensure_bucket as ensure_bucket_sdk
+from infra2_sdk.storage import S3
 from truealpha_contracts.models import RawCapture, RawIngestionEnvelope, RawObjectRef
 
 from truealpha_runtime.config import RuntimeSettings
+
+_NOT_FOUND_CODES = frozenset({"404", "NoSuchKey", "NotFound", "NoSuchBucket"})
+
+
+def is_not_found(exc: Exception) -> bool:
+    """Return True if an S3 ClientError represents a missing bucket or key."""
+    if not isinstance(exc, ClientError):
+        return False
+    response = exc.response or {}
+    code = str(response.get("Error", {}).get("Code", ""))
+    status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return code in _NOT_FOUND_CODES or status == 404
+
+
+def read_object_bytes(client: Any, *, bucket: str, key: str) -> bytes:
+    """Read object bytes from S3 and close the streaming body."""
+    response = client.get_object(Bucket=bucket, Key=key)
+    body = response["Body"]
+    try:
+        return bytes(body.read())
+    finally:
+        close_fn = getattr(body, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+
+def put_object_bytes(
+    client: Any,
+    *,
+    bucket: str,
+    key: str,
+    data: bytes,
+    content_type: str = "application/octet-stream",
+) -> None:
+    """Write object bytes to S3 with content type."""
+    client.put_object(Bucket=bucket, Key=key, Body=data, ContentType=content_type)
 
 
 def _unconfigured(name: str) -> RuntimeError:
@@ -110,11 +145,11 @@ class S3RawObjectStore:
         self.settings = settings or RuntimeSettings()
         self.bucket = self.settings.s3_bucket
         self._has_injected_client = client is not None
-        self._s3_settings: S3Settings | None = None
+        self._s3_settings: S3 | None = None
         self._client: Any | None = client
 
     @property
-    def s3_settings(self) -> S3Settings:
+    def s3_settings(self) -> S3:
         if self._s3_settings is None:
             self._s3_settings = self.settings.to_s3_settings()
         return self._s3_settings
@@ -122,7 +157,7 @@ class S3RawObjectStore:
     @property
     def client(self) -> Any:
         if self._client is None:
-            self._client = create_s3_client(self.s3_settings)
+            self._client = self.s3_settings.client()
         return self._client
 
     def _require_endpoint(self) -> None:
@@ -137,8 +172,18 @@ class S3RawObjectStore:
         self._require_endpoint()
         allow_create = self.settings.may_create_bucket if create is None else create
         try:
-            if allow_create:
-                ensure_bucket_sdk(self.client, self.bucket, self.settings.s3_region)
+            if allow_create and not self._has_injected_client:
+                self.s3_settings.ensure_bucket(self.bucket)
+            elif allow_create:
+                try:
+                    self.client.head_bucket(Bucket=self.bucket)
+                except Exception as exc:
+                    if not is_not_found(exc):
+                        raise
+                    create_kw: dict[str, Any] = {"Bucket": self.bucket}
+                    if self.settings.s3_region and self.settings.s3_region != "us-east-1":
+                        create_kw["CreateBucketConfiguration"] = {"LocationConstraint": self.settings.s3_region}
+                    self.client.create_bucket(**create_kw)
             else:
                 self.client.head_bucket(Bucket=self.bucket)
         except Exception as exc:

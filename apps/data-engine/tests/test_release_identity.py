@@ -107,9 +107,7 @@ def test_a_release_that_changes_the_environment_contract_has_another_identity(tm
     target.write_text(json.dumps(manifest), encoding="utf-8")
     assert _measure(env_manifest_path=target).manifest_id == _measure().manifest_id, "same contract, same release"
 
-    manifest["fields"].append(
-        {"field": "new_vendor_key", "env": "NEW_VENDOR_KEY", "source": "human", "sensitive": True, "empty_ok": True}
-    )
+    manifest["fields"].append({"field": "new_vendor_key", "env": "NEW_VENDOR_KEY", "sensitive": True, "empty_ok": True})
     target.write_text(json.dumps(manifest), encoding="utf-8")
     assert _measure(env_manifest_path=target).manifest_id != _measure().manifest_id
 

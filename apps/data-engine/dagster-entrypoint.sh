@@ -18,12 +18,21 @@ set +a
 
 export DAGSTER_POSTGRES_URL="${DATABASE_URL}?options=-csearch_path%3Ddagster"
 
-# Boot validation (#1210). Refuse to start when the process lacks a variable that the image
-# manifest declares as injected. The validator checks names only and never prints values.
-# The validator is the SDK's own. truealpha v0.2.132 deleted its `truealpha_runtime.boot` re-export,
-# and the SDK import also works in the images before it (that module imported the same function).
-# A failure exits non-zero here, so "set -e" stops the script before "exec".
-python -c "from infra2_sdk.config import assert_env; assert_env('apps/data-engine/required-env.generated.json', require_injected=True)"
+# Boot validation (#1210). Refuse to start when the process lacks a deployed-required variable
+# or any variable marked required in the manifest. Checks names only and never prints values.
+python -c "
+from infra2_sdk.config import EnvironmentManifest, assert_env
+DEPLOYED_REQUIRED = frozenset({
+    'ENVIRONMENT', 'GIT_COMMIT_SHA', 'S3_ENDPOINT', 'RELEASE_ID',
+    'IMAGE_DIGEST', 'CONFIGURATION_SHA256', 'CAPTURE_APPROVED_BY', 'SEC_USER_AGENT',
+})
+m = EnvironmentManifest.from_file('apps/data-engine/required-env.generated.json')
+m = m.model_copy(update={'fields': tuple(
+    f.model_copy(update={'required': True}) if f.env in DEPLOYED_REQUIRED else f
+    for f in m.fields
+)})
+assert_env(m)
+"
 
 # Persist boot identity immediately so /api/health sees the new data-engine SHA without waiting
 # 50-85s for a Dagster sensor tick (#1982). Fail soft if DB is unreachable or not migrated yet.

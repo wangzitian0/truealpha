@@ -3,7 +3,7 @@
 import logging
 
 import dagster as dg
-from infra2_sdk.telemetry import init_worker
+from infra2_sdk.telemetry import Telemetry
 
 from data_engine.config import settings
 from data_engine.lanes import LANE_MODULES, lane_definitions
@@ -89,7 +89,7 @@ __all__ = [
     "topt_live_schedule",
 ]
 
-init_worker("truealpha", strict=True, require_issued_identity=True, log_level=logging.INFO)
+Telemetry.init("truealpha", log_level=logging.INFO)
 
 
 def with_in_process_executor(definitions: dg.Definitions) -> dg.Definitions:

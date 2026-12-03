@@ -21,9 +21,7 @@ def test_all_seven_domains_http_and_mcp_on_real_postgres_as_app_service_login(
     """Exercise all 7 HTTP domains and MCP read tools against real migrated Postgres as app_service_login."""
     with smoke_app_service_db(monkeypatch, "llm_api_smoke") as ctx:
         with TestClient(app) as client:
-            # 1. system probes read real Postgres views without falling back to "unknown"
-            livez = client.get("/livez")
-            assert livez.status_code == 200
+            # 1. system probe reads real Postgres views without falling back to "unknown"
             health = client.get("/health")
             assert health.status_code == 200
             health_payload = health.json()

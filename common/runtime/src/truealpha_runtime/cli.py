@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 from typing import Protocol
 
-from infra2_sdk.service import DependencyStatus, ProbeResult
+from infra2_sdk.service import ProbeResult
 
 from truealpha_runtime.checks import DatabaseCheck, GraphStoreCheck, ObjectStorageCheck
 from truealpha_runtime.config import RuntimeSettings
@@ -67,7 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     results = _run_probes(checks)
     unhealthy = False
     for check, result in zip(checks, results, strict=True):
-        print(f"{check.name}: {result.status.value} ({result.duration_ms:.1f}ms) {result.detail}")
-        if check.name in required and result.status is not DependencyStatus.PRESENT:
+        state = "present" if result.ok else "absent"
+        print(f"{check.name}: {state} ({result.duration_ms:.1f}ms) {result.detail}")
+        if check.name in required and not result.ok:
             unhealthy = True
     return 1 if unhealthy else 0
