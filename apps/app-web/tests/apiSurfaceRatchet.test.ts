@@ -3,9 +3,9 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { readFileSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -56,4 +56,27 @@ for (const forbidden of ["pg", "@types/pg", "@aws-sdk/client-s3", "bcryptjs", "@
   assert(!(forbidden in allDeps), `forbidden DB/auth package ${forbidden} in package.json`);
 }
 
-console.log(`apiSurfaceRatchet: ${paths.length} OpenAPI paths (${opIds.size} ops) and zero-DB dependencies verified`);
+// CF-9: api.ts must bind directly to generated OpenAPI paths, and no UI/component file may issue raw fetch().
+const apiTs = readFileSync(join(APP_ROOT, "src/client/api.ts"), "utf8");
+assert(
+  apiTs.includes('from "./openapi.generated"') && /\bpaths\b/.test(apiTs) && apiTs.includes("keyof paths"),
+  "src/client/api.ts must bind API routes to keyof paths from ./openapi.generated",
+);
+function walkTs(dir: string): string[] {
+  const out: string[] = [];
+  for (const ent of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, ent.name);
+    if (ent.isDirectory()) out.push(...walkTs(full));
+    else if (/\.(ts|tsx)$/.test(ent.name)) out.push(full);
+  }
+  return out;
+}
+const ALLOWED_RAW_FETCH = new Set(["src/client/api.ts", "src/server/auth/session.ts"]);
+for (const file of walkTs(join(APP_ROOT, "src"))) {
+  const rel = relative(APP_ROOT, file).replace(/\\/g, "/");
+  if (ALLOWED_RAW_FETCH.has(rel)) continue;
+  const src = readFileSync(file, "utf8");
+  assert(!/\bfetch\s*\(/.test(src), `CF-9 violation: raw fetch() found in ${rel}; route through src/client/api.ts`);
+}
+
+console.log(`apiSurfaceRatchet: ${paths.length} OpenAPI paths (${opIds.size} ops) and zero-DB/zero-raw-fetch verified`);

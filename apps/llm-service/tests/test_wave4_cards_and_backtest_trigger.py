@@ -612,9 +612,11 @@ def test_export_card_uses_all_universe_wildcard_and_verifies_stored_card_json(
     assert verified_against == ["Stored Materialized Card"]
 
 
-def test_card_materialize_endpoint_requires_admin_and_inserts_trigger_request(
+def test_admin_triggers_support_card_materialization_and_deepening_while_retiring_library_route(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from llm_service.services import admin_service
+
     recorded: list[tuple[str, Any]] = []
 
     class _FakeCur:
@@ -624,14 +626,14 @@ def test_card_materialize_endpoint_requires_admin_and_inserts_trigger_request(
         def fetchone(self) -> dict[str, int]:
             return {"request_id": 91}
 
-    monkeypatch.setattr(library_service, "with_app_runtime", lambda fn, **_k: fn(_FakeCur()))
+    monkeypatch.setattr(admin_service, "with_app_runtime", lambda fn, **_k: fn(_FakeCur()))
     member = auth_service.PrincipalRecord(principal_id="p:mem", tenant_id="t:1", principal_kind="member")
     admin = auth_service.PrincipalRecord(principal_id="p:adm", tenant_id="t:1", principal_kind="administrator")
     app.dependency_overrides[_deps.require_principal] = lambda: member
     try:
         denied = TestClient(app).post(
-            "/api/v1/library/cards/materialize",
-            json={"card_kind": "company", "subject_key": "NVDA"},
+            "/api/v1/admin/triggers",
+            json={"kind": "card_materialization", "card_kind": "company", "subject_key": "NVDA"},
         )
     finally:
         app.dependency_overrides.clear()
@@ -640,9 +642,17 @@ def test_card_materialize_endpoint_requires_admin_and_inserts_trigger_request(
     app.dependency_overrides[_deps.require_principal] = lambda: admin
     app.dependency_overrides[_deps.require_admin] = lambda: admin
     try:
-        resp = TestClient(app).post(
+        client = TestClient(app)
+        retired = client.post(
             "/api/v1/library/cards/materialize",
+            json={"card_kind": "company", "subject_key": "NVDA"},
+        )
+        assert retired.status_code == 404
+
+        resp = client.post(
+            "/api/v1/admin/triggers",
             json={
+                "kind": "card_materialization",
                 "card_kind": "company",
                 "subject_key": "NVDA",
                 "convention": "historical_cagr",
@@ -650,12 +660,30 @@ def test_card_materialize_endpoint_requires_admin_and_inserts_trigger_request(
                 "idempotency_key": "card-mat-nvda-1",
             },
         )
+        deep_resp = client.post(
+            "/api/v1/admin/triggers",
+            json={
+                "kind": "deepening",
+                "universe": "topt",
+                "max_cells": 6,
+                "token_budget": 120000,
+                "idempotency_key": "deepen-topt-1",
+            },
+        )
     finally:
         app.dependency_overrides.clear()
     assert resp.status_code == 202
     body = resp.json()
     assert body["request_id"] == 91
+    assert body["kind"] == "card_materialization"
     assert body["job_name"] == "research_card_materialization_pipeline"
     assert body["dedupe_key"] == "card-mat-nvda-1"
-    assert body["subject_key"] == "NVDA"
+    assert body["config"]["subject_key"] == "NVDA"
+
+    assert deep_resp.status_code == 202
+    deep_body = deep_resp.json()
+    assert deep_body["kind"] == "deepening"
+    assert deep_body["job_name"] == "deepen_uncertain_cells_pipeline"
+    assert deep_body["config"]["universe"] == "topt"
+    assert deep_body["config"]["max_cells"] == 6
     assert any("ops.pipeline_trigger_requests" in sql for sql, _ in recorded)

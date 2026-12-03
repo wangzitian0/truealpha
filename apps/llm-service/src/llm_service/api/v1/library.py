@@ -9,12 +9,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from truealpha_runtime.access import AccessContext
 from truealpha_runtime.research_report import ReportSectionKind, ResearchReportKind
 
-from llm_service.api.v1._deps import require_access_context, require_admin, require_principal
+from llm_service.api.v1._deps import require_access_context, require_principal
 from llm_service.services.library_service import (
     CardExportRequest,
     CardExportResponse,
-    CardMaterializeRequest,
-    CardMaterializeResponse,
     CreateDocumentRequest,
     CreateDocumentResponse,
     DeleteDocumentResponse,
@@ -27,7 +25,6 @@ from llm_service.services.library_service import (
     export_or_render_card,
     get_document_detail,
     list_documents,
-    queue_card_materialization,
 )
 
 router = APIRouter(prefix="/api/v1/library", tags=["library"], dependencies=[Depends(require_principal)])
@@ -72,23 +69,6 @@ def export_card(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from None
 
 
-@router.post(
-    "/cards/materialize",
-    response_model=CardMaterializeResponse,
-    status_code=status.HTTP_202_ACCEPTED,
-    operation_id="library_card_materialize",
-    dependencies=[Depends(require_admin)],
-)
-def materialize_card(
-    payload: CardMaterializeRequest,
-    context: AccessContext = Depends(require_access_context),
-) -> CardMaterializeResponse:
-    try:
-        return queue_card_materialization(context, payload)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
-
-
 @router.get("/documents", response_model=DocumentListResponse, operation_id="library_documents_list")
 def documents_list(
     limit: int | None = Query(default=None, ge=1, le=200),
@@ -108,7 +88,7 @@ def documents_list(
 
 
 @router.post(
-    "/documents", response_model=CreateDocumentResponse, status_code=201, operation_id="library_documents_create"
+    "/documents", response_model=CreateDocumentResponse, status_code=201, operation_id="library_document_create"
 )
 def documents_create(
     payload: CreateDocumentRequest,

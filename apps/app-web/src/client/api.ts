@@ -1,6 +1,7 @@
 import { resolveBackendOrigin } from "../backend-origin";
-import type { components } from "./openapi.generated";
+import type { components, paths } from "./openapi.generated";
 
+export type ApiPath = keyof paths;
 export type Schemas = components["schemas"];
 export type SessionResponse = Schemas["SessionResponse"];
 export type LoginRequest = Schemas["LoginRequest"];
@@ -33,8 +34,6 @@ export type CreateDocumentResponse = Schemas["CreateDocumentResponse"];
 export type DeleteDocumentResponse = Schemas["DeleteDocumentResponse"];
 export type CardExportRequest = Schemas["CardExportRequest"];
 export type CardExportResponse = Schemas["CardExportResponse"];
-export type CardMaterializeRequest = Schemas["CardMaterializeRequest"];
-export type CardMaterializeResponse = Schemas["CardMaterializeResponse"];
 export type OpsOverviewResponse = Schemas["OpsOverviewResponse"];
 export type DatahubStatsResponse = Schemas["DatahubStatsResponse"];
 export type AdminSettingsResponse = Schemas["AdminSettingsResponse"];
@@ -44,6 +43,10 @@ export type TriggerBacktestRequest = Schemas["TriggerBacktestRequest"];
 export type TriggerBacktestResponse = Schemas["TriggerBacktestResponse"];
 export type HeadRollbackRequest = Schemas["HeadRollbackRequest"];
 export type HeadRollbackResponse = Schemas["HeadRollbackResponse"];
+
+function apiRoute<P extends ApiPath>(template: P, params: Record<string, string> = {}): string {
+  return (template as string).replace(/\{([^}]+)\}/g, (_, key: string) => encodeURIComponent(params[key] ?? ""));
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -85,9 +88,15 @@ export async function apiRequest<T>(path: string, init: RequestInit & RequestOpt
   return (await res.json()) as T;
 }
 
-function qs(params: Record<string, string | number | undefined | null>): string {
+function qs(params: Record<string, string | number | readonly string[] | undefined | null>): string {
   const sp = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && String(v) !== "") sp.set(k, String(v));
+  for (const [k, v] of Object.entries(params)) {
+    if (Array.isArray(v)) {
+      for (const item of v) if (item !== undefined && item !== null && String(item) !== "") sp.append(k, String(item));
+    } else if (v !== undefined && v !== null && String(v) !== "") {
+      sp.set(k, String(v));
+    }
+  }
   const encoded = sp.toString();
   return encoded ? `?${encoded}` : "";
 }
@@ -96,46 +105,42 @@ const json = <T>(path: string, body: unknown, opts?: RequestOpts) =>
   apiRequest<T>(path, { method: "POST", body: JSON.stringify(body), ...opts });
 
 export const api = {
-  getSession: (opts?: RequestOpts) => apiRequest<SessionResponse>("/api/v1/auth/session", opts),
-  login: (body: LoginRequest) => json<LoginResponse>("/api/v1/auth/login", body),
-  logout: () => apiRequest<LogoutResponse>("/api/v1/auth/logout", { method: "POST" }),
-  getPanelUniverses: (opts?: RequestOpts) => apiRequest<UniverseOverviewResponse>("/api/v1/panel/universes", opts),
+  getSession: (opts?: RequestOpts) => apiRequest<SessionResponse>(apiRoute("/api/v1/auth/session"), opts),
+  login: (body: LoginRequest) => json<LoginResponse>(apiRoute("/api/v1/auth/login"), body),
+  logout: () => apiRequest<LogoutResponse>(apiRoute("/api/v1/auth/logout"), { method: "POST" }),
+  getPanelUniverses: (opts?: RequestOpts) => apiRequest<UniverseOverviewResponse>(apiRoute("/api/v1/panel/universes"), opts),
   getPanelCoverage: (params?: { strategy_id?: string; universe?: string; cutoff?: string; node_key?: string; issuer_id?: string; limit?: number }, opts?: RequestOpts) =>
-    apiRequest<PanelCoverageResponse>(`/api/v1/panel/coverage${qs(params ?? {})}`, opts),
-  getPanelMacro: (opts?: RequestOpts) => apiRequest<MacroPanelResponse>("/api/v1/panel/macro", opts),
+    apiRequest<PanelCoverageResponse>(`${apiRoute("/api/v1/panel/coverage")}${qs(params ?? {})}`, opts),
+  getPanelMacro: (opts?: RequestOpts) => apiRequest<MacroPanelResponse>(apiRoute("/api/v1/panel/macro"), opts),
   getRankings: (params?: { strategy_id?: string; universe?: string; cutoff?: string; convention?: string; limit?: number }, opts?: RequestOpts) =>
-    apiRequest<RankingsResponse>(`/api/v1/strategy/rankings${qs(params ?? {})}`, opts),
-  listBacktests: (limit = 20, opts?: RequestOpts) =>
-    apiRequest<BacktestRunsResponse>(`/api/v1/strategy/backtests${qs({ limit })}`, opts),
+    apiRequest<RankingsResponse>(`${apiRoute("/api/v1/strategy/rankings")}${qs(params ?? {})}`, opts),
+  listBacktests: (params: number | { limit?: number; strategy_key?: string } = 20, opts?: RequestOpts) => {
+    const query = typeof params === "number" ? { limit: params } : params;
+    return apiRequest<BacktestRunsResponse>(`${apiRoute("/api/v1/strategy/backtests")}${qs(query)}`, opts);
+  },
   triggerBacktest: (body: TriggerBacktestRequest = {}, opts?: RequestOpts) =>
-    json<TriggerBacktestResponse>("/api/v1/strategy/backtests/trigger", body, opts),
+    json<TriggerBacktestResponse>(apiRoute("/api/v1/strategy/backtests/trigger"), body, opts),
   getBacktest: (runId: string, opts?: RequestOpts) =>
-    apiRequest<BacktestDetailResponse>(`/api/v1/strategy/backtests/${encodeURIComponent(runId)}`, opts),
-  getFunds: (opts?: RequestOpts) => apiRequest<FundValuationsResponse>("/api/v1/entities/holdings", opts),
-  getThemes: (opts?: RequestOpts) => apiRequest<ThemesResponse>("/api/v1/entities/themes", opts),
+    apiRequest<BacktestDetailResponse>(apiRoute("/api/v1/strategy/backtests/{run_id}", { run_id: runId }), opts),
+  getFunds: (opts?: RequestOpts) => apiRequest<FundValuationsResponse>(apiRoute("/api/v1/entities/holdings"), opts),
+  getThemes: (opts?: RequestOpts) => apiRequest<ThemesResponse>(apiRoute("/api/v1/entities/themes"), opts),
   getTrace: (params: { issuer_id: string; cutoff?: string }, opts?: RequestOpts) =>
-    apiRequest<TraceResponse>(`/api/v1/entities/trace${qs(params)}`, opts),
-  getSupplyChain: (issuerId: string, opts?: RequestOpts) =>
-    apiRequest<SupplyChainExposure | IssuerModuleUnavailable>(`/api/v1/entities/${encodeURIComponent(issuerId)}/supply-chain`, opts),
-  getAnalystRatings: (issuerId: string, opts?: RequestOpts) =>
-    apiRequest<AnalystRatings | IssuerModuleUnavailable>(`/api/v1/entities/${encodeURIComponent(issuerId)}/analyst-ratings`, opts),
+    apiRequest<TraceResponse>(`${apiRoute("/api/v1/entities/trace")}${qs(params)}`, opts),
   getEntity: (issuerId: string, opts?: RequestOpts, convention?: string) =>
-    apiRequest<EntityDetailResponse>(`/api/v1/entities/${encodeURIComponent(issuerId)}${qs({ convention })}`, opts),
-  getLibraryReport: (params?: { report_kind?: string; target_entity_ids?: string; cutoff_at?: string; format?: "json" | "markdown" }, opts?: RequestOpts) =>
-    apiRequest<LibraryReportResponse>(`/api/v1/library/reports${qs(params ?? {})}`, opts),
-  exportCard: (body: CardExportRequest, opts?: RequestOpts) => json<CardExportResponse>("/api/v1/library/cards/export", body, opts),
-  materializeCard: (body: CardMaterializeRequest, opts?: RequestOpts) =>
-    json<CardMaterializeResponse>("/api/v1/library/cards/materialize", body, opts),
+    apiRequest<EntityDetailResponse>(`${apiRoute("/api/v1/entities/{issuer_id}", { issuer_id: issuerId })}${qs({ convention })}`, opts),
+  getLibraryReport: (params?: { report_kind?: string; target_entity_ids?: string | readonly string[]; cutoff_at?: string; format?: "json" | "markdown" }, opts?: RequestOpts) =>
+    apiRequest<LibraryReportResponse>(`${apiRoute("/api/v1/library/reports")}${qs(params ?? {})}`, opts),
+  exportCard: (body: CardExportRequest, opts?: RequestOpts) => json<CardExportResponse>(apiRoute("/api/v1/library/cards/export"), body, opts),
   listDocuments: (params?: { limit?: number; before_created_at?: string; before_document_id?: string }, opts?: RequestOpts) =>
-    apiRequest<DocumentListResponse>(`/api/v1/library/documents${qs(params ?? {})}`, opts),
-  createDocument: (body: CreateDocumentRequest, opts?: RequestOpts) => json<CreateDocumentResponse>("/api/v1/library/documents", body, opts),
+    apiRequest<DocumentListResponse>(`${apiRoute("/api/v1/library/documents")}${qs(params ?? {})}`, opts),
+  createDocument: (body: CreateDocumentRequest, opts?: RequestOpts) => json<CreateDocumentResponse>(apiRoute("/api/v1/library/documents"), body, opts),
   getDocument: (documentId: string, opts?: RequestOpts) =>
-    apiRequest<DocumentDetailResponse>(`/api/v1/library/documents/${encodeURIComponent(documentId)}`, opts),
+    apiRequest<DocumentDetailResponse>(apiRoute("/api/v1/library/documents/{document_id}", { document_id: documentId }), opts),
   deleteDocument: (documentId: string, opts?: RequestOpts) =>
-    apiRequest<DeleteDocumentResponse>(`/api/v1/library/documents/${encodeURIComponent(documentId)}`, { method: "DELETE", ...opts }),
-  getAdminOps: (opts?: RequestOpts) => apiRequest<OpsOverviewResponse>("/api/v1/admin/ops", opts),
-  triggerPipeline: (body: TriggerPipelineRequest, opts?: RequestOpts) => json<TriggerPipelineResponse>("/api/v1/admin/triggers", body, opts),
-  getAdminDatahub: (opts?: RequestOpts) => apiRequest<DatahubStatsResponse>("/api/v1/admin/datahub", opts),
-  getAdminSettings: (opts?: RequestOpts) => apiRequest<AdminSettingsResponse>("/api/v1/admin/settings", opts),
-  rollbackHead: (body: HeadRollbackRequest, opts?: RequestOpts) => json<HeadRollbackResponse>("/api/v1/admin/head-rollback", body, opts),
+    apiRequest<DeleteDocumentResponse>(apiRoute("/api/v1/library/documents/{document_id}", { document_id: documentId }), { method: "DELETE", ...opts }),
+  getAdminOps: (opts?: RequestOpts) => apiRequest<OpsOverviewResponse>(apiRoute("/api/v1/admin/ops"), opts),
+  triggerPipeline: (body: TriggerPipelineRequest, opts?: RequestOpts) => json<TriggerPipelineResponse>(apiRoute("/api/v1/admin/triggers"), body, opts),
+  getAdminDatahub: (opts?: RequestOpts) => apiRequest<DatahubStatsResponse>(apiRoute("/api/v1/admin/datahub"), opts),
+  getAdminSettings: (opts?: RequestOpts) => apiRequest<AdminSettingsResponse>(apiRoute("/api/v1/admin/settings"), opts),
+  rollbackHead: (body: HeadRollbackRequest, opts?: RequestOpts) => json<HeadRollbackResponse>(apiRoute("/api/v1/admin/head-rollback"), body, opts),
 };

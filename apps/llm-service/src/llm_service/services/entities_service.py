@@ -245,8 +245,8 @@ class EntityDetailResponse(BaseModel):
     decisions: list[StrategyDecisionItemDto] = Field(default_factory=list)
     node_values: list[TraceNodeValueDto] = Field(default_factory=list)
     themes: list[dict[str, Any]] = Field(default_factory=list)
-    analyst_ratings: dict[str, Any] | None = None
-    supply_chain_exposure: dict[str, Any] | None = None
+    analyst_ratings: AnalystRatings | None = None
+    supply_chain_exposure: SupplyChainExposure | None = None
     display_map: dict[str, EntityDisplayItem] = Field(default_factory=dict)
 
 
@@ -717,8 +717,8 @@ def get_entity_detail(
             decisions=decisions,
             node_values=node_values,
             themes=themes,
-            analyst_ratings=ratings.model_dump(mode="json") if isinstance(ratings, AnalystRatings) else None,
-            supply_chain_exposure=supply.model_dump(mode="json") if isinstance(supply, SupplyChainExposure) else None,
+            analyst_ratings=ratings,
+            supply_chain_exposure=supply,
             display_map=display_map,
         )
 

@@ -92,11 +92,13 @@ export function CardExportButton({
     setNoticeMessage(null);
     try {
       const subjectKey = issuerId?.trim() || "theme:large_model_value";
-      const res = await api.materializeCard({
+      const res = await api.triggerPipeline({
+        kind: "card_materialization",
         card_kind: cardKind,
         subject_key: subjectKey,
         convention,
         universe: effectiveKind === "ranking" ? universe : "all",
+        force_fetch: false,
       });
       setNotMaterialized(false);
       setNoticeMessage(`Queued materialization request #${res.request_id} (${res.run_key}).`);

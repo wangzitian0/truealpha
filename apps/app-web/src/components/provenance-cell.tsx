@@ -38,7 +38,7 @@ export function ProvenanceCell({ row }: { row: StrategyDecisionItem }) {
         </div>
       </dl>
       <Link
-        href={`/research/trace?issuer=${encodeURIComponent(row.issuer_id)}&cutoff=${encodeURIComponent(row.cutoff_at)}`}
+        href={`/research/trace?issuer_id=${encodeURIComponent(row.issuer_id)}&cutoff=${encodeURIComponent(row.cutoff_at)}`}
         className="mt-2 inline-block font-mono text-[11px] text-accent hover:underline"
       >
         full trace →

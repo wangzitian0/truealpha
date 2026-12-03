@@ -5,9 +5,9 @@ import { loadAuthed } from "../../_load";
 
 export const dynamic = "force-dynamic";
 
-export default async function TracePage({ searchParams }: { searchParams: Promise<{ issuer?: string; cutoff?: string }> }) {
+export default async function TracePage({ searchParams }: { searchParams: Promise<{ issuer_id?: string; issuer?: string; cutoff?: string }> }) {
   const params = await searchParams;
-  const issuer = params.issuer ?? "";
+  const issuer = params.issuer_id ?? params.issuer ?? "";
   const { data, error } = await loadAuthed("/research/trace", (opts) =>
     issuer ? api.getTrace({ issuer_id: issuer, cutoff: params.cutoff || undefined }, opts) : Promise.resolve(null),
   );

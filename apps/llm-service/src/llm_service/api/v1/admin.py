@@ -24,7 +24,7 @@ from llm_service.services.auth_service import PrincipalRecord
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
 
-@router.get("/ops", response_model=OpsOverviewResponse, operation_id="admin_ops_overview")
+@router.get("/ops", response_model=OpsOverviewResponse, operation_id="admin_ops_snapshot")
 def ops_overview() -> OpsOverviewResponse:
     return get_ops_overview()
 
@@ -45,7 +45,7 @@ def pipeline_trigger(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
 
 
-@router.get("/datahub", response_model=DatahubStatsResponse, operation_id="admin_datahub_stats")
+@router.get("/datahub", response_model=DatahubStatsResponse, operation_id="admin_datahub_facts")
 def datahub_stats() -> DatahubStatsResponse:
     return get_datahub_stats()
 

@@ -34,6 +34,7 @@ const { default: CoveragePage } = await import("../src/app/research/coverage/pag
 const { default: RankingsPage } = await import("../src/app/research/rankings/page");
 const { default: ThemesPage } = await import("../src/app/research/themes/page");
 const { default: EntityDetailPage } = await import("../src/app/research/entities/[id]/page");
+const { default: BacktestListPage } = await import("../src/app/research/backtest/page");
 const { default: BacktestDetailPage } = await import("../src/app/research/backtest/[id]/page");
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -326,6 +327,9 @@ __setApiFetch(async (input) => {
       { status: 200, headers: { "Content-Type": "application/json" } },
     );
   }
+  if (url.includes("/api/v1/strategy/backtests?")) {
+    return new Response(JSON.stringify({ runs: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
   if (url.includes(`/api/v1/strategy/backtests/${encodeURIComponent(BT_RUN)}`)) {
     return new Response(
       JSON.stringify({
@@ -426,7 +430,6 @@ try {
   assertCleanHtml(opsRich, "AdminOpsPage(rich)");
   for (const needle of [
     "admin-ops-summary",
-    "Run Backtest",
     "Dagster Daemon",
     "healthy",
     "Dependencies",
@@ -441,10 +444,16 @@ try {
     "Head rollback",
     "Choose known capture run",
     "Target universe",
+    "Deepen uncertain cells",
   ]) {
     assert(opsRich.includes(needle), `AdminOpsPage missing ${needle}`);
   }
+  assert(!opsRich.includes("Run Backtest"), "AdminOpsPage should not host Research BacktestTriggerButton");
   assert(!opsRich.includes("Construction &amp; 6-Scenario Progress Matrix"), "AdminOpsPage should omit R&D Construction matrix");
+
+  const btListHtml = renderToStaticMarkup(await BacktestListPage());
+  assertCleanHtml(btListHtml, "BacktestListPage");
+  assert(btListHtml.includes("Run Backtest"), "BacktestListPage renders Run Backtest for admins");
 
   const settingsRich = renderToStaticMarkup(await AdminSettingsPage());
   assertCleanHtml(settingsRich, "AdminSettingsPage(rich)");
@@ -479,7 +488,8 @@ try {
     "2 / 3",
     "1.0000",
     "Oracle disagreements (sample)",
-    "Served heads &amp; pipeline artifacts",
+    "Backup not_recorded",
+    "Pipeline artifacts &amp; head diff",
     "topt_gppe",
     "Output invariants &amp; validation",
     "selected-weights-close",
@@ -500,7 +510,9 @@ try {
   // 2. Empty AdminOps + AdminDatahub + AdminSettings (zero leakage)
   mode = "empty";
   assertCleanHtml(renderToStaticMarkup(await AdminOpsPage()), "AdminOpsPage(empty)");
-  assertCleanHtml(renderToStaticMarkup(await AdminDatahubPage()), "AdminDatahubPage(empty)");
+  const dhEmpty = renderToStaticMarkup(await AdminDatahubPage());
+  assertCleanHtml(dhEmpty, "AdminDatahubPage(empty)");
+  assert(!dhRich.includes('caption="Served heads"') && !dhRich.includes("Served run"), "AdminDatahubPage should not duplicate Served heads table");
   assertCleanHtml(renderToStaticMarkup(await AdminSettingsPage()), "AdminSettingsPage(empty)");
 
   // 3. Research pages

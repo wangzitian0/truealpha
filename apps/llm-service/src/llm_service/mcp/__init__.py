@@ -11,7 +11,7 @@ from truealpha_runtime.strategy_run import StrategyRunReadRepository
 
 from llm_service.config import settings
 from llm_service.mcp._policy import _TOOL_POLICIES, MART_READ_FAILED_MESSAGE, AuditedFastMCP, _ToolPolicy
-from llm_service.mcp.admin import AdminDatahubFactsResponse, register_admin_tools
+from llm_service.mcp.admin import register_admin_tools
 from llm_service.mcp.entities import (
     CompanyProfileReader,
     EtfProfileReader,
@@ -59,7 +59,6 @@ def build_mcp_server(
 
 
 __all__ = [
-    "AdminDatahubFactsResponse",
     "AuditedFastMCP",
     "BacktestReader",
     "CompanyProfileReader",

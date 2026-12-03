@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 import threading
 import time
 import uuid
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Literal
 
 import psycopg
 from pydantic import BaseModel, Field
@@ -17,9 +19,14 @@ from truealpha_contracts.confidence_bands import confidence_band, confidence_ban
 from truealpha_contracts.environment_contract import UTILIZATION_CEILING, load_environment_contract
 from truealpha_contracts.universes import id_prefix_like, job_name
 from truealpha_runtime.checks import ObjectStorageCheck
+from truealpha_runtime.research_cards import CardKind
 
 from llm_service.config import settings
 from llm_service.services._db import with_app_runtime, with_ops_reader
+from llm_service.services._mart import normalize_peg_convention, normalize_ranking_universe
+
+_IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9:._-]{1,128}$")
+_BACKUP_CHECK_NAMES: tuple[str, ...] = ("backup_restore", "pg_backup", "backup_freshness")
 
 logger = logging.getLogger(__name__)
 
@@ -552,6 +559,8 @@ class DatahubStatsResponse(BaseModel):
     llm_usage: list[dict[str, Any]] = Field(default_factory=list)
     backfill_health: list[dict[str, Any]] = Field(default_factory=list)
     db_hygiene: dict[str, Any] = Field(default_factory=dict)
+    backup_status: dict[str, Any] = Field(default_factory=dict)
+    diff: dict[str, Any] = Field(default_factory=dict)
 
 
 class AdminSettingsResponse(BaseModel):
@@ -572,11 +581,20 @@ class AdminSettingsResponse(BaseModel):
 
 
 class TriggerPipelineRequest(BaseModel):
+    kind: Literal["capture", "card_materialization", "deepening"] | None = None
     job_name: str | None = None
     pipeline: str | None = None
     universe: str | None = None
     executed_at: str | None = None
     force_fetch: bool = False
+    idempotency_key: str | None = None
+    card_kind: CardKind | None = None
+    subject_key: str | None = None
+    convention: str | None = None
+    run_id: str | None = None
+    max_cells: int | None = None
+    token_budget: int | None = None
+    confidence_threshold: str | None = None
 
 
 class TriggerPipelineResponse(BaseModel):
@@ -586,6 +604,8 @@ class TriggerPipelineResponse(BaseModel):
     force_fetch: bool
     job_name: str
     run_key: str
+    kind: Literal["capture", "card_materialization", "deepening"] = "capture"
+    config: dict[str, Any] = Field(default_factory=dict)
 
 
 class HeadRollbackRequest(BaseModel):
@@ -1318,7 +1338,47 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                 "detail": f"{unchanged_24h} vendor fetches avoided across {len(runs_24h)} runs",
             }
         ]
-        return DatahubStatsResponse(
+        backup_rows = _optional_rows(
+            cur,
+            """
+            select check_name, ok, summary,
+                   to_char(ran_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as last_backup_at
+            from ops.nightly_verdicts
+            where check_name = any(%s::text[])
+            order by ran_at desc, recorded_at desc, verdict_id desc
+            limit 1
+            """,
+            (list(_BACKUP_CHECK_NAMES),),
+            table_check="ops.nightly_verdicts",
+        )
+        if not backup_rows:
+            backup_status: dict[str, Any] = {
+                "status": "not_recorded",
+                "age_hours": None,
+                "last_backup_at": None,
+                "check_name": None,
+                "summary": "no backup verdict recorded in ops.nightly_verdicts",
+            }
+        else:
+            b_row = backup_rows[0]
+            last_dt = _parse_iso_utc(b_row.get("last_backup_at"))
+            age_h = round((datetime.now(UTC) - last_dt).total_seconds() / 3600.0, 2) if last_dt else None
+            if b_row.get("ok") is False:
+                b_state = "failed"
+            elif age_h is not None and age_h > 48.0:
+                b_state = "stale"
+            elif b_row.get("ok") is True and age_h is not None:
+                b_state = "fresh"
+            else:
+                b_state = "not_recorded"
+            backup_status = {
+                "status": b_state,
+                "age_hours": age_h,
+                "last_backup_at": b_row.get("last_backup_at"),
+                "check_name": b_row.get("check_name"),
+                "summary": b_row.get("summary"),
+            }
+        stats = DatahubStatsResponse(
             sources=sources,
             capture_runs=capture_runs,
             validation=validation,
@@ -1337,7 +1397,9 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             llm_usage=llm_usage,
             backfill_health=backfill_health,
             db_hygiene=db_hygiene,
+            backup_status=backup_status,
         )
+        return stats.model_copy(update={"diff": build_datahub_fact_diff(stats)})
 
     return with_ops_reader(_q, database_url=database_url)
 
@@ -1481,15 +1543,74 @@ def trigger_pipeline(
 ) -> TriggerPipelineResponse:
     contract = load_environment_contract()
     requested = (req.job_name or req.pipeline or req.universe or "").strip().lower()
-    allowed_jobs = {job_name(k): job_name(k) for k in contract.universes}
-    if not requested:
-        target_job = job_name("topt")
-    elif requested in contract.universes:
-        target_job = job_name(requested)
-    elif requested in allowed_jobs:
-        target_job = allowed_jobs[requested]
+    raw_job = (req.job_name or req.pipeline or "").strip().lower()
+    effective_kind: Literal["capture", "card_materialization", "deepening"]
+    if req.kind is not None:
+        effective_kind = req.kind
+    elif raw_job == "research_card_materialization_pipeline" or req.card_kind is not None:
+        effective_kind = "card_materialization"
+    elif raw_job == "deepen_uncertain_cells_pipeline":
+        effective_kind = "deepening"
     else:
-        raise ValueError(f"unsupported pipeline or universe: {requested}")
+        effective_kind = "capture"
+
+    cfg: dict[str, Any] = {}
+    force_fetch = False
+    if effective_kind == "card_materialization":
+        if req.card_kind is None:
+            raise ValueError("card_kind is required when kind='card_materialization'")
+        subject_key = (req.subject_key or "").strip()
+        if not subject_key:
+            raise ValueError("subject_key must be non-empty when kind='card_materialization'")
+        norm_convention = normalize_peg_convention(req.convention)
+        norm_universe = (
+            "all"
+            if req.card_kind != CardKind.RANKING and not (req.universe or "").strip()
+            else (normalize_ranking_universe(req.universe) or "all")
+        )
+        cfg = {
+            "card_kind": req.card_kind.value,
+            "subject_key": subject_key,
+            "convention": norm_convention,
+            "universe": norm_universe,
+        }
+        if req.run_id and req.run_id.strip():
+            cfg["run_id"] = req.run_id.strip()
+        target_job = "research_card_materialization_pipeline"
+    elif effective_kind == "deepening":
+        target_universe = (req.universe or "").strip().lower() or "topt"
+        if target_universe not in contract.universes:
+            raise ValueError(f"unsupported universe for deepening: {target_universe}")
+        max_cells = 8 if req.max_cells is None else int(req.max_cells)
+        token_budget = 200_000 if req.token_budget is None else int(req.token_budget)
+        if max_cells < 1:
+            raise ValueError("max_cells must be >= 1")
+        if token_budget < 1000:
+            raise ValueError("token_budget must be >= 1000")
+        threshold = (req.confidence_threshold or "0.60").strip() or "0.60"
+        cfg = {
+            "universe": target_universe,
+            "max_cells": max_cells,
+            "token_budget": token_budget,
+            "confidence_threshold": threshold,
+        }
+        target_job = "deepen_uncertain_cells_pipeline"
+    else:
+        allowed_jobs = {job_name(k): job_name(k) for k in contract.universes}
+        if not requested:
+            target_job = job_name("topt")
+        elif requested in contract.universes:
+            target_job = job_name(requested)
+        elif requested in allowed_jobs:
+            target_job = allowed_jobs[requested]
+        else:
+            raise ValueError(f"unsupported pipeline or universe: {requested}")
+        force_fetch = bool(req.force_fetch)
+
+    raw_idem = (req.idempotency_key or "").strip()
+    if req.idempotency_key is not None and raw_idem and not _IDEMPOTENCY_KEY_RE.fullmatch(raw_idem):
+        raise ValueError("invalid idempotency_key format")
+    dedupe_key = raw_idem if raw_idem else str(uuid.uuid4())
 
     if req.executed_at:
         parsed_dt = datetime.fromisoformat(req.executed_at.replace("Z", "+00:00"))
@@ -1497,31 +1618,42 @@ def trigger_pipeline(
             parsed_dt = parsed_dt.replace(tzinfo=UTC)
         executed_at_dt = parsed_dt.astimezone(UTC)
     else:
-        executed_at_dt = datetime.now(UTC)
+        executed_at_dt = datetime.now(UTC).replace(microsecond=0)
 
     executed_iso = executed_at_dt.isoformat()
-    dedupe_key = str(uuid.uuid4())
+    config_json = json.dumps(cfg, sort_keys=True)
 
     def _q(cur: Any) -> int:
         cur.execute(
             """
-            insert into ops.pipeline_trigger_requests (job_name, executed_at, requested_by, dedupe_key, force_fetch)
-            values (%s, %s, %s, %s, %s)
-            returning request_id
+            with inserted as (
+                insert into ops.pipeline_trigger_requests (
+                    job_name, executed_at, requested_by, dedupe_key, force_fetch, config_json
+                )
+                values (%s, %s, %s, %s, %s, %s::jsonb)
+                on conflict (dedupe_key) do nothing
+                returning request_id
+            )
+            select request_id from inserted
+            union all
+            select request_id from ops.pipeline_trigger_requests where dedupe_key = %s
+            limit 1
             """,
-            (target_job, executed_at_dt, principal_id, dedupe_key, bool(req.force_fetch)),
+            (target_job, executed_at_dt, principal_id, dedupe_key, force_fetch, config_json, dedupe_key),
         )
         row = cur.fetchone()
-        return int(row["request_id"])
+        return int(row["request_id"] if isinstance(row, dict) else row[0])
 
     req_id = with_app_runtime(_q, database_url=database_url)
     return TriggerPipelineResponse(
         request_id=req_id,
         dedupe_key=dedupe_key,
         executed_at=executed_iso,
-        force_fetch=bool(req.force_fetch),
+        force_fetch=force_fetch,
         job_name=target_job,
         run_key=f"manual:{dedupe_key}",
+        kind=effective_kind,
+        config=cfg,
     )
 
 

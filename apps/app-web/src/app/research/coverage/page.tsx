@@ -72,7 +72,7 @@ export default async function CoveragePage() {
                       const fmt = node?.value ? (col.monetary ? formatUsdMagnitude(node.value) : formatNumberMagnitude(node.value)) : null;
                       return <PanelNodeTd key={col.key} node={node} formatted={fmt} />;
                     })}
-                    <td className={td}><Link href={`/research/trace?issuer=${encodeURIComponent(d.issuer_id)}&cutoff=${encodeURIComponent(d.cutoff_at)}`} className="text-accent hover:underline text-xs">trace →</Link></td>
+                    <td className={td}><Link href={`/research/trace?issuer_id=${encodeURIComponent(d.issuer_id)}&cutoff=${encodeURIComponent(d.cutoff_at)}`} className="text-accent hover:underline text-xs">trace →</Link></td>
                   </tr>
                 );
               })}
@@ -88,7 +88,7 @@ export default async function CoveragePage() {
                 <td className={`${td} font-mono text-xs`}>{formatCell(d.exclusion_reason)}</td>
                 <td className={`${td} text-xs text-gray-300`}>{formatCell(d.exclusion_label)}</td>
                 <td className={`${td} font-mono text-xs`}>{d.cutoff_at}</td>
-                <td className={td}><Link href={`/research/trace?issuer=${encodeURIComponent(d.issuer_id)}&cutoff=${encodeURIComponent(d.cutoff_at)}`} className="text-accent hover:underline text-xs">trace →</Link></td>
+                <td className={td}><Link href={`/research/trace?issuer_id=${encodeURIComponent(d.issuer_id)}&cutoff=${encodeURIComponent(d.cutoff_at)}`} className="text-accent hover:underline text-xs">trace →</Link></td>
               </tr>
             ))}
           </ResearchTable>

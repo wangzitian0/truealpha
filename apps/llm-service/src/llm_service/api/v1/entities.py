@@ -45,7 +45,7 @@ def trace(
 
 
 @router.get(
-    "/{issuer_id:path}/supply-chain",
+    "/{issuer_id}/supply-chain",
     response_model=SupplyChainExposure | IssuerModuleUnavailable,
     operation_id="entities_supply_chain",
 )
@@ -56,7 +56,7 @@ def supply_chain(
 
 
 @router.get(
-    "/{issuer_id:path}/analyst-ratings",
+    "/{issuer_id}/analyst-ratings",
     response_model=AnalystRatings | IssuerModuleUnavailable,
     operation_id="entities_analyst_ratings",
 )
@@ -66,7 +66,7 @@ def analyst_ratings(
     return load_analyst_ratings(issuer_id=issuer_id)
 
 
-@router.get("/{issuer_id:path}", response_model=EntityDetailResponse, operation_id="entities_detail")
+@router.get("/{issuer_id}", response_model=EntityDetailResponse, operation_id="entities_detail")
 def entity_detail(
     issuer_id: str,
     convention: str | None = Query(default=None),

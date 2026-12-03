@@ -38,6 +38,25 @@ export default async function LibraryPage({ searchParams }: { searchParams: Prom
           ))}
         </ul>
       )}
+      {(sp.before_created_at || data?.next_before) && (
+        <div className="flex items-center justify-between gap-3 text-xs">
+          {sp.before_created_at ? (
+            <Link href="/research/library" className="rounded-lg border border-border px-3 py-1.5 text-gray-300 hover:border-accent hover:text-white">
+              ← Latest
+            </Link>
+          ) : (
+            <span />
+          )}
+          {data?.next_before && (
+            <Link
+              href={`/research/library?before_created_at=${encodeURIComponent(data.next_before.created_at)}&before_document_id=${encodeURIComponent(data.next_before.document_id)}`}
+              className="rounded-lg border border-border px-3 py-1.5 text-accent hover:border-accent"
+            >
+              Older documents →
+            </Link>
+          )}
+        </div>
+      )}
     </section>
   );
 }

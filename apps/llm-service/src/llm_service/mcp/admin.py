@@ -2,24 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel
 
 from llm_service.mcp._policy import _TOOL_POLICIES
 from llm_service.services.admin_service import (
     DatahubStatsResponse,
     OpsOverviewResponse,
-    build_datahub_fact_diff,
     get_datahub_stats,
     get_ops_overview,
 )
-
-
-class AdminDatahubFactsResponse(BaseModel):
-    facts: DatahubStatsResponse
-    diff: dict[str, Any]
 
 
 def register_admin_tools(server: FastMCP) -> None:
@@ -36,6 +27,5 @@ def register_admin_tools(server: FastMCP) -> None:
         description="Read full DataHub telemetry, oracle outcomes, quotas, invariants, and per-run deltas.",
         annotations=_TOOL_POLICIES["admin_datahub_facts"].annotations(),
     )
-    def admin_datahub_facts() -> AdminDatahubFactsResponse:
-        stats = get_datahub_stats()
-        return AdminDatahubFactsResponse(facts=stats, diff=build_datahub_fact_diff(stats))
+    def admin_datahub_facts() -> DatahubStatsResponse:
+        return get_datahub_stats()

@@ -1,7 +1,6 @@
 import { api } from "@/client/api";
 import { formatCell, formatCompactUtc, formatRatio, formatShortSha } from "@/client/format";
 import { RUNS_EMPTY_MESSAGE, RUNS_UNAVAILABLE_MESSAGE } from "@/client/read-state";
-import { BacktestTriggerButton } from "@/components/backtest-trigger-button";
 import { HeadRollbackControl } from "@/components/head-rollback-control";
 import { ReadStateNotice } from "@/components/read-state";
 import { ResearchTable } from "@/components/research-table";
@@ -126,7 +125,6 @@ export default async function AdminOpsPage() {
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <TriggerRunButton />
-          <BacktestTriggerButton />
         </div>
       </div>
       {error && <ReadStateNotice state={{ kind: "error", message: error }} />}

@@ -187,8 +187,11 @@ function resolveTierSummary(
 
 export function DatahubFactPanels({ stats }: { stats: Record<string, unknown> }) {
   const oracleDisagreements = (stats.oracle_disagreements ?? []) as Record<string, unknown>[];
-  const servedHeads = (stats.served_heads ?? []) as Record<string, unknown>[];
+  const diff = (stats.diff ?? {}) as Record<string, unknown>;
   const servedArtifacts = (stats.served_artifacts ?? []) as Record<string, unknown>[];
+  const withheldCount = Number(diff.withheld_head_count ?? 0);
+  const staleCount = Number(diff.stale_head_count ?? 0);
+  const mismatchedCount = Number(diff.mismatched_report_count ?? 0);
   const outputInvariants = (stats.output_invariants ?? []) as Record<string, unknown>[];
   const validation = (stats.validation ?? []) as Record<string, unknown>[];
   const confidence = (stats.confidence ?? []) as Record<string, unknown>[];
@@ -202,7 +205,7 @@ export function DatahubFactPanels({ stats }: { stats: Record<string, unknown> })
   const idleTables = (dbHygiene.idle_tables ?? []) as Record<string, unknown>[];
   const statsReset = dbHygiene.stats_reset as string | null | undefined;
 
-  const hasHeadIssue = servedHeads.some((h) => h.freshness !== "fresh" || h.availability !== "available" || !h.run_id);
+  const hasHeadIssue = withheldCount > 0 || staleCount > 0 || mismatchedCount > 0;
   const llmTotalCalls = llmUsage.reduce((acc, u) => acc + Number(u.calls ?? 0), 0);
   const llmErrRef = llmUsage.reduce((acc, u) => acc + Number(u.error_calls ?? 0) + Number(u.refusal_calls ?? 0), 0);
   const confidenceRows = confidence.flatMap((c) => {
@@ -409,53 +412,16 @@ export function DatahubFactPanels({ stats }: { stats: Record<string, unknown> })
 
       <details open={hasHeadIssue} className="min-w-0 rounded-xl border border-border bg-card/40 p-4">
         <summary className="cursor-pointer select-none text-sm font-semibold">
-          Served heads &amp; pipeline artifacts (heads: {servedHeads.length}, artifacts: {servedArtifacts.length}
+          Pipeline artifacts &amp; head diff (artifacts: {servedArtifacts.length}, withheld: {withheldCount}, stale: {staleCount}, mismatched: {mismatchedCount}
           {hasHeadIssue ? " · attention needed" : ""})
         </summary>
         <div className="mt-4 min-w-0 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-lg font-semibold">Served heads &amp; pipeline artifacts</h2>
+            <h2 className="text-lg font-semibold">Pipeline artifacts (mart.served_artifact)</h2>
             <Link href="/admin" className="text-xs text-accent hover:underline">
-              Triggers, head rollback, queues &amp; nightly verdicts on Operations →
+              Served heads, rollback &amp; nightly verdicts on Operations →
             </Link>
           </div>
-          <ResearchTable
-            caption="Served heads"
-            headers={[
-              "Universe",
-              "Version",
-              "Factor",
-              "Seq",
-              "Freshness",
-              "Availability",
-              "Age / Limit (h)",
-              "Served run",
-              "Head run",
-              "Served to",
-              "Strategy run",
-              "Staleness reason",
-            ]}
-          >
-            {servedHeads.map((h, i) => (
-              <tr key={`${String(h.universe_id ?? "")}-${i}`} className="border-t border-border font-mono text-xs">
-                <td className="px-2.5 py-2">{safeCell(h.universe_id)}</td>
-                <td className="px-2.5 py-2">{safeCell(h.universe_version)}</td>
-                <td className="px-2.5 py-2">{safeCell(h.factor_id)}</td>
-                <td className="px-2.5 py-2">{safeCell(h.sequence)}</td>
-                <td className="px-2.5 py-2 whitespace-nowrap">{safeCell(h.freshness)}</td>
-                <td className="px-2.5 py-2 whitespace-nowrap">{safeCell(h.availability)}</td>
-                <td className="px-2.5 py-2 whitespace-nowrap">
-                  {formatCell(formatRatio(h.age_hours as number | string | null | undefined))} /{" "}
-                  {formatCell(formatRatio(h.limit_hours as number | string | null | undefined))}
-                </td>
-                <td className="px-2.5 py-2 whitespace-nowrap" title={String(h.run_id ?? "")}>{h.run_id ? formatShortSha(String(h.run_id)) : "withheld"}</td>
-                <td className="px-2.5 py-2 whitespace-nowrap" title={String(h.head_run_id ?? "")}>{formatShortSha(h.head_run_id as string | null | undefined)}</td>
-                <td className="px-2.5 py-2 whitespace-nowrap">{safeCell(h.served_to)}</td>
-                <td className="px-2.5 py-2 whitespace-nowrap" title={String(h.bound_strategy_run_id ?? "")}>{formatShortSha(h.bound_strategy_run_id as string | null | undefined)}</td>
-                <td className="px-2.5 py-2">{safeCell(h.staleness_reason)}</td>
-              </tr>
-            ))}
-          </ResearchTable>
           <ResearchTable
             caption="Served artifacts"
             headers={["Artifact key", "Lane", "Schedule", "Universe filter", "Family", "Served to", "Wired"]}
