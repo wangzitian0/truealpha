@@ -9,7 +9,7 @@ from typing import Any
 
 import psycopg
 from truealpha_contracts.common import CaptureEnvironment
-from truealpha_runtime.reconciliation import ReconciliationOutcome
+from truealpha_contracts.reconciliation import ReconciliationOutcome
 
 from data_engine.contracts.evidence_graph import (
     BitemporalStamp,

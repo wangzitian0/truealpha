@@ -383,7 +383,7 @@
     "retry": {
       "transient_http_statuses": [429],
       "transient_provider_codes": ["1302", "1305"],
-      "terminal_provider_codes": ["1113", "1308", "1309", "1310", "1311", "1313", "1314", "1315", "1316", "1317", "1318", "1319", "1320", "1321"],
+      "terminal_provider_codes": ["1113", "1308", "1309", "1310", "1311", "1312", "1313", "1314", "1315", "1316", "1317", "1318", "1319", "1320", "1321"],
       "max_attempts": 7,
       "initial_backoff_seconds": 5,
       "backoff_factor": 2,

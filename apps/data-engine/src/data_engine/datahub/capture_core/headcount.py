@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Any
 
 from psycopg import Connection
-from truealpha_runtime import reconciliation_policies
+from truealpha_contracts import reconciliation_policies
 
 from data_engine.datahub.capture_core.sec_financial_adapter import HeadcountFact
 

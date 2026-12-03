@@ -50,7 +50,6 @@ METRICS: dict[str, MetricSpec] = {
     n: MetricSpec(name=n, unit_family=UnitFamily(u), description=d, periodic=p) for n, u, d, p in _REG["metric_specs"]
 }
 INPUT_KEY_ALIASES: dict[str, str] = dict(_REG["input_key_aliases"])
-PHYSICALLY_NON_NEGATIVE: Mapping[str, str] = MappingProxyType(_REG["physically_non_negative"])
 _GPPE = MappingProxyType(
     {
         "gppe_uniform_charge_v0": "gppe_uniform_charge_v0",

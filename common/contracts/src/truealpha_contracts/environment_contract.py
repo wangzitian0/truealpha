@@ -10,37 +10,47 @@ from decimal import Decimal
 from importlib import resources
 from typing import Annotated, Any, Literal, Self, get_args
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import BeforeValidator, Field, field_validator, model_validator
 
-from truealpha_contracts.common import AttrBox, CanonicalHash, StrictFrozenModel, box_attrs
+from truealpha_contracts.common import CanonicalHash, StrictFrozenModel
 
 ENVIRONMENT_CONTRACT_RESOURCE = "environment_contract.v1.json"
 EnvironmentKey = Literal["preview", "staging", "production"]
 ENVIRONMENT_ALIASES: Mapping[str, str] = {"prod": "production"}
 UniverseStatus = Literal["scheduled", "stopped"]
 UniverseRole = Literal["strategy", "fund_consolidation", "sentinel"]
+EvidenceKind = Literal["published", "measured", "self_imposed", "none_published", "not_known"]
+VendorHolder = Literal["api_key", "host_ip", "account"]
+LimitCountsPer = Literal["api_key", "host_ip", "account", "not_stated"]
+LimitUnit = Literal["request", "distinct_stock"]
+MembershipKind = Literal["frozen_corpus", "nport", "static"]
 DAY_SECONDS, UTILIZATION_CEILING, DEFAULT_DECODING_VERSION = 86_400, 0.7, "v1"
 _ENVS: tuple[str, ...] = get_args(EnvironmentKey)
 _NE = Annotated[str, Field(min_length=1)]
 _DT = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
-_EV_NEED = {
+
+
+def _float_num(v: Any) -> Any:
+    if isinstance(v, bool):
+        raise ValueError("bool is not a float")
+    return float(v) if isinstance(v, int) else v
+
+
+_FloatParam = Annotated[float, BeforeValidator(_float_num)]
+_EV_NEED: dict[str, set[str]] = {
     "published": {"source", "checked_at"},
     "measured": {"method", "checked_at"},
     "none_published": {"reason"},
     "not_known": {"reason"},
     "self_imposed": {"reason", "checked_at"},
 }
-_EV_OPT = {"measured": {"source"}, "none_published": {"source", "checked_at"}}
-_MEM_REQ = {"frozen_corpus": None, "nport": "nport_ticker", "static": "members"}
-_MEM_USE = {
+_EV_OPT: dict[str, set[str]] = {"measured": {"source"}, "none_published": {"source", "checked_at"}}
+_MEM_REQ: dict[str, str | None] = {"frozen_corpus": None, "nport": "nport_ticker", "static": "members"}
+_MEM_USE: dict[str, set[str]] = {
     "frozen_corpus": set(),
     "nport": {"nport_ticker", "mic"},
     "static": {"members", "mic"},
 }
-_MEAS_TXT, _MEAS_NUM = (
-    ("at", "environment", "method", "source"),
-    ("grpc_server_hwm_mib", "fresh_import_hwm_mib", "working_run_hwm_mib"),
-)
 
 
 class UnknownUniverse(LookupError):
@@ -54,11 +64,6 @@ class UnknownVendorAccount(LookupError):
 def _uniq(items: Any, msg: str) -> None:
     if len(set(items)) != len(items):
         raise ValueError(f"{msg}: {items}")
-
-
-def _keys(d: Mapping[str, Any], req: set[str], opt: set[str] = set(), name: str = "") -> None:
-    if (req - set(d)) or (set(d) - req - opt):
-        raise ValueError(f"{name}: missing {sorted(req - set(d))} extra {sorted(set(d) - req - opt)}")
 
 
 def _pct(owner: str, pct: Mapping[str, Any]) -> None:
@@ -75,31 +80,34 @@ class EnvironmentUniverse(StrictFrozenModel):
     status: UniverseStatus
 
 
+class UniverseMembership(StrictFrozenModel):
+    kind: MembershipKind
+    url: str | None = None
+    mic: str | None = None
+    nport_ticker: str | None = None
+    members: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_membership(self) -> Self:
+        req = _MEM_REQ[self.kind]
+        stray = sorted(
+            n for n in ("url", "mic", "nport_ticker", "members") if getattr(self, n) and n not in _MEM_USE[self.kind]
+        )
+        if stray or (req and not getattr(self, req)):
+            raise ValueError(f"a {self.kind} membership needs {req or 'no field'} and holds {stray}")
+        return self
+
+
 class UniverseRecord(StrictFrozenModel):
     region: str = Field(pattern=r"^[a-z]{2}$")
     id_prefix: str = Field(pattern=r"^universe:[a-z0-9]+-[a-z]{2}-$")
     lane_name: _NE
     label: _NE
-    membership: Any
+    membership: UniverseMembership
     roles: tuple[UniverseRole, ...]
     price_series: bool
     report_sample: tuple[str, ...]
     cron: Mapping[EnvironmentKey, str] = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def _check_m(self) -> Self:
-        m = self.membership
-        if not isinstance(m, Mapping) or (k := m.get("kind")) not in _MEM_USE:
-            raise ValueError("invalid membership")
-        req, stray = (
-            _MEM_REQ[k],
-            sorted(n for n in ("url", "mic", "nport_ticker", "members") if m.get(n) and n not in _MEM_USE[k]),
-        )
-        if stray or (req and not m.get(req)):
-            raise ValueError(f"a {k} membership needs {req or 'no field'} and holds {stray}")
-        d = {"url": None, "mic": None, "nport_ticker": None, "members": (), **dict(m)}
-        object.__setattr__(self, "membership", box_attrs(d))
-        return self
 
     def cron_for(self, env: str) -> str | None:
         return next((c for n, c in self.cron.items() if n == env), None)
@@ -109,13 +117,97 @@ class UniverseRecord(StrictFrozenModel):
     consolidates_funds = property(lambda self: "fund_consolidation" in self.roles)
 
 
-class _VendorLimit(AttrBox):
+class VendorLimitEvidence(StrictFrozenModel):
+    kind: EvidenceKind
+    source: tuple[str, ...] = ()
+    checked_at: str | None = None
+    method: str | None = None
+    reason: str | None = None
+
+    @field_validator("source", mode="before")
+    @classmethod
+    def _coerce_source(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return (value,)
+        if value is None:
+            return ()
+        return tuple(value) if isinstance(value, (list, tuple)) else value
+
+    @model_validator(mode="after")
+    def _validate_evidence(self) -> Self:
+        need = _EV_NEED[self.kind]
+        held = {n for n in ("source", "checked_at", "method", "reason") if getattr(self, n)}
+        if (need - held) or (held - need - _EV_OPT.get(self.kind, set())):
+            raise ValueError(f"{self.kind} evidence needs {sorted(need)}, stray {sorted(held - need)}")
+        bad_dt = self.checked_at is not None and not re.fullmatch(r"^\d{4}-\d{2}-\d{2}$", self.checked_at)
+        if bad_dt or any(not u.startswith("https://") for u in self.source):
+            raise ValueError(f"{self.kind} date pattern or no https URL")
+        return self
+
+
+class VendorLimit(StrictFrozenModel):
+    id: _NE
+    unit: LimitUnit
+    amount: int | None = None
+    window_seconds: int | None = None
+    counts_per: LimitCountsPer
+    applies_to: str | None = None
+    evidence: VendorLimitEvidence
+
+    @model_validator(mode="after")
+    def _validate_limit(self) -> Self:
+        hf = self.evidence.kind in ("published", "measured", "self_imposed")
+        if hf != (self.amount is not None):
+            raise ValueError(f"{self.id}: {'needs an amount' if hf else 'carries no amount'}")
+        bad_num = (self.amount is not None and (self.amount <= 0 or self.window_seconds is None)) or (
+            self.window_seconds is not None and self.window_seconds <= 0
+        )
+        if bad_num or not re.fullmatch(r"^[a-z0-9_]+$", self.id):
+            raise ValueError(f"{self.id}: greater than 0 / needs a window")
+        return self
+
     @property
     def divided(self) -> bool:
         return self.amount is not None and self.evidence.kind != "self_imposed"
 
 
-class _VendorAccounts(AttrBox):
+class VendorAccount(StrictFrozenModel):
+    holder: VendorHolder
+    seats: tuple[str, ...] = Field(min_length=1)
+    outside_consumers: bool
+    percent: Mapping[str, int] | None = None
+    percent_reason: str | None = None
+    note: str | None = None
+    limits: tuple[VendorLimit, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_account(self) -> Self:
+        _uniq(self.seats, "duplicate seat")
+        if (self.percent is None) != (self.percent_reason is None):
+            raise ValueError("percent_reason go together")
+        if self.percent is not None:
+            if self.outside_consumers:
+                raise ValueError("outside consumers has no percent")
+            _pct("override", self.percent)
+        _uniq([x.id for x in self.limits], "limit id is listed twice")
+        _uniq(
+            [x.window_seconds for x in self.limits if x.unit == "request" and x.amount is not None], "share one window"
+        )
+        return self
+
+
+class VendorAccounts(StrictFrozenModel):
+    description: _NE
+    default_percent: Mapping[str, int]
+    accounts: Mapping[str, VendorAccount] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_accounts(self) -> Self:
+        _pct("default", self.default_percent)
+        seats = [s for row in self.accounts.values() for s in row.seats]
+        _uniq(seats, "belongs to two accounts")
+        return self
+
     def account_of_seat(self, seat: str) -> str:
         for n, r in self.accounts.items():
             if seat in r.seats:
@@ -123,11 +215,25 @@ class _VendorAccounts(AttrBox):
         raise UnknownVendorAccount(f"{seat!r}: no vendor account")
 
     def percent_of(self, acc: str, env: str) -> int | None:
-        pcts = self.accounts[acc].get("percent") or self.default_percent
+        pcts = self.accounts[acc].percent or self.default_percent
         return next((int(v) for k, v in pcts.items() if k == env), None)
 
 
-class _AccountShare(AttrBox):
+class AccountLimitShare(StrictFrozenModel):
+    limit_id: str
+    unit: LimitUnit
+    window_seconds: int | None
+    amount: int | None
+    divided: bool
+    share: int | None
+
+
+class AccountShare(StrictFrozenModel):
+    account: str
+    environment: str
+    percent: int
+    limits: tuple[AccountLimitShare, ...]
+
     def share_in_window(self, ws: int) -> int | None:
         return next(
             (x.share for x in self.limits if x.unit == "request" and x.window_seconds == ws and x.share is not None),
@@ -139,6 +245,16 @@ class _AccountShare(AttrBox):
     )
 
 
+class CodeServerMeasured(StrictFrozenModel):
+    at: _NE
+    environment: _NE
+    method: _NE
+    grpc_server_hwm_mib: _FloatParam = Field(gt=0)
+    fresh_import_hwm_mib: _FloatParam = Field(gt=0)
+    working_run_hwm_mib: _FloatParam = Field(gt=0)
+    source: _NE
+
+
 class CodeServerCapacity(StrictFrozenModel):
     description: _NE
     ceiling_mib: int = Field(ge=1)
@@ -147,28 +263,19 @@ class CodeServerCapacity(StrictFrozenModel):
     concurrent_runs: int = Field(ge=1)
     server_processes: int = Field(ge=1)
     processes_per_run: int = Field(ge=1)
-    measured: Any
+    measured: CodeServerMeasured
 
     @model_validator(mode="after")
     def _check_budget(self) -> Self:
-        m = self.measured
-        _keys(m, set(_MEAS_TXT + _MEAS_NUM), name="measured")
-        bad_txt = any(not isinstance(m.get(k), str) or not m[k] for k in _MEAS_TXT)
-        bad_num = any(not isinstance(m.get(k), (int, float)) or isinstance(m[k], bool) or m[k] <= 0 for k in _MEAS_NUM)
-        if bad_txt or bad_num:
-            raise ValueError("invalid measured")
-        if m["working_run_hwm_mib"] < m["fresh_import_hwm_mib"]:
+        if self.measured.working_run_hwm_mib < self.measured.fresh_import_hwm_mib:
             raise ValueError("below a fresh import")
-        if self.concurrent_runs < 2 or self.run_mib < m["working_run_hwm_mib"]:
+        if self.concurrent_runs < 2 or self.run_mib < self.measured.working_run_hwm_mib:
             raise ValueError("capacity below concurrent runs")
-        object.__setattr__(self, "measured", box_attrs(dict(m)))
         return self
 
     usable_mib = property(lambda self: math.floor(Decimal(self.ceiling_mib) * Decimal(str(UTILIZATION_CEILING))))
     server_mib = property(
-        lambda self: math.ceil(
-            Decimal(str(self.measured["grpc_server_hwm_mib"])) * (1 + Decimal(str(self.server_margin)))
-        )
+        lambda self: math.ceil(Decimal(str(self.measured.grpc_server_hwm_mib)) * (1 + Decimal(str(self.server_margin))))
     )
     run_mib = property(
         lambda self: max(
@@ -220,6 +327,13 @@ class ModelSeatEnvironmentLimits(StrictFrozenModel):
     decoding_version: str = Field(default=DEFAULT_DECODING_VERSION, pattern=r"^v[0-9]+$")
 
 
+class ModelSeatProbe(StrictFrozenModel):
+    hour_utc: int = Field(ge=0, le=23)
+    slot_minutes: int = Field(ge=1)
+    attempt_timeout_seconds: int = Field(ge=1)
+    launch_margin_seconds: int = Field(ge=0)
+
+
 class ModelSeatContract(StrictFrozenModel):
     description: _NE
     seat: _NE
@@ -227,32 +341,22 @@ class ModelSeatContract(StrictFrozenModel):
     measured_at: _DT
     source: _NE
     retry: ModelRetrySpec
-    probe: Any
+    probe: ModelSeatProbe
     environments: Mapping[str, ModelSeatEnvironmentLimits] = Field(min_length=1)
 
     @model_validator(mode="after")
     def _check_slots(self) -> Self:
-        p = self.probe
-        ok_p = (
-            0 <= p["hour_utc"] <= 23
-            and p["slot_minutes"] >= 1
-            and p["attempt_timeout_seconds"] >= 1
-            and p["launch_margin_seconds"] >= 0
-        )
-        if set(p) != {"hour_utc", "slot_minutes", "attempt_timeout_seconds", "launch_margin_seconds"} or not ok_p:
-            raise ValueError("invalid probe")
-        fl = math.ceil((self.launch_margin_and_deadline_seconds + p["attempt_timeout_seconds"]) / 60)
+        fl = math.ceil((self.launch_margin_and_deadline_seconds + self.probe.attempt_timeout_seconds) / 60)
         offs = sorted(x.probe_offset_minutes for x in self.environments.values())
-        if p["slot_minutes"] < fl:
+        if self.probe.slot_minutes < fl:
             raise ValueError(f"below the longest probe of {fl} minutes")
-        if any(b - a < p["slot_minutes"] for a, b in zip(offs, offs[1:], strict=False)):
+        if any(b - a < self.probe.slot_minutes for a, b in zip(offs, offs[1:], strict=False)):
             raise ValueError("closer than slot_minutes")
-        object.__setattr__(self, "probe", box_attrs(dict(p)))
         return self
 
     @property
     def launch_margin_and_deadline_seconds(self) -> int:
-        return int(self.probe["launch_margin_seconds"]) + self.retry.deadline_seconds
+        return self.probe.launch_margin_seconds + self.retry.deadline_seconds
 
     def limits_for(self, env: str) -> ModelSeatEnvironmentLimits | None:
         return self.environments.get(env)
@@ -264,83 +368,72 @@ class ModelSeatContract(StrictFrozenModel):
         return 0 if (x := self.limits_for(env)) is None else x.probe_offset_minutes
 
     def probe_cron(self, env: str) -> str:
-        return f"{self.probe_offset_minutes(env)} {self.probe['hour_utc']} * * *"
+        return f"{self.probe_offset_minutes(env)} {self.probe.hour_utc} * * *"
 
 
-def _lim_item(lim: Mapping[str, Any]) -> _VendorLimit:
-    _keys(
-        lim, {"id", "unit", "counts_per", "evidence"}, {"amount", "window_seconds", "applies_to"}, lim.get("id", "lim")
-    )
-    ev = {"checked_at": None, "method": None, "reason": None, **(lim.get("evidence") or {})}
-    _keys(ev, {"kind"}, {"source", "checked_at", "method", "reason"}, "ev")
-    ev["source"] = (ev["source"],) if isinstance(ev.get("source"), str) else tuple(ev.get("source") or ())
-    k = str(ev.get("kind") or "")
-    if k not in _EV_NEED:
-        raise ValueError(f"Input should be {k}")
-    need, held = _EV_NEED[k], {n for n in ("source", "checked_at", "method", "reason") if ev.get(n)}
-    if (need - held) or (held - need - _EV_OPT.get(k, set())):
-        raise ValueError(f"{k} evidence needs {sorted(need)}, stray {sorted(held - need)}")
-    bad_dt = ev["checked_at"] is not None and not re.fullmatch(r"^\d{4}-\d{2}-\d{2}$", str(ev["checked_at"]))
-    if bad_dt or any(not str(u).startswith("https://") for u in ev["source"]):
-        raise ValueError(f"{k} date pattern or no https URL")
-    amt, win, hf = lim.get("amount"), lim.get("window_seconds"), k in ("published", "measured", "self_imposed")
-    if hf != (amt is not None):
-        raise ValueError(f"{lim['id']}: {'needs an amount' if hf else 'carries no amount'}")
-    bad_num = (amt is not None and (amt <= 0 or win is None)) or (win is not None and win <= 0)
-    if bad_num or not re.fullmatch(r"^[a-z0-9_]+$", lim["id"]):
-        raise ValueError(f"{lim['id']}: greater than 0 / needs a window")
-    return _VendorLimit({"applies_to": None, "amount": amt, "window_seconds": win, **lim, "evidence": box_attrs(ev)})
+class SentinelMember(StrictFrozenModel):
+    ticker: _NE
+    issuer_id: str = Field(pattern=r"^issuer:cik:\d{10}$")
+    listing_id: str = Field(pattern=r"^listing:x(?:nas|nys):[a-z0-9.]+$")
+    trait: _NE
+    defect_refs: tuple[str, ...] = Field(min_length=1)
 
 
-def _validate_vendor_accounts(va: Mapping[str, Any]) -> _VendorAccounts:
-    if not va.get("description") or not va.get("accounts"):
-        raise ValueError("vendor_accounts invalid")
-    _pct("default", va["default_percent"])
-    seats, accounts = [], {}
-    for name, row in va["accounts"].items():
-        _keys(row, {"holder", "seats", "outside_consumers", "limits"}, {"percent", "percent_reason", "note"}, name)
-        if row.get("holder") not in ("api_key", "host_ip", "account") or not row.get("seats") or not row.get("limits"):
-            raise ValueError(f"{name}: invalid row")
-        _uniq(list(row["seats"]), "duplicate seat")
-        seats.extend(row["seats"])
-        if (row.get("percent") is None) != (row.get("percent_reason") is None):
-            raise ValueError("percent_reason go together")
-        if row.get("percent") is not None:
-            if row.get("outside_consumers"):
-                raise ValueError("outside consumers has no percent")
-            _pct("override", row["percent"])
-        lims = tuple(_lim_item(lim) for lim in row["limits"])
-        _uniq([x.id for x in lims], "limit id is listed twice")
-        _uniq([x.window_seconds for x in lims if x.unit == "request" and x.amount is not None], "share one window")
-        accounts[name] = box_attrs({"percent": None, "percent_reason": None, "note": None, **row, "limits": lims})
-    _uniq(seats, "belongs to two accounts")
-    return _VendorAccounts(
-        {"description": va["description"], "default_percent": dict(va["default_percent"]), "accounts": accounts}
-    )
+class EmptyTickMarker(StrictFrozenModel):
+    pass
 
 
-def _check_env(
-    env: str, rs: Mapping[str, Any], universes: Mapping[str, UniverseRecord], seat: ModelSeatContract
-) -> Any:
-    _keys(rs, {"environment", "trigger", "live_vendor_calls", "universes", "ticks"}, {"list_refresh"}, env)
-    univs = tuple(EnvironmentUniverse.model_validate(u) for u in rs["universes"])
-    lr, ticks = tuple(rs.get("list_refresh", ())), box_attrs(dict(rs["ticks"]))
-    for tk, tv in ticks.items():
-        _keys(tv, set(), set(), f"{env}.{tk}")
-    _uniq([u.key for u in univs], f"{env}: listed twice")
-    _uniq(list(lr), f"{env}: list_refresh listed twice")
-    listed = {u.key for u in univs}
-    if unknown := sorted((listed | set(lr) | set(ticks)) - set(universes)):
-        raise ValueError(f"{env}: {unknown} have no record")
-    if set(ticks) != {k for k, r in universes.items() if env in r.cron} or listed != {
-        k for k in ticks if not universes[k].is_sentinel
-    }:
-        raise ValueError(f"{env}: differ")
-    if any(universes[rk].membership.kind != "nport" for rk in lr):
-        raise ValueError(f"{env}: invalid list_refresh")
-    if rs["live_vendor_calls"] and seat.limits_for(env) is None:
-        raise ValueError(f"{env} calls live vendors and declares no model seat limits")
-    return box_attrs({**rs, "environment": env, "universes": univs, "list_refresh": lr, "ticks": ticks})
+class EnvironmentSpec(StrictFrozenModel):
+    environment: _NE
+    trigger: _NE
+    live_vendor_calls: bool
+    universes: tuple[EnvironmentUniverse, ...]
+    list_refresh: tuple[str, ...] = ()
+    ticks: Mapping[str, EmptyTickMarker]
+
+
+class RunTimeBounds(StrictFrozenModel):
+    description: _NE | None = None
+    margin: _FloatParam = Field(gt=1.0)
+    floor_minutes: _FloatParam = Field(gt=0.0)
+    window_days: int = Field(ge=1)
+
+
+class NightlyVerdictCheckSpec(StrictFrozenModel):
+    cadence_hours: float = Field(gt=0)
+    job: _NE
+    kind: _NE = "fact"
+
+
+class NightlyVerdictsContract(StrictFrozenModel):
+    description: _NE | None = None
+    checks: Mapping[str, NightlyVerdictCheckSpec] = Field(min_length=1)
+    per_universe: Mapping[str, NightlyVerdictCheckSpec] = Field(min_length=1)
+
+
+class StandardsScheduleSpec(StrictFrozenModel):
+    cron: _NE
+    status: Mapping[str, UniverseStatus]
+
+    @field_validator("cron")
+    @classmethod
+    def _validate_cron(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned.split()) != 5:
+            raise ValueError(f"invalid cron {value!r}")
+        return cleaned
+
+    @field_validator("status")
+    @classmethod
+    def _validate_status(cls, value: Mapping[str, UniverseStatus]) -> Mapping[str, UniverseStatus]:
+        if set(value) != set(_ENVS):
+            raise ValueError(f"status must cover {sorted(_ENVS)}")
+        return value
+
+
+class StandardsPlaneSchedulesContract(StrictFrozenModel):
+    description: _NE
+    schedules: Mapping[str, StandardsScheduleSpec] = Field(min_length=1)
 
 
 class MetricApplicabilityExclusion(StrictFrozenModel):
@@ -370,15 +463,15 @@ class EnvironmentContract(CanonicalHash, StrictFrozenModel):
     schema_version: Literal[1]
     contract_version: _NE
     description: _NE
-    sentinels: tuple[Any, ...]
+    sentinels: tuple[SentinelMember, ...]
     universes: Mapping[str, UniverseRecord] = Field(min_length=1)
-    environments: Mapping[str, Any]
-    vendor_accounts: Any
-    run_time_bounds: Any
+    environments: Mapping[str, EnvironmentSpec]
+    vendor_accounts: VendorAccounts
+    run_time_bounds: RunTimeBounds
     code_server_capacity: CodeServerCapacity
     model_seat: ModelSeatContract
-    nightly_verdicts: Any
-    standards_plane_schedules: Any
+    nightly_verdicts: NightlyVerdictsContract
+    standards_plane_schedules: StandardsPlaneSchedulesContract
     metric_applicability: tuple[MetricApplicabilityExclusion, ...] = ()
 
     @model_validator(mode="after")
@@ -411,71 +504,46 @@ class EnvironmentContract(CanonicalHash, StrictFrozenModel):
 
     @model_validator(mode="after")
     def _validate_contract(self) -> Self:
-        sent = tuple(box_attrs(dict(m)) for m in self.sentinels)
-        bad_s = any(
-            not (m.get("ticker") and m.get("trait") and m.get("defect_refs"))
-            or not re.fullmatch(r"^issuer:cik:\d{10}$", str(m.get("issuer_id")))
-            or not re.fullmatch(r"^listing:x(?:nas|nys):[a-z0-9.]+$", str(m.get("listing_id")))
-            for m in sent
-        )
         if (
-            bad_s
-            or len(sent) != 10
-            or len({m.issuer_id for m in sent}) != 9
+            len(self.sentinels) != 10
+            or len({m.issuer_id for m in self.sentinels}) != 9
             or not set(_ENVS) <= set(self.environments)
         ):
             raise ValueError("invalid sentinel/env")
         for f in ("id_prefix", "lane_name"):
             _uniq([getattr(r, f) for r in self.universes.values()], f"share a {f}")
-        envs = {env: _check_env(env, rs, self.universes, self.model_seat) for env, rs in self.environments.items()}
-        rtb, nv = box_attrs(dict(self.run_time_bounds)), box_attrs(dict(self.nightly_verdicts))
-        bad_rtb = rtb["margin"] <= 1 or rtb["floor_minutes"] <= 0 or rtb["window_days"] < 1
-        if bad_rtb or not nv.get("checks") or not nv.get("per_universe"):
-            raise ValueError("invalid bounds/verdicts")
-        rtb["margin"], rtb["floor_minutes"] = float(rtb["margin"]), float(rtb["floor_minutes"])
-        sps = dict(self.standards_plane_schedules)
-        _keys(sps, {"description", "schedules"}, name="standards_plane_schedules")
-        if not sps.get("description") or not isinstance(sps["schedules"], Mapping) or not sps["schedules"]:
-            raise ValueError("invalid standards_plane_schedules")
-        scheds: dict[str, Any] = {}
-        for sname, raw_spec in sps["schedules"].items():
-            _keys(raw_spec, {"cron", "status"}, name=f"standards_plane_schedules.{sname}")
-            cron = str(raw_spec["cron"]).strip()
-            if len(cron.split()) != 5:
-                raise ValueError(f"standards_plane_schedules.{sname}: invalid cron {cron!r}")
-            statuses = raw_spec["status"]
-            if not isinstance(statuses, Mapping) or set(statuses) != set(_ENVS):
-                raise ValueError(f"standards_plane_schedules.{sname}: status must cover {sorted(_ENVS)}")
-            if any(v not in ("scheduled", "stopped") for v in statuses.values()):
-                raise ValueError(f"standards_plane_schedules.{sname}: invalid status value")
-            scheds[str(sname)] = box_attrs({"cron": cron, "status": box_attrs(dict(statuses))})
-        sps_boxed = box_attrs({"description": sps["description"], "schedules": box_attrs(scheds)})
-        va = _validate_vendor_accounts(self.vendor_accounts)
-        for attr, val in (
-            ("sentinels", sent),
-            ("environments", envs),
-            ("vendor_accounts", va),
-            ("run_time_bounds", rtb),
-            ("nightly_verdicts", nv),
-            ("standards_plane_schedules", sps_boxed),
-        ):
-            object.__setattr__(self, attr, val)
-        if unknown := sorted(set(self.model_seat.environments) - set(envs)):
+        for env, rs in self.environments.items():
+            if rs.environment != env:
+                raise ValueError(f"{env}: environment field {rs.environment!r} mismatch")
+            _uniq([u.key for u in rs.universes], f"{env}: listed twice")
+            _uniq(list(rs.list_refresh), f"{env}: list_refresh listed twice")
+            listed = {u.key for u in rs.universes}
+            if unknown := sorted((listed | set(rs.list_refresh) | set(rs.ticks)) - set(self.universes)):
+                raise ValueError(f"{env}: {unknown} have no record")
+            if set(rs.ticks) != {k for k, r in self.universes.items() if env in r.cron} or listed != {
+                k for k in rs.ticks if not self.universes[k].is_sentinel
+            }:
+                raise ValueError(f"{env}: differ")
+            if any(self.universes[rk].membership.kind != "nport" for rk in rs.list_refresh):
+                raise ValueError(f"{env}: invalid list_refresh")
+            if rs.live_vendor_calls and self.model_seat.limits_for(env) is None:
+                raise ValueError(f"{env} calls live vendors and declares no model seat limits")
+        if unknown := sorted(set(self.model_seat.environments) - set(self.environments)):
             raise ValueError(f"name unknown environments: {unknown}")
         if self.model_seat.seat not in self.vendor_seats:
             raise ValueError("belongs to no vendor account")
         return self
 
-    def _spec(self, env: str | None) -> Any:
+    def _spec(self, env: str | None) -> EnvironmentSpec | None:
         return self.environments.get(self.normalize_environment(env))
 
     @property
-    def job_runtime_bounds(self) -> Any:
+    def job_runtime_bounds(self) -> RunTimeBounds:
         return self.run_time_bounds
 
     def derive_max_runtime_seconds(self, longest_seconds: float) -> int:
-        scaled = Decimal(str(self.run_time_bounds["margin"])) * Decimal(str(longest_seconds)) / Decimal("60")
-        return math.ceil(max(scaled, Decimal(str(self.run_time_bounds["floor_minutes"]))) * 60)
+        scaled = Decimal(str(self.run_time_bounds.margin)) * Decimal(str(longest_seconds)) / Decimal("60")
+        return math.ceil(max(scaled, Decimal(str(self.run_time_bounds.floor_minutes))) * 60)
 
     def normalize_environment(self, env: str | None) -> str:
         return ENVIRONMENT_ALIASES.get(n := (env or "").strip().lower(), n)
@@ -510,19 +578,19 @@ class EnvironmentContract(CanonicalHash, StrictFrozenModel):
         return () if (s := self._spec(env)) is None else tuple(e.key for e in s.universes if e.status == "scheduled")
 
     def standards_plane_crons(self) -> dict[str, str]:
-        return {name: str(spec.cron) for name, spec in self.standards_plane_schedules["schedules"].items()}
+        return {name: spec.cron for name, spec in self.standards_plane_schedules.schedules.items()}
 
     def is_standards_schedule_scheduled(self, schedule_name: str, env: str | None) -> bool:
-        spec = self.standards_plane_schedules["schedules"].get(schedule_name)
+        spec = self.standards_plane_schedules.schedules.get(schedule_name)
         if spec is None:
             return False
-        return str(spec.status.get(self.normalize_environment(env), "stopped")) == "scheduled"
+        return spec.status.get(self.normalize_environment(env), "stopped") == "scheduled"
 
     def expects_verdict(self, check: str, env: str | None) -> bool:
         p, at, ln = check.partition("@")
         if not at:
-            return p in self.nightly_verdicts["checks"]
-        if p not in self.nightly_verdicts["per_universe"]:
+            return p in self.nightly_verdicts.checks
+        if p not in self.nightly_verdicts.per_universe:
             return False
         try:
             k = self.universe_of_lane(ln)
@@ -560,22 +628,26 @@ class EnvironmentContract(CanonicalHash, StrictFrozenModel):
         return tuple(s for row in self.vendor_accounts.accounts.values() for s in row.seats)
 
     def account_of_seat(self, seat: str) -> str:
-        return str(self.vendor_accounts.account_of_seat(seat))
+        return self.vendor_accounts.account_of_seat(seat)
 
-    def account_share(self, account: str, env: str | None) -> _AccountShare:
+    def account_share(self, account: str, env: str | None) -> AccountShare:
         if (row := self.vendor_accounts.accounts.get(account)) is None:
             raise UnknownVendorAccount(f"{account!r} is no vendor account")
         named = self.normalize_environment(env)
         p0 = self.vendor_accounts.percent_of(account, named)
         pct = (100 if row.holder == "host_ip" else 0) if p0 is None else p0
         lims = tuple(
-            box_attrs(
-                {k: getattr(x, k) for k in ("unit", "window_seconds", "amount", "divided")}
-                | {"limit_id": x.id, "share": x.amount * pct // 100 if x.amount is not None and x.divided else x.amount}
+            AccountLimitShare(
+                limit_id=x.id,
+                unit=x.unit,
+                window_seconds=x.window_seconds,
+                amount=x.amount,
+                divided=x.divided,
+                share=x.amount * pct // 100 if x.amount is not None and x.divided else x.amount,
             )
             for x in row.limits
         )
-        return _AccountShare(account=account, environment=named, percent=pct, limits=lims)
+        return AccountShare(account=account, environment=named, percent=pct, limits=lims)
 
 
 @functools.cache

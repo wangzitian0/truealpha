@@ -28,7 +28,6 @@ members = [
 [manifest.dependency-groups]
 dev = [
     { name = "mypy", specifier = ">=1.14" },
-    { name = "pandas-stubs", specifier = ">=2.2" },
     { name = "truealpha-runtime", editable = "common/runtime" },
 ]
 
@@ -1911,18 +1910,6 @@ wheels = [
 ]
 
 [[package]]
-name = "pandas-stubs"
-version = "3.0.3.260530"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "numpy" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/3d/aa/c41a8a0ff86fd85dbb3ec0c1f3fa488ca64a8b5f82654ae1b07d84acefe5/pandas_stubs-3.0.3.260530.tar.gz", hash = "sha256:d1efe47b2e5a312c047d7feabec5cb7a55365747983420077e9fcbe9ab74f714", size = 113183, upload-time = "2026-05-30T17:47:40.34Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/0b/e0/99ec5b02203c4e9ce878bc63d8caa06ac1f891e4d63bded9a5ced70fcb4f/pandas_stubs-3.0.3.260530-py3-none-any.whl", hash = "sha256:a6277eb1c8cebf48d9b2413fcd2e9a6b4ff479c934a223c29eacbc3058c4cb55", size = 173780, upload-time = "2026-05-30T17:47:39.13Z" },
-]
-
-[[package]]
 name = "pathlib-abc"
 version = "0.5.2"
 source = { registry = "https://pypi.org/simple" }
@@ -3139,7 +3126,6 @@ name = "truealpha-contracts"
 version = "0.1.0"
 source = { editable = "common/contracts" }
 dependencies = [
-    { name = "psycopg", extra = ["binary"] },
     { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
     { name = "pydantic", version = "2.14.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
 ]
@@ -3151,10 +3137,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "psycopg", extras = ["binary"], specifier = ">=3.2.0" },
-    { name = "pydantic", specifier = ">=2.7.0" },
-]
+requires-dist = [{ name = "pydantic", specifier = ">=2.7.0" }]
 
 [package.metadata.requires-dev]
 dev = [
@@ -3174,7 +3157,6 @@ dependencies = [
     { name = "httpx2" },
     { name = "moomoo-api" },
     { name = "openai" },
-    { name = "pandas" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic-settings" },
     { name = "truealpha-contracts" },
@@ -3197,7 +3179,6 @@ requires-dist = [
     { name = "httpx2", specifier = ">=2.16" },
     { name = "moomoo-api", specifier = ">=10.8.6808" },
     { name = "openai", specifier = ">=3.57" },
-    { name = "pandas", specifier = ">=2.0.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2.0" },
     { name = "pydantic-settings", specifier = ">=2.2.0" },
     { name = "truealpha-contracts", editable = "common/contracts" },
@@ -3289,7 +3270,6 @@ name = "truealpha-runtime"
 version = "0.1.0"
 source = { editable = "common/runtime" }
 dependencies = [
-    { name = "boto3" },
     { name = "infra2-sdk", extra = ["fastapi", "http", "llm", "postgres", "s3", "telemetry"] },
     { name = "psycopg", extra = ["binary"] },
     { name = "psycopg-pool" },
@@ -3306,7 +3286,6 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "boto3", specifier = ">=1.34.0" },
     { name = "infra2-sdk", extras = ["http", "telemetry", "llm", "postgres", "s3", "fastapi"], url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.14.4/infra2_sdk-4.14.4-py3-none-any.whl" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2.0" },
     { name = "psycopg-pool", specifier = ">=3.2.0" },

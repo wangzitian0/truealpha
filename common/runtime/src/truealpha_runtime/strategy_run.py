@@ -4,23 +4,16 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
-from enum import StrEnum
 from typing import Any, Literal, Protocol, Self
 
 from pydantic import Field, SerializerFunctionWrapHandler, field_validator, model_serializer, model_validator
 from truealpha_contracts.common import AwareDatetime, Sha256, StrictFrozenModel, drop_none_fields
 from truealpha_contracts.execution import AvailabilityStatus
 from truealpha_contracts.research import ValuationTier
+from truealpha_contracts.strategy import DecisionOutcome as StrategyRunOutcome
 from truealpha_contracts.strategy import DefinitionReviewState, definition_review_state
 
 from truealpha_runtime.access import AccessContext
-
-
-class StrategyRunOutcome(StrEnum):
-    SELECTED = "selected"
-    RANKED_BEYOND_SELECTION_COUNT = "ranked_beyond_selection_count"
-    REJECTED_VALUATION_ABOVE_TIER_BAND = "rejected_valuation_above_tier_band"
-    EXCLUDED = "excluded"
 
 
 class StrategyRunDecision(StrictFrozenModel):

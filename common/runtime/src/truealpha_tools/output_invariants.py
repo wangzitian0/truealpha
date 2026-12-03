@@ -20,10 +20,10 @@ from factors.panel import (
     SignPolicy,
     ratio_operands_of,
 )
+from truealpha_contracts import reconciliation_policies
 from truealpha_contracts.environment_contract import EnvironmentContract, load_environment_contract
 from truealpha_contracts.strategy import load_live_strategy_definition
 from truealpha_contracts.universes import id_prefix_like, universes_with_role
-from truealpha_runtime import reconciliation_policies
 
 SERVED_UNIVERSE_LIKES = tuple(id_prefix_like(k) for k in universes_with_role("strategy"))
 _SERVED_UNIVERSE_SQL = " or ".join(f"universe_id like '{p}'" for p in SERVED_UNIVERSE_LIKES)

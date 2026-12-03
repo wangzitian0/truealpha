@@ -279,18 +279,6 @@
     "last_close": "price",
     "gppe": "gross_profit_per_employee"
   },
-  "physically_non_negative": {
-    "total_assets": "balance of assets",
-    "employees_total": "count of people",
-    "risk_free_rate": "definition parameter",
-    "capital_charge": "total_assets * risk_free_rate",
-    "goodwill": "carrying amount of goodwill",
-    "intangible_assets_net_excluding_goodwill": "carrying amount of intangible assets",
-    "preferred_stock_value": "carrying amount of preferred stock",
-    "tangible_deductions": "sum of non-negative balances",
-    "charged_tangible_common_equity": "non-negative tangible common equity (#1518)",
-    "financial_assets": "cash and marketable investments"
-  },
   "known_entity_display": {
     "issuer:cik:0000723125": [
       "MU",

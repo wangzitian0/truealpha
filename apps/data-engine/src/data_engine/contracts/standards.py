@@ -9,8 +9,8 @@ from types import MappingProxyType
 from pydantic import Field, model_validator
 from truealpha_contracts.common import CanonicalHash, FrozenModel, load_data_json
 from truealpha_contracts.metrics import METRICS
-from truealpha_runtime.reconciliation import ReconciliationPolicy
-from truealpha_runtime.reconciliation_policies import (
+from truealpha_contracts.reconciliation import ReconciliationPolicy
+from truealpha_contracts.reconciliation_policies import (
     HEADCOUNT_RECONCILIATION_POLICY,
     SEGMENT_REVENUE_RECONCILIATION_POLICY,
 )

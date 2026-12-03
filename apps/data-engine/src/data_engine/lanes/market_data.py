@@ -2,21 +2,22 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 
 import dagster as dg
 import psycopg
+from truealpha_contracts.calendar import (
+    MAX_BAR_LAG_SESSIONS,
+    oldest_session_within_lag,
+    settled_session_for_cutoff,
+)
 
 from data_engine import db
 from data_engine.config import settings
 from data_engine.datahub.market_prices import (
-    MAX_BAR_LAG_SESSIONS,
     SPLIT_ADJUSTED,
     UNADJUSTED,
-    most_recent_xnys_session,
-    oldest_session_within_lag,
-    xnys_session_close_utc,
 )
 from data_engine.external_op import external_op
 from data_engine.lanes.backtest import schedule_status
@@ -35,11 +36,7 @@ FRESHNESS_SERIES: tuple[str, ...] = (UNADJUSTED, SPLIT_ADJUSTED)
 
 
 def _daily_cutoff(now: datetime) -> date:
-    today = now.date()
-    candidate = most_recent_xnys_session(today)
-    if candidate == today and now < xnys_session_close_utc(candidate):
-        return most_recent_xnys_session(today - timedelta(days=1))
-    return candidate
+    return settled_session_for_cutoff(now)
 
 
 def _distinct_trading_dates(

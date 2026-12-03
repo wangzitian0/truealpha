@@ -32,12 +32,8 @@ _CONF_FIELDS = ("rule_id", "minimum_confidence", "confidence_semantics", "below_
 _TIER_ORDER = {_r.ValuationTier.TRADITIONAL: 0, _r.ValuationTier.TECH: 1, _r.ValuationTier.LARGE_MODEL_NATIVE: 2}
 
 
-class _Box(_c.AttrBox):
-    optional_attrs = _FORMULA_FIELDS
-
-
-def _box(o: Any) -> Any:
-    return _c.box_attrs(o, _Box)
+def _coerce_enum(enum_cls: type[StrEnum]) -> Any:
+    return BeforeValidator(lambda v: enum_cls(v) if isinstance(v, str) else v)
 
 
 def _no_mut(v: str, info: ValidationInfo | str = "coordinate") -> str:
@@ -108,11 +104,14 @@ class ExclusionReason(StrEnum):
     PRIMARY_LISTING_UNDECLARED = "primary_listing_undeclared"
 
 
-class GoldenDecisionOutcome(StrEnum):
+class DecisionOutcome(StrEnum):
     SELECTED = "selected"
     RANKED_BEYOND_SELECTION_COUNT = "ranked_beyond_selection_count"
     REJECTED_VALUATION_ABOVE_TIER_BAND = "rejected_valuation_above_tier_band"
     EXCLUDED = "excluded"
+
+
+GoldenDecisionOutcome = DecisionOutcome
 
 
 class RiskFreeInstrument(StrEnum):
@@ -170,21 +169,114 @@ class PriceToGrossProfitTierBand(_TierBandBase):
     target_pgp_upper_bound: _DecParam = Field(gt=0)
 
 
+class FactorUnitSpec(_c.StrictFrozenModel):
+    dimension: Annotated[FactorDimension, _coerce_enum(FactorDimension)]
+    unit_code: str = Field(min_length=1)
+
+
+class RiskFreeRuleSpec(_c.StrictFrozenModel):
+    rule_id: str = Field(min_length=1)
+    instrument: Annotated[RiskFreeInstrument, _coerce_enum(RiskFreeInstrument)]
+    rate_unit: str = Field(min_length=1)
+    missing_rate_reason: Annotated[ExclusionReason, _coerce_enum(ExclusionReason)]
+
+
+class LaborEfficiencyDefinition(_c.OmitNoneFields, _c.StrictIdentifiedFrozenModel):
+    id_field, id_prefix = "factor_definition_id", "factor-definition"
+    omit_none_fields = _FORMULA_FIELDS
+    factor_definition_id: str = _c.content_id("factor-definition")
+    content_sha256: _c.ContentHash = ""
+    factor_key: str = Field(min_length=1)
+    factor_version: _ImmKey = Field(pattern=_VERSION_PATTERN)
+    numerator: str | None = None
+    capital_charge_base: str | None = None
+    denominator: str | None = None
+    risk_free: RiskFreeRuleSpec
+    formula: str | None = None
+    unit: FactorUnitSpec
+    quantization: DecimalQuantization
+    missing_numerator_reason: Annotated[ExclusionReason, _coerce_enum(ExclusionReason)] | None = None
+    missing_capital_base_reason: Annotated[ExclusionReason, _coerce_enum(ExclusionReason)] | None = None
+    missing_denominator_reason: Annotated[ExclusionReason, _coerce_enum(ExclusionReason)] | None = None
+    nonpositive_denominator_reason: Annotated[ExclusionReason, _coerce_enum(ExclusionReason)] | None = None
+
+
+class PriceToSalesDefinition(_c.StrictIdentifiedFrozenModel):
+    id_field, id_prefix = "factor_definition_id", "factor-definition"
+    factor_definition_id: str = _c.content_id("factor-definition")
+    content_sha256: _c.ContentHash = ""
+    factor_key: str = Field(min_length=1)
+    factor_version: _ImmKey = Field(pattern=_VERSION_PATTERN)
+    market_value_rule: str = Field(min_length=1)
+    price_rule: str = Field(min_length=1)
+    shares_rule: str = Field(min_length=1)
+    revenue_rule: str = Field(min_length=1)
+    unit: FactorUnitSpec
+    quantization: DecimalQuantization
+    missing_market_value_reason: Annotated[ExclusionReason, _coerce_enum(ExclusionReason)]
+    missing_revenue_reason: Annotated[ExclusionReason, _coerce_enum(ExclusionReason)]
+    nonpositive_revenue_reason: Annotated[ExclusionReason, _coerce_enum(ExclusionReason)]
+
+
+class PriceToGrossProfitDefinition(_c.StrictIdentifiedFrozenModel):
+    id_field, id_prefix = "factor_definition_id", "factor-definition"
+    factor_definition_id: str = _c.content_id("factor-definition")
+    content_sha256: _c.ContentHash = ""
+    factor_key: str = Field(min_length=1)
+    factor_version: _ImmKey = Field(pattern=_VERSION_PATTERN)
+    market_value_rule: str = Field(min_length=1)
+    price_rule: str = Field(min_length=1)
+    shares_rule: str = Field(min_length=1)
+    gross_profit_rule: str = Field(min_length=1)
+    unit: FactorUnitSpec
+    quantization: DecimalQuantization
+    missing_market_value_reason: Annotated[ExclusionReason, _coerce_enum(ExclusionReason)]
+    missing_gross_profit_reason: Annotated[ExclusionReason, _coerce_enum(ExclusionReason)]
+    nonpositive_gross_profit_reason: Annotated[ExclusionReason, _coerce_enum(ExclusionReason)]
+
+
+class ValuationGapRule(_c.StrictFrozenModel):
+    rule_id: str = Field(min_length=1)
+    formula: str = Field(min_length=1)
+    quantization: DecimalQuantization
+    above_band_outcome: Annotated[DecisionOutcome, _coerce_enum(DecisionOutcome)]
+    ranking_direction: str = Field(min_length=1)
+    tie_break: str = Field(min_length=1)
+
+
+class SelectionRule(_c.StrictFrozenModel):
+    rule_id: str = Field(min_length=1)
+    selection_count: int
+
+    @field_validator("selection_count")
+    @classmethod
+    def _check_selection_count(cls, value: int) -> int:
+        if isinstance(value, bool) or not (1 <= value <= 1000):
+            raise ValueError("invalid selection_count")
+        return value
+
+
+class SizingRule(_c.StrictFrozenModel):
+    rule_id: str = Field(min_length=1)
+    weight_formula: str = Field(min_length=1)
+    quantization: DecimalQuantization
+    empty_selection_behavior: str = Field(min_length=1)
+
+
 class _FactorDefBase(_c.StrictIdentifiedFrozenModel):
     id_field, id_prefix = "factor_definition_id", "factor-definition"
     factor_definition_id: str = _c.content_id("factor-definition")
     content_sha256: _c.ContentHash = ""
     factor_version: _ImmKey = Field(pattern=_VERSION_PATTERN)
-    unit: Any
+    unit: FactorUnitSpec
     quantization: DecimalQuantization
     factor_key: Literal["three_tier_valuation"]
     boundary_rule: Literal["lower_inclusive_upper_exclusive"]
     provisional_thresholds: bool
 
     def _canonicalize(self) -> None:
-        if self.unit["dimension"] != FactorDimension.DIMENSIONLESS:
+        if self.unit.dimension != FactorDimension.DIMENSIONLESS:
             raise ValueError("must be dimensionless")
-        object.__setattr__(self, "unit", _box({**self.unit, "dimension": FactorDimension(self.unit["dimension"])}))
         ordered = tuple(sorted(self.bands, key=lambda x: _TIER_ORDER[x.tier]))  # type: ignore[attr-defined]
         if (
             {b.tier for b in ordered} != set(_r.ValuationTier)
@@ -260,40 +352,6 @@ class QuarterlyCutoffSchedule(_c.StrictFrozenModel):
         return c
 
 
-_REASON_KEYS = (
-    "missing_numerator_reason",
-    "missing_capital_base_reason",
-    "missing_denominator_reason",
-    "nonpositive_denominator_reason",
-    "missing_market_value_reason",
-    "missing_revenue_reason",
-    "nonpositive_revenue_reason",
-    "missing_gross_profit_reason",
-    "nonpositive_gross_profit_reason",
-)
-
-
-def _stamp_factor(raw: dict[str, Any]) -> _Box:
-    q = DecimalQuantization.model_validate(raw["quantization"])
-    if not isinstance(fv := raw.get("factor_version"), str) or not re.fullmatch(_VERSION_PATTERN, fv):
-        raise ValueError("invalid factor_version")
-    _no_mut(fv, "factor_version")
-    pay = {k: v for k, v in raw.items() if k not in {"factor_definition_id", "content_sha256"}}
-    eh = _c.canonical_sha256(pay)
-    eid = f"factor-definition:{eh}"
-    if raw.get("content_sha256", "") not in ("", eh) or raw.get("factor_definition_id", "") not in ("", eid):
-        raise ValueError("factor id/hash mismatch")
-    out = _box({**pay, "factor_definition_id": eid, "content_sha256": eh})
-    out["unit"]["dimension"], out["quantization"] = FactorDimension(out["unit"]["dimension"]), q
-    for rk in _REASON_KEYS:
-        if out.get(rk) is not None:
-            out[rk] = ExclusionReason(out[rk])
-    if (rf := out.get("risk_free")) is not None:
-        rf["instrument"] = RiskFreeInstrument(rf["instrument"])
-        rf["missing_rate_reason"] = ExclusionReason(rf["missing_rate_reason"])
-    return out
-
-
 class LargeModelValueV0Definition(_c.OmitNoneFields, _c.StrictIdentifiedFrozenModel):
     id_field, id_prefix = "strategy_definition_id", "strategy-definition"
     omit_none_fields = ("price_to_gross_profit", "universe", "labor_efficiency_tree_keys")
@@ -304,57 +362,46 @@ class LargeModelValueV0Definition(_c.OmitNoneFields, _c.StrictIdentifiedFrozenMo
     provisional_semantics: bool
     universe: UniverseRef | None = None
     schedule: QuarterlyCutoffSchedule
-    labor_efficiency: Any
+    labor_efficiency: LaborEfficiencyDefinition
     labor_efficiency_tree_keys: dict[str, LaborEfficiencyTreePin] | None = None
-    price_to_sales: Any
-    price_to_gross_profit: Any | None = None
+    price_to_sales: PriceToSalesDefinition
+    price_to_gross_profit: PriceToGrossProfitDefinition | None = None
     tier_valuation: ThreeTierValuationDefinition | ThreeTierPgpValuationDefinition
-    valuation_gap: Any
+    valuation_gap: ValuationGapRule
     eligibility: ConfidenceEligibilityRule
-    selection: Any
-    sizing: Any
+    selection: SelectionRule
+    sizing: SizingRule
     execution: _r.StrategyExecutionPolicy
     transaction_cost: _r.StrategyTransactionCostPolicy
     total_return: _r.StrategyTotalReturnPolicy
 
     def _canonicalize(self) -> None:
-        le = dict(self.labor_efficiency)
+        le = self.labor_efficiency
         _all_or_none(le, _FORMULA_FIELDS, "formula")
-        le = {k: v for k, v in le.items() if k not in _FORMULA_FIELDS or v is not None}
-        if le.get("formula") is not None:
+        if le.formula is not None:
             exp = (
-                ("reporting_currency_per_employee", "missing_headcount_disclosure", "nonpositive_headcount")
-                if le.get("denominator") == "headcount"
-                else ("dimensionless", "missing_labor_cost_disclosure", "nonpositive_labor_cost")
+                (
+                    FactorDimension.REPORTING_CURRENCY_PER_EMPLOYEE,
+                    ExclusionReason.MISSING_HEADCOUNT_DISCLOSURE,
+                    ExclusionReason.NONPOSITIVE_HEADCOUNT,
+                )
+                if le.denominator == "headcount"
+                else (
+                    FactorDimension.DIMENSIONLESS,
+                    ExclusionReason.MISSING_LABOR_COST_DISCLOSURE,
+                    ExclusionReason.NONPOSITIVE_LABOR_COST,
+                )
             )
-            if (
-                le["unit"]["dimension"],
-                le.get("missing_denominator_reason"),
-                le.get("nonpositive_denominator_reason"),
-            ) != exp:
+            if (le.unit.dimension, le.missing_denominator_reason, le.nonpositive_denominator_reason) != exp:
                 raise ValueError("labor efficiency contract invalid")
-        for attr, val in (
-            ("labor_efficiency", _stamp_factor(le)),
-            ("price_to_sales", _stamp_factor(dict(self.price_to_sales))),
-        ):
-            object.__setattr__(self, attr, val)
-        if self.price_to_gross_profit is not None:
-            object.__setattr__(self, "price_to_gross_profit", _stamp_factor(dict(self.price_to_gross_profit)))
-        vg, sel, sz = _box(dict(self.valuation_gap)), _box(dict(self.selection)), _box(dict(self.sizing))
-        vg["quantization"] = DecimalQuantization.model_validate(vg["quantization"])
-        sz["quantization"] = DecimalQuantization.model_validate(sz["quantization"])
-        if not (1 <= int(sel["selection_count"]) <= 1000) or isinstance(sel["selection_count"], bool):
-            raise ValueError("invalid selection_count")
-        for attr, val in (("valuation_gap", vg), ("selection", sel), ("sizing", sz)):
-            object.__setattr__(self, attr, val)
         basis = self.tier_valuation.valuation_basis
         if (basis is ValuationBasis.PRICE_TO_GROSS_PROFIT) != (self.price_to_gross_profit is not None):
             raise ValueError("a P/GP tier valuation requires exactly the price_to_gross_profit factor definition")
-        if (vg["rule_id"], vg["formula"]) != _GAP_RULES[basis]:
+        if (self.valuation_gap.rule_id, self.valuation_gap.formula) != _GAP_RULES[basis]:
             raise ValueError("valuation-gap rule must use multiple of the tier bands")
         if self.provisional_semantics != self.tier_valuation.provisional_thresholds:
             raise ValueError("provisional_semantics must equal the tier valuation's provisional_thresholds")
-        if (self.labor_efficiency.get("formula") is None) != (
+        if (self.labor_efficiency.formula is None) != (
             self.labor_efficiency_tree_keys is not None
         ) or self.labor_efficiency_tree_keys == {}:
             raise ValueError("labor efficiency has one owner")

@@ -141,7 +141,7 @@ class AsOfAxis(StrEnum):
 def knowable_instant(axis: AsOfAxis | str, day: date) -> datetime:
     resolved = AsOfAxis(axis)
     if resolved is AsOfAxis.SETTLED_SESSION:
-        from data_engine.datahub.market_prices import xnys_session_close_utc
+        from truealpha_contracts.calendar import xnys_session_close_utc
 
         return xnys_session_close_utc(day)
     if resolved is AsOfAxis.ACCESSION:
