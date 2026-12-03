@@ -18,8 +18,8 @@ description: TrueAlpha Deploy Evidence & Release Proof Guard. Verifies Staging a
 ### Step 1: Release Workflow, Health & Image Digest Check
 Verify that the target release tag (`vX.Y.Z`) and commit SHA are promoted and served on the target environment:
 ```bash
-# 1. Verify the infra2 staging reconcile and deploy workflows succeeded for vX.Y.Z
-gh run list -R wangzitian0/infra2 --workflow reconcile-iac-inputs.yml --branch vX.Y.Z --limit 5
+# 1. Verify the infra2 staging reconcile and deploy workflows succeeded on main
+gh run list -R wangzitian0/infra2 --workflow reconcile-iac-inputs.yml --limit 5
 gh run list -R wangzitian0/infra2 --workflow deploy.yml --limit 5
 
 # 2. If running directly on the VPS host via SSH, verify container image digests:
@@ -42,13 +42,15 @@ Verify that the capability was invoked via a deployed path. A deployed path is r
 Never use `*_fixture` outputs as completion evidence!
 Query the actual database:
 ```sql
--- Assert real data rows exist in the target mart table
-SELECT run_id, count(*), min(valid_time), max(valid_time)
-FROM mart.capture_status
-WHERE complete = true
-GROUP BY run_id
-ORDER BY max(valid_time) DESC
-LIMIT 5;
+-- Assert real served heads and nightly verdicts exist in the live database
+SELECT universe_id, run_id, advanced_at, freshness, availability
+FROM mart.served_head
+ORDER BY advanced_at DESC;
+
+SELECT check_name, ran_at, ok, summary
+FROM ops.nightly_verdicts
+ORDER BY ran_at DESC
+LIMIT 10;
 ```
 
 ## 3. Red Lines (Instant Rejection)

@@ -4,14 +4,13 @@ Personal fundamental & supply-chain investment research tool. Point-in-time
 correctness is the core invariant — every output traceable back to what was
 actually knowable at a given historical moment.
 
-Read first: [`init.md`](init.md) (section 0 gives the goal; the rest gives the
-architecture; it is the authoritative document) → [`AGENTS.md`](AGENTS.md) (working rules).
+Read first (4+1 hierarchy): [`AGENTS.md`](AGENTS.md) (L0 Harness) → [`init.md`](init.md) (L1 Architecture & UserCases) → [`docs/service-surface.md`](docs/service-surface.md) & package `README.md` cards (L2 Modules with `Not here` bounds) → `common/contracts` (L3 Contract Spine).
 
 ## Layout
 
 ```
 apps/data-engine    Python  ingestion into immutable raw objects + Postgres lineage/staging
-apps/llm-service    Python  FastAPI: MCP endpoint (priority) + /chat (Tier 3)
+apps/llm-service    Python  FastAPI: unified OpenAPI 3.1 REST (/api/v1/*) + MCP (/mcp/) across 7 domains (docs/service-surface.md)
 apps/app-web        TS/Bun  Next.js — zero-DB frontend calling FastAPI /api/v1/*
 common/contracts      Python  point-in-time DTOs + repository/storage/backtest ports
 common/factors        Python  the ONLY place computation logic lives (base / composite / shared)

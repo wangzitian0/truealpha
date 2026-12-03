@@ -48,12 +48,7 @@ of cells whose close did:
 `common/runtime/src/truealpha_runtime/reconciliation_policies.py` holds every policy.
 Each policy holds its version, its source order and its tolerance.
 
-Volume is not a price: it is each vendor's own aggregation of the consolidated tape and
-settles later than the prices (late prints, corrections). The settled 2026-08-14 AAPL
-bars on the cassette pair agree exactly on volume, so the 2% exists for the
-same-evening capture; a primary-listing-only count (roughly half the tape) still
-conflicts by an order of magnitude. Like the price tolerance, it moves from measured
-spread in a version, never from a guess.
+Volume is not a price: it is each vendor's own aggregation of the consolidated tape and settles later than prices. Superseded `market-volume-fusion:v1` used a 2% tolerance; active `market-volume-fusion:v2` in `reconciliation_policies.py` enforces `CONSENSUS_RELATIVE_TOLERANCE` (`0.1%`, `MEDIAN_CONSENSUS`), moving strictly by measured spread.
 
 An origin contributes an assertion to a field only when its payload carries a value
 for it. A Twelve Data bar refused because a post-close print had moved it corroborates

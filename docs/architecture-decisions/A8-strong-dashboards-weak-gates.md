@@ -1,8 +1,8 @@
 # A8 — Strong Dashboards, Weak Gates: Observability over Deadlocking Blockers
 
-Status: Accepted (in force; `AGENTS.md` Rule 4 and Rule 6 updated 2026-10-12 and revised 2026-10-21)
+Status: Accepted (in force; `AGENTS.md` Rule 4 and Rule 6 updated 2026-10-12 and revised 2026-12-02)
 Date: 2026-10-12
-Extends: `AGENTS.md` Rule 4 ("How work happens"), Rule 6 ("Closed means verified on staging with real data"), and ADR A2
+Extends: `AGENTS.md` Rule 4 ("How work happens"), Rule 6 ("Sub-issue closure and Staging verification"), and ADR A2
 
 ## Context
 

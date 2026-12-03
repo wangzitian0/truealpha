@@ -6,6 +6,7 @@ import factors.base.analyst_track_record  # noqa: F401
 import factors.base.etf_virtual_company  # noqa: F401
 import factors.base.gross_profit_per_employee  # noqa: F401
 import factors.base.peg  # noqa: F401
+import factors.base.price_to_gross_profit  # noqa: F401
 import factors.base.price_to_sales  # noqa: F401
 import factors.base.supply_chain_exposure  # noqa: F401
 import factors.base.theme_purity  # noqa: F401

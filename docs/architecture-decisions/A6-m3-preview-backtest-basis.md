@@ -148,3 +148,7 @@ The risk-free rate is a measurement now. Decision 3 holds for dividends only.
 - The golden replay keeps the explicit rates of its corpus. The definition file is unchanged.
 - The Sharpe ratio subtracts a declared rate of 0. Each run states it as the named parameter
   `sharpe_risk_free` with its series (none) and its value.
+
+## Status update 2026-12-03 (#1997)
+
+Explicit cash dividends (`staging.market_dividends`), point-in-time 3-month Treasury risk-free series, and walk-forward / statistical validation (`metrics_payload.statistical_validation`) landed in `#1997`, superseding Decision 3's temporary no-dividends and constant-rf preview restriction.

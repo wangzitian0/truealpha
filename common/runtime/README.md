@@ -45,3 +45,10 @@ It is the application half of infra2 `ops.observability` section 4.2:
   a Python service and is out of scope.
 - Complements init.md rule 9: Dagster's UI remains the surface for pipeline runs; this adds
   application-level signals (request errors, latency, logs) that infra2 can alert on.
+
+## Not here
+
+- No domain factor formulas, Polars expressions, or backtest simulation (`common/factors`).
+- No FastAPI routers, MCP servers, or HTML rendering (`apps/llm-service`).
+- No Dagster assets, schedules, or vendor HTTP scraping (`apps/data-engine`).
+- No direct imports from `factors` or `data_engine` inside shared runtime libraries.

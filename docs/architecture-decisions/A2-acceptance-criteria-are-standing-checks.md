@@ -4,7 +4,7 @@ Status: Accepted (in force). Revised 2026-10-21: the acceptance procedure moved 
 `AGENTS.md` rule 7 to the skills `smoke` and `close`. Every issue closed since 2026-07-30 is
 judged against this ADR.
 Date: 2026-07-30
-Extends: `AGENTS.md` rule 6 ("Closed means verified on staging with real data")
+Extends: `AGENTS.md` rule 6 ("Sub-issue closure after Stage 1 merge and passing `smoke` reality probe")
 
 ## Context
 
