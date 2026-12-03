@@ -9,39 +9,6 @@ import { ResearchTable } from "@/components/research-table";
 import { TraceInputsTable } from "@/components/trace-inputs-table";
 import { loadAuthed } from "../../../_load";
 
-interface AnalystSummaryRow {
-  analyst_id?: string;
-  analyst_name?: string;
-  institution?: string | null;
-  latest_rating?: number | string | null;
-  latest_date?: string | null;
-  latest_target_price?: string | null;
-  matured_calls?: number | null;
-  hit_rate?: string | null;
-  avg_realized_return?: string | null;
-  confidence?: string | null;
-}
-
-interface SupplyPartnerRow {
-  partner_id?: string;
-  partner_name?: string;
-  relation_type?: string;
-  revenue_share?: string | null;
-  confidence?: string | null;
-  evidence_quote?: string | null;
-}
-
-interface SupplyScenarioRow {
-  scenario_id?: string;
-  shock_label?: string;
-  target_role?: string;
-  shock_magnitude?: string;
-  exposure_score?: string | null;
-  propagated_shock?: string | null;
-  affected_partners?: number | null;
-  claim_class?: string;
-}
-
 export const dynamic = "force-dynamic";
 
 export default async function EntityDetailPage({
@@ -60,8 +27,8 @@ export default async function EntityDetailPage({
   const { data: detail, error, principal } = await loadAuthed(`/research/entities/${encodeURIComponent(issuerId)}`, (opts) =>
     api.getEntity(issuerId, opts, convention),
   );
-  const supplyExposure: Record<string, unknown> | null = detail?.supply_chain_exposure ?? null;
-  const analystRatings: Record<string, unknown> | null = detail?.analyst_ratings ?? null;
+  const supplyExposure = detail?.supply_chain_exposure ?? null;
+  const analystRatings = detail?.analyst_ratings ?? null;
   const rows = detail?.decisions ?? [];
   const latest = rows[0];
   const basisLabel = valuationBasisLabel(latest?.valuation_basis);
@@ -158,7 +125,7 @@ export default async function EntityDetailPage({
                       </div>
                     )}
                   </td>
-                  <td className={td}><Link href={`/research/trace?issuer=${encodeURIComponent(r.issuer_id)}&cutoff=${encodeURIComponent(r.cutoff_at)}`} className="text-accent hover:underline text-xs">trace →</Link></td>
+                  <td className={td}><Link href={`/research/trace?issuer_id=${encodeURIComponent(r.issuer_id)}&cutoff=${encodeURIComponent(r.cutoff_at)}`} className="text-accent hover:underline text-xs">trace →</Link></td>
                 </tr>
               ))}
             </ResearchTable>
@@ -183,15 +150,15 @@ export default async function EntityDetailPage({
           )}
           {(detail.node_values?.length ?? 0) > 0 && <div className="rounded-xl border border-border bg-card p-5"><h2 className="text-base font-semibold">Metric forest nodes</h2><TraceInputsTable nodeValues={detail.node_values ?? []} /></div>}
           {analystRatings && (() => {
-            const analysts = Array.isArray(analystRatings.analysts) ? (analystRatings.analysts as AnalystSummaryRow[]) : [];
+            const analysts = analystRatings.analysts ?? [];
             return (
               <div className="space-y-3 rounded-xl border border-border bg-card p-5" data-testid="entity-analyst-section">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <h2 className="text-base font-semibold text-white">Analyst Consensus &amp; Matured Track Record</h2>
                   <span className="font-mono text-xs text-gray-400">
-                    Rating {formatCell(analystRatings.consensus_rating as string | null)} · Target{" "}
-                    {formatCell(formatRatio(analystRatings.target_price as string | null))} · Track Record{" "}
-                    {formatCell(formatRatio(analystRatings.track_record_score as string | null))} · Analysts{" "}
+                    Rating {formatCell(analystRatings.consensus_rating)} · Target{" "}
+                    {formatCell(formatRatio(analystRatings.target_price))} · Track Record{" "}
+                    {formatCell(formatRatio(analystRatings.track_record_score))} · Analysts{" "}
                     {String(analystRatings.analysts_count ?? 0)} (Buy {String(analystRatings.buy_count ?? 0)} / Hold{" "}
                     {String(analystRatings.hold_count ?? 0)} / Sell {String(analystRatings.sell_count ?? 0)})
                   </span>
@@ -225,20 +192,18 @@ export default async function EntityDetailPage({
             );
           })()}
           {supplyExposure && (() => {
-            const partners = Array.isArray(supplyExposure.partners) ? (supplyExposure.partners as SupplyPartnerRow[]) : [];
-            const scenarios = Array.isArray(supplyExposure.scenario_exposures)
-              ? (supplyExposure.scenario_exposures as SupplyScenarioRow[])
-              : [];
+            const partners = supplyExposure.partners ?? [];
+            const scenarios = supplyExposure.scenario_exposures ?? [];
             return (
               <div className="space-y-3 rounded-xl border border-border bg-card p-5" data-testid="entity-supply-chain-section">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <h2 className="text-base font-semibold text-white">Supply Chain Concentration &amp; Shock Scenarios</h2>
                   <span className="font-mono text-xs text-gray-400">
-                    Exposure {formatCell(formatRatio(supplyExposure.exposure_score as string | null))} · Partners{" "}
+                    Exposure {formatCell(formatRatio(supplyExposure.exposure_score))} · Partners{" "}
                     {String(supplyExposure.direct_partners ?? 0)} (Suppliers {String(supplyExposure.suppliers_count ?? 0)} / Customers{" "}
                     {String(supplyExposure.customers_count ?? 0)}) · Max share{" "}
-                    {formatCell(formatPercentFromFraction(supplyExposure.max_partner_share as string | null))} · Conf{" "}
-                    {formatCell(formatRatio(supplyExposure.confidence as string | null))}
+                    {formatCell(formatPercentFromFraction(supplyExposure.max_partner_share))} · Conf{" "}
+                    {formatCell(formatRatio(supplyExposure.confidence))}
                   </span>
                 </div>
                 {scenarios.length > 0 && (

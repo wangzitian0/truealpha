@@ -109,6 +109,14 @@ class AnalystRatings(_ModuleRow):
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         return drop_none_fields(handler(self), "track_record_score")
 
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema: Any, handler: Any) -> dict[str, Any]:
+        if handler.mode == "serialization":
+            stripped = dict(core_schema)
+            stripped.pop("serialization", None)
+            return dict(handler(stripped))
+        return dict(handler(core_schema))
+
 
 class IssuerModuleUnavailable(FrozenModel):
     issuer_id: str

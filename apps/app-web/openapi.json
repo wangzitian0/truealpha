@@ -974,55 +974,6 @@
         ]
       }
     },
-    "/api/v1/library/cards/materialize": {
-      "post": {
-        "tags": [
-          "library"
-        ],
-        "summary": "Materialize Card",
-        "operationId": "library_card_materialize",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CardMaterializeRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CardMaterializeResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          },
-          {
-            "APIKeyCookie": []
-          }
-        ]
-      }
-    },
     "/api/v1/library/documents": {
       "get": {
         "tags": [
@@ -1118,7 +1069,7 @@
           "library"
         ],
         "summary": "Documents Create",
-        "operationId": "library_documents_create",
+        "operationId": "library_document_create",
         "security": [
           {
             "HTTPBearer": []
@@ -1356,7 +1307,7 @@
           "admin"
         ],
         "summary": "Ops Overview",
-        "operationId": "admin_ops_overview",
+        "operationId": "admin_ops_snapshot",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1434,7 +1385,7 @@
           "admin"
         ],
         "summary": "Datahub Stats",
-        "operationId": "admin_datahub_stats",
+        "operationId": "admin_datahub_facts",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1720,8 +1671,112 @@
         "title": "AdminSettingsResponse"
       },
       "AnalystRatings": {
-        "additionalProperties": true,
-        "type": "object"
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "cutoff": {
+            "type": "string",
+            "title": "Cutoff"
+          },
+          "confidence": {
+            "type": "string",
+            "title": "Confidence"
+          },
+          "reason_codes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reason Codes"
+          },
+          "extractor": {
+            "type": "string",
+            "title": "Extractor"
+          },
+          "availability_status": {
+            "$ref": "#/components/schemas/AvailabilityStatus"
+          },
+          "source_evidence_status": {
+            "$ref": "#/components/schemas/InputEvidenceStatus"
+          },
+          "consensus_rating": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consensus Rating"
+          },
+          "target_price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Price"
+          },
+          "track_record_score": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Track Record Score"
+          },
+          "analysts_count": {
+            "type": "integer",
+            "title": "Analysts Count"
+          },
+          "buy_count": {
+            "type": "integer",
+            "title": "Buy Count"
+          },
+          "hold_count": {
+            "type": "integer",
+            "title": "Hold Count"
+          },
+          "sell_count": {
+            "type": "integer",
+            "title": "Sell Count"
+          },
+          "analysts": {
+            "items": {
+              "$ref": "#/components/schemas/AnalystSummaryDetail"
+            },
+            "type": "array",
+            "title": "Analysts",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "cutoff",
+          "confidence",
+          "reason_codes",
+          "extractor",
+          "availability_status",
+          "source_evidence_status",
+          "consensus_rating",
+          "target_price",
+          "analysts_count",
+          "buy_count",
+          "hold_count",
+          "sell_count"
+        ],
+        "title": "AnalystRatings"
       },
       "AnalystSummaryDetail": {
         "properties": {
@@ -2366,108 +2421,6 @@
         ],
         "title": "CardKind"
       },
-      "CardMaterializeRequest": {
-        "properties": {
-          "card_kind": {
-            "$ref": "#/components/schemas/CardKind",
-            "default": "company"
-          },
-          "subject_key": {
-            "type": "string",
-            "title": "Subject Key",
-            "default": "theme:large_model_value"
-          },
-          "convention": {
-            "type": "string",
-            "title": "Convention",
-            "default": "historical_cagr"
-          },
-          "universe": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Universe",
-            "default": "all"
-          },
-          "run_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Run Id"
-          },
-          "idempotency_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Idempotency Key"
-          }
-        },
-        "type": "object",
-        "title": "CardMaterializeRequest"
-      },
-      "CardMaterializeResponse": {
-        "properties": {
-          "request_id": {
-            "type": "integer",
-            "title": "Request Id"
-          },
-          "dedupe_key": {
-            "type": "string",
-            "title": "Dedupe Key"
-          },
-          "job_name": {
-            "type": "string",
-            "title": "Job Name",
-            "default": "research_card_materialization_pipeline"
-          },
-          "run_key": {
-            "type": "string",
-            "title": "Run Key"
-          },
-          "card_kind": {
-            "type": "string",
-            "title": "Card Kind"
-          },
-          "subject_key": {
-            "type": "string",
-            "title": "Subject Key"
-          },
-          "convention": {
-            "type": "string",
-            "title": "Convention"
-          },
-          "universe": {
-            "type": "string",
-            "title": "Universe"
-          }
-        },
-        "type": "object",
-        "required": [
-          "request_id",
-          "dedupe_key",
-          "run_key",
-          "card_kind",
-          "subject_key",
-          "convention",
-          "universe"
-        ],
-        "title": "CardMaterializeResponse"
-      },
       "CheckDetail": {
         "properties": {
           "status": {
@@ -2738,6 +2691,16 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Db Hygiene"
+          },
+          "backup_status": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Backup Status"
+          },
+          "diff": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Diff"
           }
         },
         "type": "object",
@@ -3057,26 +3020,22 @@
           "analyst_ratings": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/AnalystRatings"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Analyst Ratings"
+            ]
           },
           "supply_chain_exposure": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/SupplyChainExposure"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Supply Chain Exposure"
+            ]
           },
           "display_map": {
             "additionalProperties": {
@@ -5389,6 +5348,22 @@
       },
       "TriggerPipelineRequest": {
         "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "capture",
+                  "card_materialization",
+                  "deepening"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
           "job_name": {
             "anyOf": [
               {
@@ -5437,6 +5412,93 @@
             "type": "boolean",
             "title": "Force Fetch",
             "default": false
+          },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          },
+          "card_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CardKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subject_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Key"
+          },
+          "convention": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Convention"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "max_cells": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cells"
+          },
+          "token_budget": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token Budget"
+          },
+          "confidence_threshold": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Threshold"
           }
         },
         "type": "object",
@@ -5467,6 +5529,21 @@
           "run_key": {
             "type": "string",
             "title": "Run Key"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "capture",
+              "card_materialization",
+              "deepening"
+            ],
+            "title": "Kind",
+            "default": "capture"
+          },
+          "config": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Config"
           }
         },
         "type": "object",

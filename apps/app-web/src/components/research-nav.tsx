@@ -8,6 +8,7 @@ const LINKS: readonly { href: string; label: string }[] = [
   { href: "/research/rankings", label: "Rankings" },
   { href: "/research/themes", label: "Theme purity" },
   { href: "/research/holdings", label: "Holdings" },
+  { href: "/research/trace", label: "Trace" },
   { href: "/research/library", label: "Library" },
   { href: "/research/backtest", label: "Backtests" },
 ];

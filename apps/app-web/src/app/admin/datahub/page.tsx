@@ -34,8 +34,22 @@ export default async function AdminDatahubPage() {
   const llmUsage = (stats?.llm_usage ?? []) as Record<string, unknown>[];
   const captureRuns = (stats?.capture_runs ?? []) as Record<string, unknown>[];
   const dbHygiene = (stats?.db_hygiene ?? {}) as Record<string, unknown>;
-  const zeroScanCount = Array.isArray(dbHygiene.zero_scan_indexes) ? dbHygiene.zero_scan_indexes.length : 0;
-  const idleTablesCount = Array.isArray(dbHygiene.idle_tables) ? dbHygiene.idle_tables.length : 0;
+  const diff = (stats?.diff ?? {}) as Record<string, unknown>;
+  const backupStatus = (stats?.backup_status ?? {}) as Record<string, unknown>;
+  const zeroScanCount =
+    typeof diff.zero_scan_index_count === "number"
+      ? diff.zero_scan_index_count
+      : Array.isArray(dbHygiene.zero_scan_indexes)
+        ? dbHygiene.zero_scan_indexes.length
+        : 0;
+  const idleTablesCount =
+    typeof diff.idle_table_count === "number"
+      ? diff.idle_table_count
+      : Array.isArray(dbHygiene.idle_tables)
+        ? dbHygiene.idle_tables.length
+        : 0;
+  const backupState = String(backupStatus.status ?? "not_recorded");
+  const backupAgeHours = typeof backupStatus.age_hours === "number" ? backupStatus.age_hours : null;
 
   let qAnswered = 0;
   let qDenom = 0;
@@ -150,12 +164,25 @@ export default async function AdminDatahubPage() {
           </div>
           <div className={card}>
             <div className="flex items-center justify-between text-xs text-gray-500">
-              <span>DB Hygiene</span>
-              <span className={badgeTone(zeroScanCount > 0 || idleTablesCount > 0 ? "amber" : "emerald")}>
-                {idleTablesCount} idle
+              <span>DB &amp; Backup</span>
+              <span
+                className={badgeTone(
+                  backupState === "failed" || backupState === "stale"
+                    ? "red"
+                    : backupState === "fresh" && zeroScanCount === 0 && idleTablesCount === 0
+                      ? "emerald"
+                      : "amber",
+                )}
+              >
+                Backup {backupState}
               </span>
             </div>
-            <div className="mt-2 font-mono text-lg font-semibold">{zeroScanCount} 0-scan idx</div>
+            <div className="mt-2 font-mono text-lg font-semibold">
+              {backupAgeHours !== null ? `${backupAgeHours.toFixed(1)}h` : "not_recorded"}
+            </div>
+            <div className="mt-1 font-mono text-[11px] text-gray-400">
+              {zeroScanCount} 0-scan idx · {idleTablesCount} idle
+            </div>
           </div>
         </div>
       )}

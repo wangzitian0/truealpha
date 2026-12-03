@@ -5,7 +5,6 @@ from __future__ import annotations
 from llm_service.mcp import (
     _TOOL_POLICIES,
     MART_READ_FAILED_MESSAGE,
-    AdminDatahubFactsResponse,
     AuditedFastMCP,
     BacktestReader,
     CompanyProfileReader,
@@ -16,7 +15,6 @@ from llm_service.mcp import (
 )
 
 __all__ = [
-    "AdminDatahubFactsResponse",
     "AuditedFastMCP",
     "BacktestReader",
     "CompanyProfileReader",
