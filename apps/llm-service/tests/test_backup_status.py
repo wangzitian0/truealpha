@@ -89,6 +89,34 @@ def test_backup_status_handles_missing_and_corrupt_files(tmp_path: Path) -> None
     assert failed["status"] == "failed"
     assert "unreadable" in failed["summary"]
 
+    broken_link = tmp_path / "broken.json"
+    broken_link.symlink_to(tmp_path / "does-not-exist.json")
+    assert read_backup_status(broken_link, "")["status"] == "failed"
+
+    other_service_manifest = tmp_path / "other.json"
+    other_service_manifest.write_text(
+        json.dumps(
+            {
+                "generated_at": 1796529959,
+                "artifacts": [{"service_id": "finance_report/postgres", "created_at": 1796529959}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    other_rehearsal = tmp_path / "other_rehearsal.json"
+    other_rehearsal.write_text(
+        json.dumps(
+            {"ran_at": "2026-12-07T02:00:00Z", "ok": True, "services": {"finance_report/postgres": {"ok": True}}}
+        ),
+        encoding="utf-8",
+    )
+    res = read_backup_status(other_service_manifest, other_rehearsal)
+    assert res["status"] == "not_recorded"
+    assert res["last_backup_at"] is None
+    assert res["rehearsal_ok"] is None
+    assert "no truealpha/postgres artifact" in res["summary"]
+    assert "no truealpha/postgres entry" in res["summary"]
+
 
 def test_settings_declares_backup_paths() -> None:
     assert "backup_manifest_path" in Settings.model_fields

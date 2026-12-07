@@ -769,13 +769,13 @@ def load_oracle_outcomes_rollup(connection: psycopg.Connection[Any], *, run_id: 
 
 
 def count_magnitude_disagreements(connection: psycopg.Connection[Any], *, run_id: str) -> int:
-    """Count Oracle disagreements whose served/oracle ratio breaches [0.67, 1.5]."""
+    """Count Oracle disagreements whose ratio breaches [0.67, 1.5] or flips sign."""
     if not hasattr(connection, "execute"):
         return 0
     row = connection.execute(
         "select count(*)::int from mart.oracle_outcomes "
-        "where run_id = %s and result = %s and ratio is not null and (ratio > %s or ratio < %s)",
-        (run_id, DISAGREE, ORACLE_MAGNITUDE_RATIO_HIGH, ORACLE_MAGNITUDE_RATIO_LOW),
+        "where run_id = %s and result = %s and (reason = %s or (ratio is not null and (ratio > %s or ratio < %s)))",
+        (run_id, DISAGREE, SIGN_DIFFERS, ORACLE_MAGNITUDE_RATIO_HIGH, ORACLE_MAGNITUDE_RATIO_LOW),
     ).fetchone()
     return int(row[0]) if row and row[0] is not None else 0
 

@@ -527,7 +527,7 @@ def test_oracle_gate_helpers_bound_magnitude_and_wilson_ceiling() -> None:
             return (4,)
 
     assert oracle_outcomes.count_magnitude_disagreements(_MagConn(), run_id="capture-run:1") == 4  # type: ignore[arg-type]
-    assert seen[0][1] == ("capture-run:1", "disagree", Decimal("1.5"), Decimal("0.67"))
+    assert seen[0][1] == ("capture-run:1", "disagree", "sign_differs", Decimal("1.5"), Decimal("0.67"))
     assert oracle_outcomes.count_magnitude_disagreements(object(), run_id="r") == 0  # type: ignore[arg-type]
 
     breached = oracle_outcomes.wilson_breached_comparators(
@@ -535,9 +535,12 @@ def test_oracle_gate_helpers_bound_magnitude_and_wilson_ceiling() -> None:
             "clean_small": {"compared": 18, "disagree": 0, "wilson_95_upper_bound": "0.176"},
             "clean_large": {"compared": 500, "disagree": 1, "wilson_95_upper_bound": "0.011"},
             "bad": {"compared": 10, "disagree": 2, "wilson_95_upper_bound": "0.510"},
+            "bad_computed": {"compared": 10, "disagree": 2},
         }
     )
-    assert len(breached) == 1 and breached[0].startswith("bad(2/10")
+    assert len(breached) == 2
+    assert any(b.startswith("bad(2/10") for b in breached)
+    assert any(b.startswith("bad_computed(2/10") for b in breached)
 
 
 def test_market_data_freshness_is_red_when_one_symbol_is_stale() -> None:

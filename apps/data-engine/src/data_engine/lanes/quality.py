@@ -106,7 +106,7 @@ def run_output_invariants(context: dg.OpExecutionContext) -> str:
         outcome.summary = invariants_summary(lines, exit_code)
         outcome.failed = exit_code != 0
         if outcome.failed:
-            context.log.warning("output invariants: exit %s — recorded failed fact on dashboard (#1647)", exit_code)
+            context.log.warning("output invariants: exit %s — recorded critical failure (#1647, #2010)", exit_code)
     return report.getvalue()
 
 
@@ -258,7 +258,7 @@ def run_report_surface_proof(context: dg.OpExecutionContext) -> str:
         outcome.failed = is_red
         if is_red:
             reasons = [surface.line for surface in failed] + [f"mart.served_head {item}" for item in stale_heads]
-            context.log.warning("report surface proof recorded red fact: %s", "; ".join(reasons))
+            context.log.warning("report surface proof recorded red verdict: %s", "; ".join(reasons))
     return json.dumps({"status": "fail" if is_red else "pass", "surfaces": [surface.line for surface in surfaces]})
 
 
@@ -332,7 +332,7 @@ def run_confidence_report(context: dg.OpExecutionContext, config: ConfidenceRepo
             if stale_heads:
                 outcome.summary = f"stale served_head: {', '.join(stale_heads)}"
                 outcome.failed = True
-                context.log.warning("datahub confidence report recorded stale fact: %s", outcome.summary)
+                context.log.warning("datahub confidence report recorded stale verdict: %s", outcome.summary)
                 return json.dumps({"universe": config.universe, "status": "fail", "summary": outcome.summary})
             report = compile_report(connection, universe=config.universe, executed_at=executed_at)
             if report is None:
@@ -357,7 +357,7 @@ def run_confidence_report(context: dg.OpExecutionContext, config: ConfidenceRepo
                     f"comparator {', '.join(zero_comparators)} compared 0 rows for {report['universe_id']}"
                 )
                 outcome.failed = True
-                context.log.warning("datahub confidence report recorded zero-comparator fact: %s", outcome.summary)
+                context.log.warning("datahub confidence report recorded zero-comparator verdict: %s", outcome.summary)
             elif magnitude_breaches > 0 or wilson_breaches:
                 reasons = [
                     *(
@@ -372,11 +372,12 @@ def run_confidence_report(context: dg.OpExecutionContext, config: ConfidenceRepo
                 context.log.warning("datahub confidence report failed Oracle quality gate: %s", outcome.summary)
             else:
                 outcome.summary = f"report persisted for {report['universe_id']}"
+        verdict_status = "fail" if outcome.failed else "pass"
     summary = summary_line(report)
     context.log.info("confidence report %s: %s", report_id, summary)
     context.add_output_metadata(
         {
-            "status": "pass",
+            "status": verdict_status,
             "report_id": report_id,
             "universe_id": report["universe_id"],
             "run_id": report["run_id"],
@@ -387,7 +388,7 @@ def run_confidence_report(context: dg.OpExecutionContext, config: ConfidenceRepo
             "oracle_outcomes_rows": oracle_rows or 0,
         }
     )
-    return json.dumps({"status": "pass", "report_id": report_id, "summary": summary})
+    return json.dumps({"status": verdict_status, "report_id": report_id, "summary": summary})
 
 
 @dg.job(name=CONFIDENCE_REPORT_JOB_NAME, tags={WAITS_FOR_RUNS_TAG: "true"})

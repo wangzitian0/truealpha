@@ -733,7 +733,8 @@ def run_question_coverage(context: dg.OpExecutionContext, config: StandardBackfi
                 outcome.failed = True
                 card_note = (
                     f"; research_card_materialization failure rate {f}/{attempted} "
-                    f"({f * 100.0 / attempted:.1f}% > 10.0%), written={w}, model_glm={m}, skipped={s}"
+                    f"({f * 100.0 / attempted:.1f}% > {XHS_CARD_FAILURE_RATE_CEILING * 100.0:.1f}%), "
+                    f"written={w}, model_glm={m}, skipped={s}"
                 )
         suffix = (
             f" ({zero_failure})"

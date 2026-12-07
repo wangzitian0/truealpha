@@ -455,6 +455,8 @@ def _format_utc_z(dt: datetime | None) -> str | None:
 
 
 def _read_json_file(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    if path.is_symlink() and not path.exists():
+        return None, "unreadable"
     if not path.exists():
         return None, "not_found"
     try:
@@ -466,21 +468,27 @@ def _read_json_file(path: Path) -> tuple[dict[str, Any] | None, str | None]:
 
 def _extract_manifest_backup(data: Mapping[str, Any]) -> tuple[datetime | None, bool | None, str | None]:
     artifacts = data.get("artifacts")
+    has_artifacts_list = isinstance(artifacts, list)
     matched_dts: list[datetime] = []
-    if isinstance(artifacts, list):
+    if has_artifacts_list:
         for item in artifacts:
             if isinstance(item, Mapping) and str(item.get("service_id") or "") == "truealpha/postgres":
                 if (ts := _parse_timestamp_utc(item.get("created_at"))) is not None:
                     matched_dts.append(ts)
     last_dt = max(matched_dts) if matched_dts else None
-    if last_dt is None:
+    if last_dt is None and not has_artifacts_list:
         for key in ("verified_at", "generated_at", "completed_at", "last_backup_at"):
             if (ts := _parse_timestamp_utc(data.get(key))) is not None:
                 last_dt = ts
                 break
     ok_raw = data.get("ok")
     manifest_ok = ok_raw if isinstance(ok_raw, bool) else None
-    summary = f"manifest {data.get('environment') or 'backup'} artifact verified" if last_dt else None
+    if last_dt is not None:
+        summary = f"manifest {data.get('environment') or 'backup'} artifact verified"
+    elif has_artifacts_list:
+        summary = "no truealpha/postgres artifact in backup manifest"
+    else:
+        summary = None
     return last_dt, manifest_ok, summary
 
 
@@ -493,12 +501,15 @@ def _extract_rehearsal_status(data: Mapping[str, Any]) -> tuple[datetime | None,
     services = data.get("services")
     rehearsal_ok: bool | None = None
     service_detail = ""
-    if isinstance(services, Mapping) and isinstance(svc := services.get("truealpha/postgres"), Mapping):
-        if isinstance(svc.get("ok"), bool):
-            rehearsal_ok = svc["ok"]
-        if svc.get("error"):
-            service_detail = f" ({svc['error']})"
-    if rehearsal_ok is None and isinstance(data.get("ok"), bool):
+    if isinstance(services, Mapping) and services:
+        if isinstance(svc := services.get("truealpha/postgres"), Mapping):
+            if isinstance(svc.get("ok"), bool):
+                rehearsal_ok = svc["ok"]
+            if svc.get("error"):
+                service_detail = f" ({svc['error']})"
+        else:
+            service_detail = " (no truealpha/postgres entry)"
+    elif isinstance(data.get("ok"), bool):
         rehearsal_ok = data["ok"]
     sha = str(data.get("infra2_sha") or "").strip()
     sha_note = f" @ {sha[:8]}" if sha else ""
@@ -524,7 +535,7 @@ def read_backup_status(
             "last_rehearsal_at": None,
             "rehearsal_ok": None,
             "rpo_hours": rpo_hours,
-            "summary": "BACKUP_MANIFEST_PATH is not configured",
+            "summary": "BACKUP_MANIFEST_PATH and RESTORE_REHEARSAL_STATUS_PATH are not configured",
         }
     current = now.astimezone(UTC) if now is not None else datetime.now(UTC)
     last_backup_dt: datetime | None = None
@@ -565,7 +576,7 @@ def read_backup_status(
         state = "failed"
     elif (age_h is not None and age_h > rpo_hours) or (rehearsal_age_h is not None and rehearsal_age_h > rpo_hours):
         state = "stale"
-    elif last_backup_dt is not None or (not manifest_raw and rehearsal_dt is not None and rehearsal_ok is True):
+    elif last_backup_dt is not None:
         state = "fresh"
     else:
         state = "not_recorded"

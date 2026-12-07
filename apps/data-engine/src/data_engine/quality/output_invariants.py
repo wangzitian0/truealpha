@@ -679,8 +679,7 @@ _TEMPLATES: tuple[Invariant, ...] = (
             from heads
             join mart.oracle_outcomes o on o.run_id = heads.run_id
             where o.result = 'disagree'
-              and o.ratio is not null
-              and (o.ratio > 1.5 or o.ratio < 0.67)
+              and (o.reason = 'sign_differs' or (o.ratio is not null and (o.ratio > 1.5 or o.ratio < 0.67)))
             order by 1, 2, 3, 4
         """,
         population=f"""
