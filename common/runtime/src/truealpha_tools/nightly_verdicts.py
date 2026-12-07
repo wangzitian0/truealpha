@@ -62,10 +62,10 @@ class HealthReport:
 def _parse_kind(value: object, check: str) -> str:
     kind = str(value or "fact")
     if kind == "hard":
-        # Legacy manifests released before v0.3.11 declared "hard"; normalize to "fact".
-        return "fact"
-    if kind != "fact":
-        raise VerdictCheckFailure(f"{check}: invalid verdict kind {kind!r}; expected 'fact'")
+        # Legacy manifests released before v0.3.11 declared "hard"; normalize to "critical".
+        return "critical"
+    if kind not in ("critical", "fact"):
+        raise VerdictCheckFailure(f"{check}: invalid verdict kind {kind!r}; expected 'critical' or 'fact'")
     return kind
 
 
@@ -329,6 +329,8 @@ def judge(
         elif not verdict.ok:
             if age > expectation.max_age_hours:
                 failures.append(_stale_message(name, verdict, age, expectation))
+            elif expectation.kind == "critical":
+                failures.append(f"{name}: red since {verdict.ran_at.isoformat()} ({age:.1f} h ago) — {verdict.summary}")
             elif facts is not None:
                 facts.append(f"{name}: red since {verdict.ran_at.isoformat()} ({age:.1f} h ago) — {verdict.summary}")
         elif age > expectation.max_age_hours:

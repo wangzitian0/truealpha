@@ -65,23 +65,38 @@ def test_every_check_green_and_on_time_passes(capsys: pytest.CaptureFixture[str]
 
 
 @pytest.mark.parametrize(
-    "fact_check",
+    "critical_check",
     [
         "market_data_freshness",
-        "model_key_health",
         "output_invariants",
         "job_run_health",
         "report_surface_proof",
         "topt_baseline",
-        "nightly_backtest",
         "macro_freshness",
         "datahub_confidence_report@topt",
         "question_coverage@topt",
+    ],
+)
+def test_a_red_on_time_critical_verdict_fails_and_exits_nonzero(
+    capsys: pytest.CaptureFixture[str], critical_check: str
+) -> None:
+    """Core health/data-integrity verdicts are critical and page when red even if fresh (#2010)."""
+    verdicts = [v for v in _all_green() if v["check"] != critical_check]
+    verdicts.append(_verdict(critical_check, 1.0, ok=False, summary="red regression"))
+    assert _run(verdicts) == 1
+    assert f"{critical_check}: red since" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "fact_check",
+    [
+        "model_key_health",
+        "nightly_backtest",
         "theme_purity@topt",
     ],
 )
 def test_a_red_on_time_fact_verdict_logs_fact_and_passes(capsys: pytest.CaptureFixture[str], fact_check: str) -> None:
-    """Data quality and upstream quota/rate facts surface as observations without blocking the audit."""
+    """Observational verdicts surface as facts without blocking the audit."""
     verdicts = [v for v in _all_green() if v["check"] != fact_check]
     verdicts.append(_verdict(fact_check, 1.0, ok=False, summary="429 rate limited / coverage gap"))
     assert _run(verdicts) == 0
@@ -99,8 +114,8 @@ def test_a_red_but_stale_fact_verdict_fails_for_staleness(capsys: pytest.Capture
     assert "stopped ticking" in capsys.readouterr().err
 
 
-def test_legacy_pre_v0311_hard_kind_is_normalized_to_fact(capsys: pytest.CaptureFixture[str]) -> None:
-    """Historical releases (< v0.3.11) still have kind='hard' in git show <release>:tools/nightly_verdicts.json."""
+def test_legacy_pre_v0311_hard_kind_is_normalized_to_critical(capsys: pytest.CaptureFixture[str]) -> None:
+    """Historical releases (< v0.3.11) declared kind='hard'; normalize to 'critical' rather than downgrading (#2010)."""
 
     def _legacy_manifest(_ref: str) -> str:
         data = json.loads(_module.EXPECTATIONS_PATH.read_text(encoding="utf-8"))
@@ -109,8 +124,8 @@ def test_legacy_pre_v0311_hard_kind_is_normalized_to_fact(capsys: pytest.Capture
 
     verdicts = [v for v in _all_green() if v["check"] != "job_run_health"]
     verdicts.append(_verdict("job_run_health", 1.0, ok=False, summary="failed: 1 failure"))
-    assert _run(verdicts, reader=_legacy_manifest) == 0
-    assert "fact: job_run_health: red since" in capsys.readouterr().out
+    assert _run(verdicts, reader=_legacy_manifest) == 1
+    assert "job_run_health: red since" in capsys.readouterr().err
 
 
 def test_invalid_verdict_kind_is_refused() -> None:
@@ -644,10 +659,10 @@ def test_the_lanes_record_in_each_environment_exactly_the_checks_the_tool_expect
 
 
 def test_the_market_data_check_is_watched_and_survives_a_weekend(capsys: pytest.CaptureFixture[str]) -> None:
-    """#1131: the lane ticks on weekdays only, so Friday's verdict survives Monday. A stale row fails; a fresh red row logs a fact."""
+    """#1131, #2010: the lane ticks on weekdays only, so Friday's verdict survives Monday; stale or fresh-red rows fail."""
     expectation = EXPECTED["market_data_freshness"]
     assert expectation.job == "market_data_refresh_pipeline"
-    assert expectation.kind == "fact"
+    assert expectation.kind == "critical"
     friday_tick_to_monday_check_hours = 57.75
     rest = [v for v in _all_green() if v["check"] != "market_data_freshness"]
 
@@ -658,8 +673,8 @@ def test_the_market_data_check_is_watched_and_survives_a_weekend(capsys: pytest.
     assert _run(stopped) == 1, "a lane that stopped ticking is not noticed"
 
     red = rest + [_verdict("market_data_freshness", 2.0, ok=False, summary="failed: none: no bar")]
-    assert _run(red) == 0, "a fresh red fact check logs without blocking"
-    assert "fact: market_data_freshness: red since" in capsys.readouterr().out
+    assert _run(red) == 1, "a fresh red critical check must fail"
+    assert "market_data_freshness: red since" in capsys.readouterr().err
 
 
 def test_every_watched_check_names_a_deployed_job_and_a_valid_verdict_name() -> None:

@@ -109,6 +109,8 @@ class Settings(RuntimeSettings):
         description="External reverse-proxy path prefix mounted in front of backend endpoints (Q09)",
         json_schema_extra={"source": "code", "group": "runtime"},
     )
+    backup_manifest_path: str = _schema_field("", "code", "ops", empty_ok=True)
+    restore_rehearsal_status_path: str = _schema_field("", "code", "ops", empty_ok=True)
 
 
 class _LazySettings:

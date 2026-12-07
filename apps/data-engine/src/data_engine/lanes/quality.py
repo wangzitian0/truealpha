@@ -15,7 +15,12 @@ from truealpha_contracts.universes import key_of_lane, lane_name, record, served
 
 from data_engine import db
 from data_engine.config import settings
-from data_engine.datahub.oracle_outcomes import load_oracle_outcomes_rollup, record_oracle_outcomes_safely
+from data_engine.datahub.oracle_outcomes import (
+    count_magnitude_disagreements,
+    load_oracle_outcomes_rollup,
+    record_oracle_outcomes_safely,
+    wilson_breached_comparators,
+)
 from data_engine.datahub.question_coverage import NO_HEAD_SUMMARY, declared_environment
 from data_engine.environment_universes import (
     any_environment_universe_names,
@@ -101,7 +106,7 @@ def run_output_invariants(context: dg.OpExecutionContext) -> str:
         outcome.summary = invariants_summary(lines, exit_code)
         outcome.failed = exit_code != 0
         if outcome.failed:
-            context.log.warning("output invariants: exit %s — recorded failed fact on dashboard (#1647)", exit_code)
+            context.log.warning("output invariants: exit %s — recorded critical failure (#1647, #2010)", exit_code)
     return report.getvalue()
 
 
@@ -253,7 +258,7 @@ def run_report_surface_proof(context: dg.OpExecutionContext) -> str:
         outcome.failed = is_red
         if is_red:
             reasons = [surface.line for surface in failed] + [f"mart.served_head {item}" for item in stale_heads]
-            context.log.warning("report surface proof recorded red fact: %s", "; ".join(reasons))
+            context.log.warning("report surface proof recorded red verdict: %s", "; ".join(reasons))
     return json.dumps({"status": "fail" if is_red else "pass", "surfaces": [surface.line for surface in surfaces]})
 
 
@@ -292,7 +297,7 @@ class ConfidenceReportConfig(dg.Config):
     universe: str = lane_name(universes_with_role("fund_consolidation")[0])
 
 
-def _oracle_comparators_of(connection: Any, report: Mapping[str, Any]) -> dict[str, int]:
+def _oracle_comparators_raw(connection: Any, report: Mapping[str, Any]) -> Mapping[str, Any]:
     raw_comparators = report.get("comparators")
     if raw_comparators is None:
         rollup = report.get("oracle_outcomes_rollup") or report.get("oracle_outcomes")
@@ -300,8 +305,13 @@ def _oracle_comparators_of(connection: Any, report: Mapping[str, Any]) -> dict[s
             raw_comparators = rollup["comparators"]
     if raw_comparators is None:
         raw_comparators = load_oracle_outcomes_rollup(connection, run_id=str(report["run_id"]))["comparators"]
-    if not isinstance(raw_comparators, Mapping):
-        return {}
+    return raw_comparators if isinstance(raw_comparators, Mapping) else {}
+
+
+def _oracle_comparators_of(
+    connection: Any, report: Mapping[str, Any], *, raw: Mapping[str, Any] | None = None
+) -> dict[str, int]:
+    raw_comparators = _oracle_comparators_raw(connection, report) if raw is None else raw
     return {
         str(name): int(item.get("compared", 0) if isinstance(item, Mapping) else item)
         for name, item in raw_comparators.items()
@@ -322,7 +332,7 @@ def run_confidence_report(context: dg.OpExecutionContext, config: ConfidenceRepo
             if stale_heads:
                 outcome.summary = f"stale served_head: {', '.join(stale_heads)}"
                 outcome.failed = True
-                context.log.warning("datahub confidence report recorded stale fact: %s", outcome.summary)
+                context.log.warning("datahub confidence report recorded stale verdict: %s", outcome.summary)
                 return json.dumps({"universe": config.universe, "status": "fail", "summary": outcome.summary})
             report = compile_report(connection, universe=config.universe, executed_at=executed_at)
             if report is None:
@@ -335,7 +345,10 @@ def run_confidence_report(context: dg.OpExecutionContext, config: ConfidenceRepo
             oracle_rows = record_oracle_outcomes_safely(
                 connection, report["run_id"], compared_at=executed_at, log=context.log
             )
-            comparators = _oracle_comparators_of(connection, report)
+            raw_comparators = _oracle_comparators_raw(connection, report)
+            comparators = _oracle_comparators_of(connection, report, raw=raw_comparators)
+            magnitude_breaches = count_magnitude_disagreements(connection, run_id=str(report["run_id"]))
+            wilson_breaches = wilson_breached_comparators(raw_comparators)
             if not comparators:
                 outcome.pending = True
                 outcome.summary = f"no comparator for {report['universe_id']}"
@@ -344,14 +357,27 @@ def run_confidence_report(context: dg.OpExecutionContext, config: ConfidenceRepo
                     f"comparator {', '.join(zero_comparators)} compared 0 rows for {report['universe_id']}"
                 )
                 outcome.failed = True
-                context.log.warning("datahub confidence report recorded zero-comparator fact: %s", outcome.summary)
+                context.log.warning("datahub confidence report recorded zero-comparator verdict: %s", outcome.summary)
+            elif magnitude_breaches > 0 or wilson_breaches:
+                reasons = [
+                    *(
+                        [f"{magnitude_breaches} Oracle magnitude breach(es) outside [0.67, 1.5]"]
+                        if magnitude_breaches > 0
+                        else []
+                    ),
+                    *([f"Wilson 95% ceiling breached on {', '.join(wilson_breaches)}"] if wilson_breaches else []),
+                ]
+                outcome.summary = f"{'; '.join(reasons)} for {report['universe_id']}"
+                outcome.failed = True
+                context.log.warning("datahub confidence report failed Oracle quality gate: %s", outcome.summary)
             else:
                 outcome.summary = f"report persisted for {report['universe_id']}"
+        verdict_status = "fail" if outcome.failed else "pass"
     summary = summary_line(report)
     context.log.info("confidence report %s: %s", report_id, summary)
     context.add_output_metadata(
         {
-            "status": "pass",
+            "status": verdict_status,
             "report_id": report_id,
             "universe_id": report["universe_id"],
             "run_id": report["run_id"],
@@ -362,7 +388,7 @@ def run_confidence_report(context: dg.OpExecutionContext, config: ConfidenceRepo
             "oracle_outcomes_rows": oracle_rows or 0,
         }
     )
-    return json.dumps({"status": "pass", "report_id": report_id, "summary": summary})
+    return json.dumps({"status": verdict_status, "report_id": report_id, "summary": summary})
 
 
 @dg.job(name=CONFIDENCE_REPORT_JOB_NAME, tags={WAITS_FOR_RUNS_TAG: "true"})

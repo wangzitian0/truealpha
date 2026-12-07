@@ -64,3 +64,38 @@ def test_read_schema_checks_namespaces_and_role_read_only(monkeypatch: pytest.Mo
     row = topt_baseline.read_schema("postgresql://readonly.example/truealpha")
     assert row.state == "pass"
     assert not any("create database" in sql.lower() or "drop database" in sql.lower() for sql in executed_sqls)
+
+
+def test_judge_gppe_surfaces_universe_total_and_not_applicable_count() -> None:
+    row = topt_baseline.judge_gppe(available=16, total=16, reported=(16, 16), universe_total=20)
+    assert row.state == "pass"
+    assert row.text == "Q1 GPPE 16/20 (16/16 applicable = 100.0%, 4 not_applicable) against 95.0%"
+
+
+def test_read_schema_names_missing_objects(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _MissingResult:
+        def __init__(self, sql: str) -> None:
+            self._sql = sql
+
+        def fetchall(self) -> list[tuple[str]]:
+            return [("mart",), ("staging",)] if "pg_namespace" in self._sql else []
+
+        def fetchone(self) -> None:
+            return None
+
+    class _MissingConn:
+        read_only = False
+
+        def __enter__(self) -> _MissingConn:
+            return self
+
+        def __exit__(self, *_exc: object) -> bool:
+            return False
+
+        def execute(self, sql: str, _params: object = None) -> _MissingResult:
+            return _MissingResult(sql)
+
+    monkeypatch.setattr(psycopg, "connect", lambda *_a, **_k: _MissingConn())
+    row = topt_baseline.read_schema("postgresql://readonly.example/truealpha")
+    assert row.state == "fail"
+    assert "missing required database objects: app, raw, role:mart_readonly" in row.text

@@ -149,16 +149,29 @@ def test_coverage_can_be_required_where_the_data_is_real(
 
 
 def test_critical_vs_fact_invariant_classification_and_persistence(capsys: pytest.CaptureFixture[str]) -> None:
-    """Structural/conservation invariants are `critical`; observational invariants are `fact` and `--persist` writes all rows."""
+    """Data-integrity and Oracle/coverage invariants are `critical`; observational invariants are `fact` and `--persist` writes all rows."""
     critical_ids = {inv.id for inv in _module.INVARIANTS if inv.kind == "critical"}
     fact_ids = {inv.id for inv in _module.INVARIANTS if inv.kind == "fact"}
     assert {
+        "node-sign-policy",
+        "available-means-a-value",
+        "unavailable-means-a-reason",
         "selected-weights-close",
+        "fusion-selects-by-priority-not-recency",
+        "extraction-citations-resolve",
+        "governed-entities-resolve-display-name",
         "entity-identity-unique-per-entity",
         "listing-names-one-issuer-and-one-instrument",
         "fund-virtual-company-weights-conserved",
+        "oracle-magnitude-sanity",
+        "question-coverage-zero-status-class-conflict",
+        "supply-chain-id-joinable",
     } <= critical_ids
-    assert "ledger-runs-in-dagster" in fact_ids
+    assert fact_ids == {
+        "every-consumed-input-is-populated",
+        "revenue-period-is-recent",
+        "ledger-runs-in-dagster",
+    }
 
     recorded: list[tuple[str, tuple]] = []
 
@@ -874,10 +887,10 @@ def test_governed_entities_resolve_display_name_passes_with_real_names_and_fails
     ]
     run_id = _seed_head(conn, REVENUE_UNIVERSE, issuers)
 
-    # Without name aliases, mart.entity_display_resolution resolves display_name as NULL -> FACT output
+    # Without name aliases, mart.entity_display_resolution resolves display_name as NULL -> critical failure (#2010)
     code, output = _parity_verdict(conn, capsys, DISPLAY_NAME_INVARIANT)
-    assert code == 0, output
-    assert f"FACT     {DISPLAY_NAME_INVARIANT}: 2 violation(s)" in output
+    assert code == 1, output
+    assert f"invariant failed: {DISPLAY_NAME_INVARIANT}: 2 violation(s)" in output
 
     # Insert real company names into staging.entity_aliases for both issuers -> clean ok
     for eid, _, name, _ in minted:
@@ -898,7 +911,7 @@ REASON_INVARIANT = "unavailable-means-a-reason"
 def test_an_unavailable_node_value_without_a_reason_fails_and_names_the_node(
     conn: psycopg.Connection, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """#1804: an unavailable node value with a reason passes. One with empty `reason_codes` logs FACT.
+    """#1804, #2010: an unavailable node value with a reason passes. One with empty `reason_codes` fails critical.
     A `low_confidence` value carries a value and needs no reason."""
     issuer = SeededIssuer(
         "issuer:reasoned", ("listing:xnas:rsn0",), True, False, ("missing_gross_profit",), date(2025, 12, 31)
@@ -922,8 +935,8 @@ def test_an_unavailable_node_value_without_a_reason_fails_and_names_the_node(
 
     conn.execute(insert, (run_id, peg_node, "peg_consensus", None, "unavailable", None, SEED_SHA256))
     code, output = _parity_verdict(conn, capsys, REASON_INVARIANT)
-    assert code == 0, output
-    assert f"FACT     {REASON_INVARIANT}: 1 violation(s)" in output
+    assert code == 1, output
+    assert f"invariant failed: {REASON_INVARIANT}: 1 violation(s)" in output
     assert "peg_consensus" in output
 
 
@@ -1109,26 +1122,14 @@ def test_persist_records_critical_and_fact_invariants_and_only_critical_fails(
     """Persist both critical and fact results into ops.output_invariant_results inside a transaction."""
     from truealpha_runtime.mart_refresh import MART_ENTITY_IDENTITY, refresh_mart_materialized_views
 
-    run_id = _seed_head(
+    _seed_head(
         conn,
         REVENUE_UNIVERSE,
-        [
-            SeededIssuer(
-                "issuer:persist", ("listing:xnas:prs0",), True, False, ("missing_gross_profit",), date(2025, 12, 31)
-            )
-        ],
+        [SeededIssuer("issuer:persist", ("listing:xnas:prs0",), True, True, None, date(2018, 12, 31))],
     )
     refresh_mart_materialized_views(conn, (MART_ENTITY_IDENTITY,))
-    conn.execute(
-        "insert into mart.metric_node_values (run_id, issuer_id, node_id, node_key, period, period_tag, value, unit,"
-        " availability_status, reason_codes, source_evidence_status, confidence, tree_id,"
-        " tree_version, tree_sha256) values (%s, 'issuer:persist', '7f4b0c1e-3d0a-5c57-9d59-1f0d6f3c1804'::uuid,"
-        " 'peg_consensus', '2026-03-31', 'cutoff', null, 'ratio', 'unavailable', '{}', 'degraded',"
-        " null, 'ef13b940-b695-5f5f-846a-a36face5cc3e'::uuid, 'v1', %s)",
-        (run_id, SEED_SHA256),
-    )
 
-    (fact_inv,) = [inv for inv in _module.INVARIANTS if inv.id == REASON_INVARIANT]
+    (fact_inv,) = [inv for inv in _module.INVARIANTS if inv.id == REVENUE_INVARIANT]
     (hard_inv,) = [inv for inv in _module.INVARIANTS if inv.id == ENTITY_IDENTITY_UNIQUE_INVARIANT]
 
     code_fact = check(
@@ -1152,9 +1153,9 @@ def test_persist_records_critical_and_fact_invariants_and_only_critical_fails(
         """
     ).fetchall()
     by_fact = {row[0]: row[1:] for row in rows_fact}
-    assert set(by_fact) == {REASON_INVARIANT, ENTITY_IDENTITY_UNIQUE_INVARIANT}
-    assert by_fact[REASON_INVARIANT][0] == "fact" and by_fact[REASON_INVARIANT][2] == 1
-    assert len(by_fact[REASON_INVARIANT][4]) == 1
+    assert set(by_fact) == {REVENUE_INVARIANT, ENTITY_IDENTITY_UNIQUE_INVARIANT}
+    assert by_fact[REVENUE_INVARIANT][0] == "fact" and by_fact[REVENUE_INVARIANT][2] == 1
+    assert len(by_fact[REVENUE_INVARIANT][4]) == 1
     assert (
         by_fact[ENTITY_IDENTITY_UNIQUE_INVARIANT][0] == "critical" and by_fact[ENTITY_IDENTITY_UNIQUE_INVARIANT][2] == 0
     )
@@ -1191,8 +1192,8 @@ def test_persist_records_critical_and_fact_invariants_and_only_critical_fails(
         """
     ).fetchall()
     by_hard = {row[0]: row[1:] for row in rows_hard}
-    assert set(by_hard) == {REASON_INVARIANT, LISTING_INVARIANT}
-    assert by_hard[REASON_INVARIANT][0] == "fact" and by_hard[REASON_INVARIANT][2] == 1
+    assert set(by_hard) == {REVENUE_INVARIANT, LISTING_INVARIANT}
+    assert by_hard[REVENUE_INVARIANT][0] == "fact" and by_hard[REVENUE_INVARIANT][2] == 1
     assert by_hard[LISTING_INVARIANT][0] == "critical" and by_hard[LISTING_INVARIANT][2] == 1
     assert len(by_hard[LISTING_INVARIANT][4]) == 1
 
@@ -1254,3 +1255,84 @@ def test_ledger_runs_in_dagster_invariant_against_real_db(
     assert population == 2
     assert violation_count == 1
     assert len(sample_rows) == 1 and sample_rows[0][0] == "dagster:run-orphan-1"
+
+
+def test_new_oracle_coverage_and_supply_chain_critical_invariants_against_real_db(
+    conn: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#2010: verify the SQL predicates for oracle-magnitude-sanity, question-coverage-zero-status-class-conflict, and supply-chain-id-joinable."""
+    run_id = _seed_head(
+        conn,
+        REVENUE_UNIVERSE,
+        [_issuer("good", "good0", revenue_period_end=date(2025, 12, 31))],
+    )
+    oracle_sql = (
+        "insert into mart.oracle_outcomes "
+        "(run_id, subject_id, field, period, served_value, oracle_value, oracle_kind, source, observation_id, "
+        "knowable_at, ratio, tolerance, result, reason, compared_at) values "
+        "(%s, %s, 'gross_profit', '2025-12-31', %s, %s, 'independent_parse', 'sec', 'obs:1', "
+        "'2026-03-01T00:00:00Z', %s, 0.05, %s, %s, '2026-03-31T01:00:00Z')"
+    )
+    conn.execute(oracle_sql, (run_id, "issuer:good", Decimal("100"), Decimal("100"), Decimal("1.0"), "agree", None))
+
+    qcov_sql = (
+        "insert into mart.question_coverage_report "
+        "(report_id, content_sha256, universe_id, run_id, cutoff, requirements_sha256, payload, created_at) "
+        "values (%s, %s, %s, %s, '2026-03-31T00:00:00Z', %s, %s::jsonb, %s)"
+    )
+    conn.execute(
+        qcov_sql,
+        (
+            f"question-coverage-report:{'a' * 64}",
+            "a" * 64,
+            REVENUE_UNIVERSE,
+            run_id,
+            SEED_SHA256,
+            json.dumps({"questions": {"q2": {"violations": {}}}}),
+            "2026-03-31T01:00:00Z",
+        ),
+    )
+
+    sc_sql = (
+        "insert into mart.issuer_supply_chain_exposure "
+        "(run_id, issuer_id, cutoff, availability_status, source_evidence_status) "
+        "values (%s, %s, '2026-03-31T00:00:00Z', 'available', 'verified')"
+    )
+    conn.execute(sc_sql, (run_id, "issuer:good"))
+
+    for inv_id in (
+        "oracle-magnitude-sanity",
+        "question-coverage-zero-status-class-conflict",
+        "supply-chain-id-joinable",
+    ):
+        code_ok, out_ok = _parity_verdict(conn, capsys, inv_id)
+        assert code_ok == 0, out_ok
+
+    conn.execute(
+        oracle_sql, (run_id, "issuer:bad", Decimal("4015"), Decimal("1000"), Decimal("4.015"), "disagree", None)
+    )
+    conn.execute(
+        oracle_sql,
+        (run_id, "issuer:flipped", Decimal("-100"), Decimal("100"), Decimal("1.0"), "disagree", "sign_differs"),
+    )
+    code_oracle, out_oracle = _parity_verdict(conn, capsys, "oracle-magnitude-sanity")
+    assert code_oracle == 1 and "2 violation(s)" in out_oracle
+
+    conn.execute(
+        qcov_sql,
+        (
+            f"question-coverage-report:{'b' * 64}",
+            "b" * 64,
+            REVENUE_UNIVERSE,
+            run_id,
+            SEED_SHA256,
+            json.dumps({"questions": {"q2": {"violations": {"status_class_conflict": 2}}}}),
+            "2026-03-31T02:00:00Z",
+        ),
+    )
+    code_qcov, out_qcov = _parity_verdict(conn, capsys, "question-coverage-zero-status-class-conflict")
+    assert code_qcov == 1 and "1 violation(s)" in out_qcov
+
+    conn.execute(sc_sql, (run_id, "issuer:cik:0000723125"))
+    code_sc, out_sc = _parity_verdict(conn, capsys, "supply-chain-id-joinable")
+    assert code_sc == 1 and "issuer:cik:0000723125" in out_sc

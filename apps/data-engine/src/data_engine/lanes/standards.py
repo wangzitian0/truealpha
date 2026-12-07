@@ -44,6 +44,7 @@ STANDARD_HISTORY_JOB_NAME = "standard_history_backfill_pipeline"
 STANDARD_HISTORY_CRON = load_environment_contract().lane_cron("standard_history_schedule")
 STANDARD_HISTORY_MONTHS = 36
 STANDARDS_WITH_HISTORY: tuple[str, ...] = ("employees_total",)
+XHS_CARD_FAILURE_RATE_CEILING = 0.10
 
 THEME_PURITY_VERDICT = "theme_purity"
 QUESTION_COVERAGE_VERDICT = "question_coverage"
@@ -724,9 +725,17 @@ def run_question_coverage(context: dg.OpExecutionContext, config: StandardBackfi
             m = int(card_counts.get("model_glm", 0))
             s = int(card_counts.get("skipped_existing", 0))
             f = int(card_counts.get("failed", 0))
+            attempted = w + f
             if f > 0 and w == 0:
                 outcome.failed = True
                 card_note = f"; research_card_materialization written=0, model_glm={m}, skipped={s}, failed={f}"
+            elif attempted > 0 and (f / attempted) > XHS_CARD_FAILURE_RATE_CEILING:
+                outcome.failed = True
+                card_note = (
+                    f"; research_card_materialization failure rate {f}/{attempted} "
+                    f"({f * 100.0 / attempted:.1f}% > {XHS_CARD_FAILURE_RATE_CEILING * 100.0:.1f}%), "
+                    f"written={w}, model_glm={m}, skipped={s}"
+                )
         suffix = (
             f" ({zero_failure})"
             if zero_failure is not None

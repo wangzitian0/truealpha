@@ -510,16 +510,47 @@ def _is_applicable_question(entry: Mapping[str, Any]) -> bool:
     return int(entry.get("missing", 0)) < denominator
 
 
+COVERAGE_DROP_FAILURE_THRESHOLD = Decimal("0.10")
+COVERAGE_DROP_MIN_PRIOR = 10
+
+
 def coverage_verdict_failure(report: Mapping[str, Any]) -> str | None:
     questions = report.get("questions")
     if not isinstance(questions, Mapping):
         return None
-    zero_questions = [
-        f"{question}=0/{int(entry['denominator'])}"
-        for question, entry in questions.items()
-        if isinstance(entry, Mapping) and _is_applicable_question(entry) and int(entry.get("answered", 0)) == 0
+    zero_questions: list[str] = []
+    conflicts: list[str] = []
+    drops: list[str] = []
+    for question, entry in questions.items():
+        if not isinstance(entry, Mapping):
+            continue
+        applicable = _is_applicable_question(entry)
+        answered = int(entry.get("answered", 0))
+        if applicable and answered == 0:
+            zero_questions.append(f"{question}=0/{int(entry['denominator'])}")
+        conflict_count = int((entry.get("violations") or {}).get(VIOLATION_STATUS_CLASS_CONFLICT, 0))
+        if conflict_count > 0:
+            conflicts.append(f"{question}={conflict_count}")
+        change = entry.get("change")
+        if applicable and isinstance(change, Mapping):
+            delta = int(change.get("answered", 0))
+            prior = answered - delta
+            if (
+                delta < 0
+                and prior >= COVERAGE_DROP_MIN_PRIOR
+                and (Decimal(-delta) / Decimal(prior)) > COVERAGE_DROP_FAILURE_THRESHOLD
+            ):
+                drops.append(f"{question}:{prior}->{answered}")
+    reasons = [
+        *([f"zero answered for {', '.join(zero_questions)} on {report['universe_id']}"] if zero_questions else []),
+        *(
+            [f"{VIOLATION_STATUS_CLASS_CONFLICT} for {', '.join(conflicts)} on {report['universe_id']}"]
+            if conflicts
+            else []
+        ),
+        *([f"coverage drop >10% for {', '.join(drops)} on {report['universe_id']}"] if drops else []),
     ]
-    return f"zero answered for {', '.join(zero_questions)} on {report['universe_id']}" if zero_questions else None
+    return "; ".join(reasons) if reasons else None
 
 
 def summary_line(report: Mapping[str, Any]) -> str:

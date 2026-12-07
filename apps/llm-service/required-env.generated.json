@@ -260,6 +260,26 @@
       "has_default": true,
       "required": false,
       "sensitive": false
+    },
+    {
+      "description": "",
+      "empty_ok": true,
+      "env": "BACKUP_MANIFEST_PATH",
+      "field": "backup_manifest_path",
+      "group": "ops",
+      "has_default": true,
+      "required": false,
+      "sensitive": false
+    },
+    {
+      "description": "",
+      "empty_ok": true,
+      "env": "RESTORE_REHEARSAL_STATUS_PATH",
+      "field": "restore_rehearsal_status_path",
+      "group": "ops",
+      "has_default": true,
+      "required": false,
+      "sensitive": false
     }
   ],
   "source": "apps/llm-service"

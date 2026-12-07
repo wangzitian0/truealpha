@@ -8,8 +8,10 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any, Literal
 
 import psycopg
@@ -27,7 +29,7 @@ from llm_service.services._db import with_app_runtime, with_ops_reader
 from llm_service.services._mart import normalize_peg_convention, normalize_ranking_universe
 
 _IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9:._-]{1,128}$")
-_BACKUP_CHECK_NAMES: tuple[str, ...] = ("backup_restore", "pg_backup", "backup_freshness")
+BACKUP_RPO_HOURS = 180.0
 
 logger = logging.getLogger(__name__)
 
@@ -437,6 +439,156 @@ def _parse_iso_utc(raw: Any) -> datetime | None:
     except ValueError:
         return None
     return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _parse_timestamp_utc(raw: Any) -> datetime | None:
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        try:
+            return datetime.fromtimestamp(float(raw), tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
+    return _parse_iso_utc(raw)
+
+
+def _format_utc_z(dt: datetime | None) -> str | None:
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if dt is not None else None
+
+
+def _read_json_file(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    if path.is_symlink() and not path.exists():
+        return None, "unreadable"
+    if not path.exists():
+        return None, "not_found"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, "unreadable"
+    return (payload, None) if isinstance(payload, dict) else (None, "unreadable")
+
+
+def _extract_manifest_backup(data: Mapping[str, Any]) -> tuple[datetime | None, bool | None, str | None]:
+    artifacts = data.get("artifacts")
+    has_artifacts_list = isinstance(artifacts, list)
+    matched_dts: list[datetime] = []
+    if isinstance(artifacts, list):
+        for item in artifacts:
+            if isinstance(item, Mapping) and str(item.get("service_id") or "") == "truealpha/postgres":
+                if (ts := _parse_timestamp_utc(item.get("created_at"))) is not None:
+                    matched_dts.append(ts)
+    last_dt = max(matched_dts) if matched_dts else None
+    if last_dt is None and not has_artifacts_list:
+        for key in ("verified_at", "generated_at", "completed_at", "last_backup_at"):
+            if (ts := _parse_timestamp_utc(data.get(key))) is not None:
+                last_dt = ts
+                break
+    ok_raw = data.get("ok")
+    manifest_ok = ok_raw if isinstance(ok_raw, bool) else None
+    if last_dt is not None:
+        summary = f"manifest {data.get('environment') or 'backup'} artifact verified"
+    elif has_artifacts_list:
+        summary = "no truealpha/postgres artifact in backup manifest"
+    else:
+        summary = None
+    return last_dt, manifest_ok, summary
+
+
+def _extract_rehearsal_status(data: Mapping[str, Any]) -> tuple[datetime | None, bool | None, str | None]:
+    ran_at = None
+    for key in ("ran_at", "verified_at", "generated_at", "completed_at"):
+        if (ts := _parse_timestamp_utc(data.get(key))) is not None:
+            ran_at = ts
+            break
+    services = data.get("services")
+    rehearsal_ok: bool | None = None
+    service_detail = ""
+    if isinstance(services, Mapping) and services:
+        if isinstance(svc := services.get("truealpha/postgres"), Mapping):
+            if isinstance(svc.get("ok"), bool):
+                rehearsal_ok = svc["ok"]
+            if svc.get("error"):
+                service_detail = f" ({svc['error']})"
+        else:
+            service_detail = " (no truealpha/postgres entry)"
+    elif isinstance(data.get("ok"), bool):
+        rehearsal_ok = data["ok"]
+    sha = str(data.get("infra2_sha") or "").strip()
+    sha_note = f" @ {sha[:8]}" if sha else ""
+    summary = f"rehearsal {'passed' if rehearsal_ok else 'failed' if rehearsal_ok is False else 'recorded'}{sha_note}{service_detail}"
+    return ran_at, rehearsal_ok, summary
+
+
+def read_backup_status(
+    manifest_path: str | Path | None,
+    rehearsal_path: str | Path | None = None,
+    *,
+    now: datetime | None = None,
+    rpo_hours: float = BACKUP_RPO_HOURS,
+) -> dict[str, Any]:
+    """Read backup manifest and restore-rehearsal status from read-only JSON files."""
+    manifest_raw = str(manifest_path or "").strip()
+    rehearsal_raw = str(rehearsal_path or "").strip()
+    if not manifest_raw and not rehearsal_raw:
+        return {
+            "status": "not_configured",
+            "age_hours": None,
+            "last_backup_at": None,
+            "last_rehearsal_at": None,
+            "rehearsal_ok": None,
+            "rpo_hours": rpo_hours,
+            "summary": "BACKUP_MANIFEST_PATH and RESTORE_REHEARSAL_STATUS_PATH are not configured",
+        }
+    current = now.astimezone(UTC) if now is not None else datetime.now(UTC)
+    last_backup_dt: datetime | None = None
+    manifest_ok: bool | None = None
+    manifest_err: str | None = None
+    notes: list[str] = []
+    if manifest_raw:
+        m_data, m_err = _read_json_file(Path(manifest_raw))
+        manifest_err = m_err
+        if m_data is not None:
+            last_backup_dt, manifest_ok, m_note = _extract_manifest_backup(m_data)
+            if m_note:
+                notes.append(m_note)
+        elif m_err == "unreadable":
+            notes.append("backup manifest unreadable")
+        else:
+            notes.append("backup manifest file not found")
+
+    rehearsal_dt: datetime | None = None
+    rehearsal_ok: bool | None = None
+    rehearsal_err: str | None = None
+    if rehearsal_raw:
+        r_data, r_err = _read_json_file(Path(rehearsal_raw))
+        rehearsal_err = r_err
+        if r_data is not None:
+            rehearsal_dt, rehearsal_ok, r_note = _extract_rehearsal_status(r_data)
+            if r_note:
+                notes.append(r_note)
+        elif r_err == "unreadable":
+            rehearsal_ok = False
+            notes.append("restore rehearsal status unreadable")
+        else:
+            notes.append("restore rehearsal status not recorded yet")
+
+    age_h = round((current - last_backup_dt).total_seconds() / 3600.0, 2) if last_backup_dt is not None else None
+    rehearsal_age_h = round((current - rehearsal_dt).total_seconds() / 3600.0, 2) if rehearsal_dt is not None else None
+    if manifest_err == "unreadable" or manifest_ok is False or rehearsal_ok is False or rehearsal_err == "unreadable":
+        state = "failed"
+    elif (age_h is not None and age_h > rpo_hours) or (rehearsal_age_h is not None and rehearsal_age_h > rpo_hours):
+        state = "stale"
+    elif last_backup_dt is not None:
+        state = "fresh"
+    else:
+        state = "not_recorded"
+    return {
+        "status": state,
+        "age_hours": age_h,
+        "last_backup_at": _format_utc_z(last_backup_dt),
+        "last_rehearsal_at": _format_utc_z(rehearsal_dt),
+        "rehearsal_ok": rehearsal_ok,
+        "rpo_hours": rpo_hours,
+        "summary": "; ".join(notes) if notes else "no backup metadata recorded",
+    }
 
 
 def _verdict_cadence_map(contract: Any, env: str | None) -> dict[str, float]:
@@ -1347,46 +1499,7 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                 "detail": f"{unchanged_24h} vendor fetches avoided across {len(runs_24h)} runs",
             }
         ]
-        backup_rows = _optional_rows(
-            cur,
-            """
-            select check_name, ok, summary,
-                   to_char(ran_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as last_backup_at
-            from ops.nightly_verdicts
-            where check_name = any(%s::text[])
-            order by ran_at desc, recorded_at desc, verdict_id desc
-            limit 1
-            """,
-            (list(_BACKUP_CHECK_NAMES),),
-            table_check="ops.nightly_verdicts",
-        )
-        if not backup_rows:
-            backup_status: dict[str, Any] = {
-                "status": "not_recorded",
-                "age_hours": None,
-                "last_backup_at": None,
-                "check_name": None,
-                "summary": "no backup verdict recorded in ops.nightly_verdicts",
-            }
-        else:
-            b_row = backup_rows[0]
-            last_dt = _parse_iso_utc(b_row.get("last_backup_at"))
-            age_h = round((datetime.now(UTC) - last_dt).total_seconds() / 3600.0, 2) if last_dt else None
-            if b_row.get("ok") is False:
-                b_state = "failed"
-            elif age_h is not None and age_h > 48.0:
-                b_state = "stale"
-            elif b_row.get("ok") is True and age_h is not None:
-                b_state = "fresh"
-            else:
-                b_state = "not_recorded"
-            backup_status = {
-                "status": b_state,
-                "age_hours": age_h,
-                "last_backup_at": b_row.get("last_backup_at"),
-                "check_name": b_row.get("check_name"),
-                "summary": b_row.get("summary"),
-            }
+        backup_status = read_backup_status(settings.backup_manifest_path, settings.restore_rehearsal_status_path)
         stats = DatahubStatsResponse(
             sources=sources,
             capture_runs=capture_runs,

@@ -298,6 +298,27 @@ def test_materialize_head_research_cards_falls_back_to_governed_etf_head_and_rec
     assert "research_card_materialization written=0" in summary
     assert "failed=4" in summary
 
+    # >10% failure rate even with written > 0 fails the verdict (#2010).
+    recorded.clear()
+    monkeypatch.setattr(
+        mod,
+        "materialize_head_research_cards",
+        lambda *_a, **_k: {"written": 8, "model_glm": 8, "failed": 2, "skipped_existing": 0},
+    )
+    standards.run_question_coverage(ctx, cfg, "{}")
+    assert recorded[0][1] is False
+    assert "failure rate 2/10 (20.0% > 10.0%)" in recorded[0][2]
+
+    # <=10% failure rate stays green.
+    recorded.clear()
+    monkeypatch.setattr(
+        mod,
+        "materialize_head_research_cards",
+        lambda *_a, **_k: {"written": 19, "model_glm": 19, "failed": 1, "skipped_existing": 0},
+    )
+    standards.run_question_coverage(ctx, cfg, "{}")
+    assert recorded[0][1] is True
+
 
 def test_materialize_single_research_card_default_coverage_and_sensor_dispatch(monkeypatch: Any) -> None:
     import inspect

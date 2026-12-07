@@ -402,7 +402,7 @@ class RunTimeBounds(StrictFrozenModel):
 class NightlyVerdictCheckSpec(StrictFrozenModel):
     cadence_hours: float = Field(gt=0)
     job: _NE
-    kind: _NE = "fact"
+    kind: Literal["critical", "fact"] = "fact"
 
 
 class NightlyVerdictsContract(StrictFrozenModel):
