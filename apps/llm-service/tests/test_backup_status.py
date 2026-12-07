@@ -6,8 +6,11 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from llm_service.config import Settings
 from llm_service.services.admin_service import BACKUP_RPO_HOURS, read_backup_status
+
+pytestmark = pytest.mark.deps
 
 
 def test_backup_status_not_configured_without_paths() -> None:

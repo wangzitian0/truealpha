@@ -470,7 +470,7 @@ def _extract_manifest_backup(data: Mapping[str, Any]) -> tuple[datetime | None, 
     artifacts = data.get("artifacts")
     has_artifacts_list = isinstance(artifacts, list)
     matched_dts: list[datetime] = []
-    if has_artifacts_list:
+    if isinstance(artifacts, list):
         for item in artifacts:
             if isinstance(item, Mapping) and str(item.get("service_id") or "") == "truealpha/postgres":
                 if (ts := _parse_timestamp_utc(item.get("created_at"))) is not None:
