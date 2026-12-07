@@ -138,9 +138,9 @@ def pipeline_trigger_sensor(context: dg.SensorEvaluationContext):
         consume_head_rollback_requests(connection)
         pending = connection.execute(
             "select request_id, executed_at, dedupe_key, job_name, "
-            "coalesce(force_fetch, false), "
-            "coalesce(config_json, '{}'::jsonb) "
-            "from ops.pipeline_trigger_requests "
+            "coalesce((to_jsonb(request)->>'force_fetch')::boolean, false), "
+            "coalesce(to_jsonb(request)->'config_json', '{}'::jsonb) "
+            "from ops.pipeline_trigger_requests request "
             "where consumed_at is null order by request_id limit 5"
         ).fetchall()
         for request_id, executed_at, dedupe_key, job_name, force_fetch, raw_config in pending:
