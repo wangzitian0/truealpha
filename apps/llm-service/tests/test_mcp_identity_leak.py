@@ -38,7 +38,7 @@ from typing import Any
 
 import psycopg
 import pytest
-from llm_service.mcp_server import build_mcp_server
+from llm_service.mcp import build_mcp_server
 from psycopg.rows import dict_row
 
 pytestmark = [pytest.mark.gate, pytest.mark.deps]

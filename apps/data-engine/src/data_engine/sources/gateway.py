@@ -268,11 +268,6 @@ def _statement(columns: tuple[str, ...]) -> str:
     return f"insert into staging.api_call_ledger ({', '.join(columns)}) values ({', '.join(placeholders)})"
 
 
-_INSERT_SQL = _statement(_BASE_COLUMNS)
-_INSERT_ATTEMPT_SQL = _statement(_BASE_COLUMNS + _ATTEMPT_COLUMNS)
-_INSERT_KEYED_SQL = _statement(_BASE_COLUMNS + _KEY_COLUMNS)
-
-
 def _value(record: CallRecord, column: str) -> Any:
     if column == "ok":
         return bool(record.ok)

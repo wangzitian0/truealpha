@@ -26,7 +26,6 @@ from psycopg.types.json import Jsonb
 from data_engine.datahub._helpers import (
     DEFAULT_CONFIDENCE_POLICY,
     execute_many,
-    has_column,
     has_table,
     multi_origin_confidence,
     parse_decimal,
@@ -69,11 +68,6 @@ _UPDATE_COLS = (
     "source_evidence_status",
 )
 _UPDATE_WITH_BREAKDOWNS_COLS = (*_UPDATE_COLS, "partners_json", "scenario_exposures_json")
-_INSERT_SQL = (
-    f"insert into mart.issuer_supply_chain_exposure (run_id, issuer_id, {', '.join(_UPDATE_COLS)}) "
-    f"values ({', '.join(('%s',) * (len(_UPDATE_COLS) + 2))}) on conflict (run_id, issuer_id) do update set "
-    + ", ".join(f"{col} = excluded.{col}" for col in _UPDATE_COLS)
-)
 _INSERT_WITH_BREAKDOWNS_SQL = (
     f"insert into mart.issuer_supply_chain_exposure (run_id, issuer_id, {', '.join(_UPDATE_WITH_BREAKDOWNS_COLS)}) "
     f"values ({', '.join(('%s',) * (len(_UPDATE_WITH_BREAKDOWNS_COLS) + 2))}) on conflict (run_id, issuer_id) do update set "
@@ -819,28 +813,22 @@ def materialize_supply_chain_exposure(
 ) -> int:
     """Materialize exposure rows into `mart.issuer_supply_chain_exposure`."""
     as_of, source_status = unbacked_status_values(cutoff)
-    store_breakdowns = has_column(connection, "mart", "issuer_supply_chain_exposure", "partners_json") and has_column(
-        connection, "mart", "issuer_supply_chain_exposure", "scenario_exposures_json"
-    )
     rows = []
     for item in exposure_data:
         issuer_id, *fields = _exposure_params(item, as_of=as_of, default_extractor=default_extractor)
-        if store_breakdowns:
-            partners_json, scenario_exposures_json = _exposure_breakdowns_for_item(item, as_of=as_of)
-            rows.append(
-                (
-                    run_id,
-                    issuer_id,
-                    as_of,
-                    *fields,
-                    source_status,
-                    Jsonb(partners_json),
-                    Jsonb(scenario_exposures_json),
-                )
+        partners_json, scenario_exposures_json = _exposure_breakdowns_for_item(item, as_of=as_of)
+        rows.append(
+            (
+                run_id,
+                issuer_id,
+                as_of,
+                *fields,
+                source_status,
+                Jsonb(partners_json),
+                Jsonb(scenario_exposures_json),
             )
-        else:
-            rows.append((run_id, issuer_id, as_of, *fields, source_status))
-    execute_many(connection, _INSERT_WITH_BREAKDOWNS_SQL if store_breakdowns else _INSERT_SQL, rows)
+        )
+    execute_many(connection, _INSERT_WITH_BREAKDOWNS_SQL, rows)
     return len(exposure_data)
 
 

@@ -51,9 +51,6 @@ def test_ingest_yahoo_daily_series_persists_dividends_with_backcompat_return() -
     executed: list[tuple[str, Any]] = []
 
     class _FakeCursor:
-        def __init__(self) -> None:
-            self._row: Any = ("staging.market_dividends_daily",)
-
         def __enter__(self) -> _FakeCursor:
             return self
 
@@ -62,14 +59,9 @@ def test_ingest_yahoo_daily_series_persists_dividends_with_backcompat_return() -
 
         def execute(self, sql: str, params: Any = None) -> None:
             executed.append((sql, params))
-            if "to_regclass" in sql:
-                self._row = ("staging.market_dividends_daily",)
 
         def executemany(self, sql: str, rows: Any) -> None:
             executed.append((sql, list(rows)))
-
-        def fetchone(self) -> Any:
-            return self._row
 
         def fetchall(self) -> list[Any]:
             return []

@@ -12,7 +12,7 @@ from psycopg import Connection
 from truealpha_contracts.etf_virtual_company import ETF_CONSOLIDATION_V0, EtfConsolidationDefinition
 from truealpha_contracts.execution import AvailabilityStatus, InputEvidenceStatus
 
-from data_engine.datahub._helpers import gppe_branch_predicate, has_column
+from data_engine.datahub._helpers import gppe_branch_predicate
 from data_engine.datahub.capture_core.status_dimensions import coverage_status_dimensions
 
 _LINES_SQL = f"""
@@ -238,122 +238,69 @@ def materialize_fund_consolidation(
     definition: EtfConsolidationDefinition = ETF_CONSOLIDATION_V0,
 ) -> tuple[FundConsolidation, ...]:
     written: list[FundConsolidation] = []
-    store_virtual = has_column(connection, "mart", "fund_virtual_company", "virtual_revenue")
     for vintage in load_fund_vintages(connection, run_id=run_id, cutoff=cutoff):
         consolidation = consolidate_fund(vintage.lines, fund_id=vintage.fund_id, as_of=cutoff, definition=definition)
         availability, evidence = _status_dimensions(consolidation)
         val_basis = None if consolidation.result.value is None else vintage.valuation_basis
-        if store_virtual:
-            connection.execute(
-                """
-                insert into mart.fund_virtual_company
-                    (run_id, fund_id, fund_name, report_period, transaction_time, cutoff,
-                     definition_version, definition_sha256, weighted_valuation_gap,
-                     total_weight_pct, resolved_weight_pct, valued_weight_pct,
-                     lines, valued_lines, confidence, reason_codes,
-                     availability_status, source_evidence_status, valuation_basis,
-                     virtual_revenue, virtual_gross_profit, virtual_employees, virtual_gppe)
-                values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                on conflict (run_id, fund_id) do update set
-                    fund_name = excluded.fund_name,
-                    report_period = excluded.report_period,
-                    transaction_time = excluded.transaction_time,
-                    cutoff = excluded.cutoff,
-                    definition_version = excluded.definition_version,
-                    definition_sha256 = excluded.definition_sha256,
-                    weighted_valuation_gap = excluded.weighted_valuation_gap,
-                    total_weight_pct = excluded.total_weight_pct,
-                    resolved_weight_pct = excluded.resolved_weight_pct,
-                    valued_weight_pct = excluded.valued_weight_pct,
-                    lines = excluded.lines,
-                    valued_lines = excluded.valued_lines,
-                    confidence = excluded.confidence,
-                    reason_codes = excluded.reason_codes,
-                    availability_status = excluded.availability_status,
-                    source_evidence_status = excluded.source_evidence_status,
-                    valuation_basis = excluded.valuation_basis,
-                    virtual_revenue = excluded.virtual_revenue,
-                    virtual_gross_profit = excluded.virtual_gross_profit,
-                    virtual_employees = excluded.virtual_employees,
-                    virtual_gppe = excluded.virtual_gppe
-                """,
-                (
-                    run_id,
-                    vintage.fund_id,
-                    vintage.fund_name,
-                    vintage.report_period,
-                    vintage.transaction_time,
-                    cutoff,
-                    definition.factor_version,
-                    definition.content_sha256,
-                    consolidation.result.value,
-                    consolidation.total_weight,
-                    consolidation.resolved_weight,
-                    consolidation.valued_weight,
-                    consolidation.lines,
-                    consolidation.valued_lines,
-                    consolidation.result.confidence,
-                    list(consolidation.result.flags),
-                    availability.value,
-                    evidence.value,
-                    val_basis,
-                    consolidation.virtual_revenue,
-                    consolidation.virtual_gross_profit,
-                    consolidation.virtual_employees,
-                    consolidation.virtual_gppe,
-                ),
-            )
-        else:
-            connection.execute(
-                """
-                insert into mart.fund_virtual_company
-                    (run_id, fund_id, fund_name, report_period, transaction_time, cutoff,
-                     definition_version, definition_sha256, weighted_valuation_gap,
-                     total_weight_pct, resolved_weight_pct, valued_weight_pct,
-                     lines, valued_lines, confidence, reason_codes,
-                     availability_status, source_evidence_status, valuation_basis)
-                values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                on conflict (run_id, fund_id) do update set
-                    fund_name = excluded.fund_name,
-                    report_period = excluded.report_period,
-                    transaction_time = excluded.transaction_time,
-                    cutoff = excluded.cutoff,
-                    definition_version = excluded.definition_version,
-                    definition_sha256 = excluded.definition_sha256,
-                    weighted_valuation_gap = excluded.weighted_valuation_gap,
-                    total_weight_pct = excluded.total_weight_pct,
-                    resolved_weight_pct = excluded.resolved_weight_pct,
-                    valued_weight_pct = excluded.valued_weight_pct,
-                    lines = excluded.lines,
-                    valued_lines = excluded.valued_lines,
-                    confidence = excluded.confidence,
-                    reason_codes = excluded.reason_codes,
-                    availability_status = excluded.availability_status,
-                    source_evidence_status = excluded.source_evidence_status,
-                    valuation_basis = excluded.valuation_basis
-                """,
-                (
-                    run_id,
-                    vintage.fund_id,
-                    vintage.fund_name,
-                    vintage.report_period,
-                    vintage.transaction_time,
-                    cutoff,
-                    definition.factor_version,
-                    definition.content_sha256,
-                    consolidation.result.value,
-                    consolidation.total_weight,
-                    consolidation.resolved_weight,
-                    consolidation.valued_weight,
-                    consolidation.lines,
-                    consolidation.valued_lines,
-                    consolidation.result.confidence,
-                    list(consolidation.result.flags),
-                    availability.value,
-                    evidence.value,
-                    val_basis,
-                ),
-            )
+        connection.execute(
+            """
+            insert into mart.fund_virtual_company
+                (run_id, fund_id, fund_name, report_period, transaction_time, cutoff,
+                 definition_version, definition_sha256, weighted_valuation_gap,
+                 total_weight_pct, resolved_weight_pct, valued_weight_pct,
+                 lines, valued_lines, confidence, reason_codes,
+                 availability_status, source_evidence_status, valuation_basis,
+                 virtual_revenue, virtual_gross_profit, virtual_employees, virtual_gppe)
+            values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            on conflict (run_id, fund_id) do update set
+                fund_name = excluded.fund_name,
+                report_period = excluded.report_period,
+                transaction_time = excluded.transaction_time,
+                cutoff = excluded.cutoff,
+                definition_version = excluded.definition_version,
+                definition_sha256 = excluded.definition_sha256,
+                weighted_valuation_gap = excluded.weighted_valuation_gap,
+                total_weight_pct = excluded.total_weight_pct,
+                resolved_weight_pct = excluded.resolved_weight_pct,
+                valued_weight_pct = excluded.valued_weight_pct,
+                lines = excluded.lines,
+                valued_lines = excluded.valued_lines,
+                confidence = excluded.confidence,
+                reason_codes = excluded.reason_codes,
+                availability_status = excluded.availability_status,
+                source_evidence_status = excluded.source_evidence_status,
+                valuation_basis = excluded.valuation_basis,
+                virtual_revenue = excluded.virtual_revenue,
+                virtual_gross_profit = excluded.virtual_gross_profit,
+                virtual_employees = excluded.virtual_employees,
+                virtual_gppe = excluded.virtual_gppe
+            """,
+            (
+                run_id,
+                vintage.fund_id,
+                vintage.fund_name,
+                vintage.report_period,
+                vintage.transaction_time,
+                cutoff,
+                definition.factor_version,
+                definition.content_sha256,
+                consolidation.result.value,
+                consolidation.total_weight,
+                consolidation.resolved_weight,
+                consolidation.valued_weight,
+                consolidation.lines,
+                consolidation.valued_lines,
+                consolidation.result.confidence,
+                list(consolidation.result.flags),
+                availability.value,
+                evidence.value,
+                val_basis,
+                consolidation.virtual_revenue,
+                consolidation.virtual_gross_profit,
+                consolidation.virtual_employees,
+                consolidation.virtual_gppe,
+            ),
+        )
         written.append(consolidation)
     return tuple(written)
 

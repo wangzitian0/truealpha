@@ -421,9 +421,7 @@ def ingest_daily_series(
 
 def insert_market_dividends_daily(connection: psycopg.Connection, records: Sequence[Any]) -> int:
     """Append deduplicated unadjusted cash dividend events to `staging.market_dividends_daily`."""
-    from data_engine.datahub._helpers import has_table
-
-    if not records or not has_table(connection, "staging.market_dividends_daily"):
+    if not records:
         return 0
     symbols = sorted({r.symbol for r in records})
     ex_dates = sorted({r.ex_date for r in records})

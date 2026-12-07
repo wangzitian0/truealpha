@@ -19,8 +19,8 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from llm_service.api.v1 import admin, auth, entities, library, panel, strategy
 from llm_service.config import settings
+from llm_service.mcp import build_mcp_server
 from llm_service.mcp_auth import BearerTokenGate
-from llm_service.mcp_server import build_mcp_server
 from llm_service.services._db import close_pools, with_ops_reader
 
 logger = logging.getLogger(__name__)
