@@ -249,7 +249,7 @@ _SCHEDULED_HEADS_CTE = """
 _TEMPLATES: tuple[Invariant, ...] = (
     Invariant(
         id="node-sign-policy",
-        kind="fact",
+        kind="critical",
         claim=(
             "a published value respects the sign policy its metric-forest node declares for the "
             "issuer's class — the definition says what a negative number means, and this asserts "
@@ -261,7 +261,7 @@ _TEMPLATES: tuple[Invariant, ...] = (
     ),
     Invariant(
         id="available-means-a-value",
-        kind="fact",
+        kind="critical",
         claim=(
             "a cell marked `available` carries a value and a non-zero confidence — "
             "'available with nothing in it' is a contradiction, not a state"
@@ -285,7 +285,7 @@ _TEMPLATES: tuple[Invariant, ...] = (
     ),
     Invariant(
         id="unavailable-means-a-reason",
-        kind="fact",
+        kind="critical",
         claim=(
             "an `unavailable` or `not_applicable` node value of a scheduled head names a reason — "
             "a reader cannot act on an absence that has no cause (#1804)"
@@ -358,7 +358,7 @@ _TEMPLATES: tuple[Invariant, ...] = (
     ),
     Invariant(
         id="fusion-selects-by-priority-not-recency",
-        kind="fact",
+        kind="critical",
         claim=(
             "where two sources assert the same obligation, the snapshot selected the "
             "highest-priority source -- never whichever published later (init.md rule 12)"
@@ -400,7 +400,7 @@ _TEMPLATES: tuple[Invariant, ...] = (
     ),
     Invariant(
         id="extraction-citations-resolve",
-        kind="fact",
+        kind="critical",
         claim=(
             "every issuer headcount fact must carry an 18-digit SEC accession and a filing knowable_at, "
             "and a 10k-extraction citation must resolve to captured bytes in raw.fetches (#1295, #735, #70)"
@@ -535,7 +535,7 @@ _TEMPLATES: tuple[Invariant, ...] = (
     ),
     Invariant(
         id="governed-entities-resolve-display-name",
-        kind="fact",
+        kind="critical",
         claim=(
             "every issuer in an active governed head resolves to a human-readable company name in "
             "mart.entity_display_resolution, never NULL, its raw issuer_id, or its bare ticker (#1517)"
@@ -665,6 +665,90 @@ _TEMPLATES: tuple[Invariant, ...] = (
             from staging.api_call_ledger
             where called_at >= now() - interval '7 days'
               and run_key like 'dagster:%'
+        """,
+    ),
+    Invariant(
+        id="oracle-magnitude-sanity",
+        kind="critical",
+        requires_table="mart.oracle_outcomes",
+        claim=("no scheduled governed head carries an Oracle magnitude disagreement beyond 1.5x or below 0.67x"),
+        violations=f"""
+            {_SCHEDULED_HEADS_CTE}
+            select heads.universe_id, o.run_id, o.subject_id, o.field,
+                   round(o.ratio, 3)::text as ratio, o.served_value::text, o.oracle_value::text
+            from heads
+            join mart.oracle_outcomes o on o.run_id = heads.run_id
+            where o.result = 'disagree'
+              and o.ratio is not null
+              and (o.ratio > 1.5 or o.ratio < 0.67)
+            order by 1, 2, 3, 4
+        """,
+        population=f"""
+            {_SCHEDULED_HEADS_CTE}
+            select count(*)
+            from heads
+            join mart.oracle_outcomes o on o.run_id = heads.run_id
+            where o.result in ('agree', 'disagree')
+        """,
+    ),
+    Invariant(
+        id="question-coverage-zero-status-class-conflict",
+        kind="critical",
+        requires_table="mart.question_coverage_report",
+        claim=(
+            "the latest question coverage report for every scheduled governed head records zero status_class_conflict violations"
+        ),
+        violations=f"""
+            {_SCHEDULED_HEADS_CTE},
+            latest_reports as (
+                select distinct on (heads.run_id) heads.universe_id, r.run_id, r.payload
+                from heads
+                join mart.question_coverage_report r on r.run_id = heads.run_id
+                order by heads.run_id, r.created_at desc
+            )
+            select lr.universe_id, lr.run_id, q.key as question_id,
+                   (q.value -> 'violations' ->> 'status_class_conflict') as conflicts
+            from latest_reports lr
+            cross join lateral jsonb_each(coalesce(lr.payload -> 'questions', '{{}}'::jsonb)) q
+            where coalesce((q.value -> 'violations' ->> 'status_class_conflict')::int, 0) > 0
+            order by 1, 2, 3
+        """,
+        population=f"""
+            {_SCHEDULED_HEADS_CTE},
+            latest_reports as (
+                select distinct on (heads.run_id) heads.universe_id, r.run_id, r.payload
+                from heads
+                join mart.question_coverage_report r on r.run_id = heads.run_id
+                order by heads.run_id, r.created_at desc
+            )
+            select count(*)
+            from latest_reports lr
+            cross join lateral jsonb_each(coalesce(lr.payload -> 'questions', '{{}}'::jsonb)) q
+        """,
+    ),
+    Invariant(
+        id="supply-chain-id-joinable",
+        kind="critical",
+        requires_table="mart.issuer_supply_chain_exposure",
+        claim=(
+            "every row in mart.issuer_supply_chain_exposure for a scheduled governed head joins to mart.capture_issuer_lineage by (run_id, issuer_id)"
+        ),
+        violations=f"""
+            {_SCHEDULED_HEADS_CTE}
+            select heads.universe_id, s.run_id, s.issuer_id
+            from heads
+            join mart.issuer_supply_chain_exposure s on s.run_id = heads.run_id
+            where not exists (
+                select 1 from mart.capture_issuer_lineage cil
+                where cil.run_id = s.run_id and cil.issuer_id = s.issuer_id
+            )
+            order by 1, 2, 3
+        """,
+        population=f"""
+            {_SCHEDULED_HEADS_CTE}
+            select count(*)
+            from heads
+            join mart.issuer_supply_chain_exposure s on s.run_id = heads.run_id
         """,
     ),
 )

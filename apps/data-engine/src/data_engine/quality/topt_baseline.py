@@ -91,7 +91,13 @@ def judge_head(*, run_id: str | None, freshness: str, availability: str) -> Row 
     return None
 
 
-def judge_gppe(*, available: int, total: int, reported: tuple[int, int] | None) -> Row:
+def judge_gppe(
+    *,
+    available: int,
+    total: int,
+    reported: tuple[int, int] | None,
+    universe_total: int | None = None,
+) -> Row:
     if total <= 0:
         return Row("Q1", "fail", "Q1 the served TOPT head holds no GPPE row")
     if reported is None:
@@ -103,7 +109,13 @@ def judge_gppe(*, available: int, total: int, reported: tuple[int, int] | None) 
     ratio = Decimal(available) / Decimal(total)
     minimum = ACCEPTED_SERVICE_OBJECTIVES.minimum_availability
     passed = ratio >= minimum
-    text = f"Q1 GPPE {available}/{total} ({_percent(ratio, up=not passed)}) against {_percent(minimum, up=False)}"
+    denom_note = (
+        f"{available}/{universe_total} ({available}/{total} applicable = {_percent(ratio, up=not passed)}, "
+        f"{universe_total - total} not_applicable)"
+        if universe_total is not None and universe_total > total
+        else f"{available}/{total} ({_percent(ratio, up=not passed)})"
+    )
+    text = f"Q1 GPPE {denom_note} against {_percent(minimum, up=False)}"
     return Row("Q1", "pass" if passed else "fail", text)
 
 
@@ -167,7 +179,8 @@ GPPE_SQL = (
     "or mnv.node_key = %(base_key)s) "
     "order by mnv.issuer_id, (mnv.node_key = %(bank_key)s) desc"
     ") select (count(*) filter (where availability_status <> 'not_applicable'))::int, "
-    "(count(*) filter (where availability_status = 'available' and value is not null))::int "
+    "(count(*) filter (where availability_status = 'available' and value is not null))::int, "
+    "count(*)::int "
     "from per_issuer"
 )
 REPORTED_Q1_SQL = (
@@ -189,14 +202,18 @@ def read_gppe(connection: Any, run_id: str) -> Row:
         GPPE_SQL,
         {"run_id": run_id, "bank_key": GPPE_BANKING_TCE_SPEC.root, "base_key": GPPE_V0_SPEC.root},
     ).fetchone()
-    total, available = (0, 0) if counts is None else (int(counts[0]), int(counts[1]))
+    if counts is None:
+        total, available, universe_total = 0, 0, None
+    else:
+        total, available = int(counts[0]), int(counts[1])
+        universe_total = int(counts[2]) if len(counts) > 2 else None
     reported_row = connection.execute(REPORTED_Q1_SQL, (run_id,)).fetchone()
     reported = (
         (int(reported_row[0]), int(reported_row[1]))
         if reported_row is not None and reported_row[0] is not None and reported_row[1] is not None
         else None
     )
-    return judge_gppe(available=available, total=total, reported=reported)
+    return judge_gppe(available=available, total=total, reported=reported, universe_total=universe_total)
 
 
 def read_q1(connection: Any) -> Row:
@@ -282,8 +299,7 @@ def read_schema(database_url: str, *, db_dir: Path | None = None) -> Row:
     except Exception as failure:  # noqa: BLE001 - report error class only in public row
         log.warning("the read-only schema sanity check failed", exc_info=True)
         return judge_schema(differences=None, failure=type(failure).__name__)
-    missing_schemas = sorted(required_schemas - schemas)
-    missing_count = len(missing_schemas) + (0 if role_row is not None else 1)
-    if missing_count == 0:
+    missing_items = [*sorted(required_schemas - schemas), *([] if role_row is not None else ["role:mart_readonly"])]
+    if not missing_items:
         return Row("S", "pass", "S required schemas and mart_readonly role present")
-    return judge_schema(differences=missing_count)
+    return Row("S", "fail", f"S missing required database objects: {', '.join(missing_items)}")

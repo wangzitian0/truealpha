@@ -468,15 +468,76 @@ def test_confidence_report_verdict_is_pending_without_comparator_and_red_when_ze
     quality.run_confidence_report(dg.build_op_context(), config)
     assert [(row["check"], row["ok"]) for row in written] == [("datahub_confidence_report@topt", False)]
 
-    # 3. Comparator registered, >0 compared with 100% disagree rate -> green (never red for a rate)
+    # 3. Comparator registered, >0 compared with 0 disagrees (even on small sample) -> green
     written.clear()
     monkeypatch.setattr(
         confidence_report,
         "compile_report",
-        lambda *_a, **_k: {**base_report, "comparators": {"filing": {"compared": 5, "disagree": 5}}},
+        lambda *_a, **_k: {
+            **base_report,
+            "comparators": {"filing": {"compared": 18, "disagree": 0, "wilson_95_upper_bound": "0.176"}},
+        },
     )
     quality.run_confidence_report(dg.build_op_context(), config)
     assert [(row["check"], row["ok"]) for row in written] == [("datahub_confidence_report@topt", True)]
+
+    # 4. Comparator with disagree > 0 breaching Wilson 95% ceiling -> red (#2010)
+    written.clear()
+    monkeypatch.setattr(
+        confidence_report,
+        "compile_report",
+        lambda *_a, **_k: {
+            **base_report,
+            "comparators": {"filing": {"compared": 5, "disagree": 5, "wilson_95_upper_bound": "1.0"}},
+        },
+    )
+    quality.run_confidence_report(dg.build_op_context(), config)
+    assert [(row["check"], row["ok"]) for row in written] == [("datahub_confidence_report@topt", False)]
+    assert "Wilson 95% ceiling breached" in str(written[0]["summary"])
+
+    # 5. Oracle magnitude disagreement outside [0.67, 1.5] -> red (#2010)
+    written.clear()
+    monkeypatch.setattr(quality, "count_magnitude_disagreements", lambda *_a, **_k: 2)
+    monkeypatch.setattr(
+        confidence_report,
+        "compile_report",
+        lambda *_a, **_k: {
+            **base_report,
+            "comparators": {"independent_parse": {"compared": 1500, "disagree": 0, "wilson_95_upper_bound": "0.002"}},
+        },
+    )
+    quality.run_confidence_report(dg.build_op_context(), config)
+    assert [(row["check"], row["ok"]) for row in written] == [("datahub_confidence_report@topt", False)]
+    assert "2 Oracle magnitude breach(es)" in str(written[0]["summary"])
+
+
+def test_oracle_gate_helpers_bound_magnitude_and_wilson_ceiling() -> None:
+    from decimal import Decimal
+
+    from data_engine.datahub import oracle_outcomes
+
+    seen: list[tuple[str, object]] = []
+
+    class _MagConn:
+        def execute(self, sql: str, params: object = None):
+            seen.append((sql, params))
+            return self
+
+        def fetchone(self) -> tuple[int]:
+            return (4,)
+
+    assert oracle_outcomes.count_magnitude_disagreements(_MagConn(), run_id="capture-run:1") == 4  # type: ignore[arg-type]
+    assert seen[0][1] == ("capture-run:1", "disagree", Decimal("1.5"), Decimal("0.67"))
+    assert oracle_outcomes.count_magnitude_disagreements(object(), run_id="r") == 0  # type: ignore[arg-type]
+
+    breached = oracle_outcomes.wilson_breached_comparators(
+        {
+            "clean_small": {"compared": 18, "disagree": 0, "wilson_95_upper_bound": "0.176"},
+            "clean_large": {"compared": 500, "disagree": 1, "wilson_95_upper_bound": "0.011"},
+            "bad": {"compared": 10, "disagree": 2, "wilson_95_upper_bound": "0.510"},
+        }
+    )
+    assert len(breached) == 1 and breached[0].startswith("bad(2/10")
 
 
 def test_market_data_freshness_is_red_when_one_symbol_is_stale() -> None:

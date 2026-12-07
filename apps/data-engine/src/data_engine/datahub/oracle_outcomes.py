@@ -50,6 +50,9 @@ SUPERSEDED = "superseded"
 PRIOR_PERIOD = "prior_period"
 NO_OBSERVATION = "no_observation"
 SIGN_DIFFERS = "sign_differs"
+ORACLE_MAGNITUDE_RATIO_HIGH = Decimal("1.5")
+ORACLE_MAGNITUDE_RATIO_LOW = Decimal("0.67")
+ORACLE_WILSON_95_CEILING = Decimal("0.05")
 
 _FROZEN_FACTOR_INPUTS_SQL = (
     "select member.factor_input from staging.core_snapshots snapshot "
@@ -763,6 +766,41 @@ def load_oracle_outcomes_rollup(connection: psycopg.Connection[Any], *, run_id: 
             connection, cols, "where run_id = %s" if run_id is not None else "", (run_id,) if run_id is not None else ()
         )
     )
+
+
+def count_magnitude_disagreements(connection: psycopg.Connection[Any], *, run_id: str) -> int:
+    """Count Oracle disagreements whose served/oracle ratio breaches [0.67, 1.5]."""
+    if not hasattr(connection, "execute"):
+        return 0
+    row = connection.execute(
+        "select count(*)::int from mart.oracle_outcomes "
+        "where run_id = %s and result = %s and ratio is not null and (ratio > %s or ratio < %s)",
+        (run_id, DISAGREE, ORACLE_MAGNITUDE_RATIO_HIGH, ORACLE_MAGNITUDE_RATIO_LOW),
+    ).fetchone()
+    return int(row[0]) if row and row[0] is not None else 0
+
+
+def wilson_breached_comparators(
+    comparators: Mapping[str, Any], *, ceiling: Decimal = ORACLE_WILSON_95_CEILING
+) -> list[str]:
+    """Return comparator names with >=1 disagreement and Wilson 95% upper bound above `ceiling`."""
+    breached: list[str] = []
+    for name, item in sorted(comparators.items()):
+        if not isinstance(item, Mapping):
+            continue
+        disagree = int(item.get("disagree", 0) or 0)
+        if disagree <= 0:
+            continue
+        compared = int(item.get("compared", 0) or 0)
+        raw_bound = item.get("wilson_95_upper_bound")
+        bound = (
+            Decimal(str(raw_bound))
+            if raw_bound is not None
+            else (Decimal(str(wilson_95_upper_bound(disagree, compared))) if compared > 0 else None)
+        )
+        if bound is not None and bound > ceiling:
+            breached.append(f"{name}({disagree}/{compared}, wilson={bound:.3f}>{ceiling})")
+    return breached
 
 
 def _outcome_to_dict(row: Mapping[str, Any] | Outcome) -> dict[str, Any]:

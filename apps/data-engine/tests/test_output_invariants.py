@@ -149,16 +149,29 @@ def test_coverage_can_be_required_where_the_data_is_real(
 
 
 def test_critical_vs_fact_invariant_classification_and_persistence(capsys: pytest.CaptureFixture[str]) -> None:
-    """Structural/conservation invariants are `critical`; observational invariants are `fact` and `--persist` writes all rows."""
+    """Data-integrity and Oracle/coverage invariants are `critical`; observational invariants are `fact` and `--persist` writes all rows."""
     critical_ids = {inv.id for inv in _module.INVARIANTS if inv.kind == "critical"}
     fact_ids = {inv.id for inv in _module.INVARIANTS if inv.kind == "fact"}
     assert {
+        "node-sign-policy",
+        "available-means-a-value",
+        "unavailable-means-a-reason",
         "selected-weights-close",
+        "fusion-selects-by-priority-not-recency",
+        "extraction-citations-resolve",
+        "governed-entities-resolve-display-name",
         "entity-identity-unique-per-entity",
         "listing-names-one-issuer-and-one-instrument",
         "fund-virtual-company-weights-conserved",
+        "oracle-magnitude-sanity",
+        "question-coverage-zero-status-class-conflict",
+        "supply-chain-id-joinable",
     } <= critical_ids
-    assert "ledger-runs-in-dagster" in fact_ids
+    assert fact_ids == {
+        "every-consumed-input-is-populated",
+        "revenue-period-is-recent",
+        "ledger-runs-in-dagster",
+    }
 
     recorded: list[tuple[str, tuple]] = []
 

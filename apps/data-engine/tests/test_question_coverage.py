@@ -506,6 +506,49 @@ def test_coverage_verdict_failure_flags_zero_answered_applicable_questions_only(
     assert coverage_verdict_failure(zero_q5_report) == f"zero answered for q5=0/1 on {QQQ}"
 
 
+def test_coverage_verdict_failure_flags_status_class_conflicts_and_single_run_drops() -> None:
+    conflict_report = {
+        "universe_id": QQQ,
+        "questions": {
+            "q2": {
+                "denominator": 100,
+                "answered": 52,
+                "columns": ["mart.strategy_decisions.peg"],
+                "violations": {"status_class_conflict": 118},
+            }
+        },
+    }
+    assert coverage_verdict_failure(conflict_report) == f"status_class_conflict for q2=118 on {QQQ}"
+
+    drop_report = {
+        "universe_id": QQQ,
+        "questions": {
+            "q1": {
+                "denominator": 100,
+                "answered": 80,
+                "columns": ["mart.metric_node_values.value"],
+                "violations": {},
+                "change": {"answered": -15},
+            }
+        },
+    }
+    assert coverage_verdict_failure(drop_report) == f"coverage drop >10% for q1:95->80 on {QQQ}"
+
+    small_drop_ok = {
+        "universe_id": QQQ,
+        "questions": {
+            "q1": {
+                "denominator": 100,
+                "answered": 92,
+                "columns": ["mart.metric_node_values.value"],
+                "violations": {},
+                "change": {"answered": -8},
+            }
+        },
+    }
+    assert coverage_verdict_failure(small_drop_ok) is None
+
+
 def test_compile_report_qqq_empty_fund_virtual_company_fails_q5_via_expected_fund_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
