@@ -318,10 +318,10 @@ class MartResearchReadRepository:
                  f.reason_codes,
                  coalesce(f.availability_status, 'unavailable') as availability_status,
                  f.definition_version,
-                 to_jsonb(f) ->> 'virtual_revenue' as virtual_revenue,
-                 to_jsonb(f) ->> 'virtual_gross_profit' as virtual_gross_profit,
-                 to_jsonb(f) ->> 'virtual_employees' as virtual_employees,
-                 to_jsonb(f) ->> 'virtual_gppe' as virtual_gppe
+                 f.virtual_revenue::text as virtual_revenue,
+                 f.virtual_gross_profit::text as virtual_gross_profit,
+                 f.virtual_employees::text as virtual_employees,
+                 f.virtual_gppe::text as virtual_gppe
           from mart.fund_virtual_company f
           where f.run_id in (
             select h.run_id from mart.served_head h

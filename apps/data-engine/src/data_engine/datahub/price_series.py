@@ -17,8 +17,6 @@ from factors.backtest.corporate_actions import (
     derive_split_events,
 )
 
-from data_engine.datahub._helpers import has_table
-
 DailySeries = dict[str, dict[date, tuple[Decimal | None, Decimal | None]]]
 
 _LAST_CLOSE_BULK_SQL = (
@@ -139,7 +137,7 @@ def split_events_by_symbol(
 def load_daily_dividends(
     connection: psycopg.Connection[Any], symbols: Sequence[str]
 ) -> dict[str, tuple[DividendEvent, ...]]:
-    if not symbols or not has_table(connection, "staging.market_dividends_daily"):
+    if not symbols:
         return {}
     rows = connection.execute(
         "select distinct on (symbol, ex_date) symbol, ex_date, amount_per_share, currency "

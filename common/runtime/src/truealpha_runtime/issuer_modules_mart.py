@@ -236,16 +236,16 @@ def _module_sql(table: str, alias: str, cols: str, *, where_issuer: str | None =
 _SUPPLY_CHAIN_COLS = (
     "s.exposure_score::text as exposure_score, s.direct_partners, s.suppliers_count, "
     "s.customers_count, s.max_partner_share::text as max_partner_share, "
-    "coalesce(to_jsonb(s) -> 'partners_json', '[]'::jsonb) as partners, "
-    "coalesce(to_jsonb(s) -> 'scenario_exposures_json', '[]'::jsonb) as scenario_exposures"
+    "coalesce(s.partners_json, '[]'::jsonb) as partners, "
+    "coalesce(s.scenario_exposures_json, '[]'::jsonb) as scenario_exposures"
 )
 _ANALYST_RATINGS_COLS = (
     "r.consensus_rating::text as consensus_rating, "
-    "coalesce(to_jsonb(r) ->> 'target_price', "
+    "coalesce(r.target_price::text, "
     "(select substring(rc from '^target_price:([0-9.]+)$') from unnest(r.reason_codes) as rc where rc like 'target_price:%%' limit 1)) as target_price, "
-    "to_jsonb(r) ->> 'track_record_score' as track_record_score, "
+    "r.track_record_score::text as track_record_score, "
     "r.analysts_count, r.buy_count, r.hold_count, r.sell_count, "
-    "coalesce(to_jsonb(r) -> 'analysts_json', '[]'::jsonb) as analysts"
+    "coalesce(r.analysts_json, '[]'::jsonb) as analysts"
 )
 SUPPLY_CHAIN_EXPOSURE_SQL = _module_sql("mart.issuer_supply_chain_exposure", "s", _SUPPLY_CHAIN_COLS)
 ANALYST_RATINGS_SQL = _module_sql("mart.issuer_analyst_ratings", "r", _ANALYST_RATINGS_COLS)

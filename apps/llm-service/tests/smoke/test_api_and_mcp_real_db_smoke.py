@@ -8,7 +8,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from llm_service.main import app
-from llm_service.mcp_server import build_mcp_server
+from llm_service.mcp import build_mcp_server
 
 from ._smoke_support import ADMIN_EMAIL, MEMBER_EMAIL, call_mcp_tool, smoke_app_service_db
 

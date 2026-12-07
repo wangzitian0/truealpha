@@ -270,8 +270,8 @@ def test_backtest_trigger_endpoint_requires_admin_and_inserts_into_pipeline_trig
     import asyncio
     import json
 
+    from llm_service.mcp import build_mcp_server
     from llm_service.mcp_auth import bind_mcp_principal_kind
-    from llm_service.mcp_server import build_mcp_server
     from truealpha_runtime.access import PrincipalKind
 
     mcp = build_mcp_server()

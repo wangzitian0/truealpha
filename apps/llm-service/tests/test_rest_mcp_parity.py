@@ -8,8 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from llm_service.api.v1 import _deps
 from llm_service.main import app
-from llm_service.mcp import _policy
-from llm_service.mcp_server import build_mcp_server
+from llm_service.mcp import _policy, build_mcp_server
 from llm_service.services.admin_service import DatahubStatsResponse, OpsOverviewResponse
 from llm_service.services.auth_service import PrincipalRecord
 from llm_service.services.entities_service import (

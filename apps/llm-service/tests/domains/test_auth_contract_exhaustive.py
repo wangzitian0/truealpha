@@ -13,8 +13,8 @@ from fastapi.testclient import TestClient
 from llm_service import main as main_mod
 from llm_service.config import Settings
 from llm_service.main import app
+from llm_service.mcp import _TOOL_POLICIES, build_mcp_server
 from llm_service.mcp_auth import bind_mcp_principal_kind
-from llm_service.mcp_server import _TOOL_POLICIES, build_mcp_server
 from llm_service.services import auth_service, library_service, strategy_service
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import SecretStr

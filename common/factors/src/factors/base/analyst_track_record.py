@@ -51,9 +51,6 @@ def score_matured_rating(item: AnalystRatingItem) -> Decimal:
     return Decimal(1) if abs(item.realized_return) <= _HOLD_BAND else _ZERO
 
 
-_score_matured_rating = score_matured_rating
-
-
 @factor("analyst_track_record", kind="base", module=4)
 def analyst_track_record(
     ratings: Sequence[AnalystRatingItem],

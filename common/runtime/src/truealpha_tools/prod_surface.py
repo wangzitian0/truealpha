@@ -17,9 +17,9 @@ import httpx
 HttpGet = Callable[[str], tuple[int, str]]
 HttpRequest = Callable[[str, str, dict[str, str], bytes | None], tuple[int, dict[str, str], str]]
 
-# The data engine publishes its new git sha 50 to 85 s after the deploy command returns
-# (2026-11-30, PROD v3.2.81: the gate gave up after 48.7 s with the old sha; the new sha was
-# served within 35 s after that). The window must cover that with margin.
+# The data engine publishes its new git sha 50 to 85 s after deploy returns
+# (measured 2026-11-30: the gate stopped at 48.7 s and the new sha served within 35 s).
+# The retry window must cover that startup lag with margin.
 DEFAULT_RETRY_TIMEOUT_SECONDS = 150.0
 # One HTTP request gets this timeout at most. A redirect hop is one request.
 HTTP_TIMEOUT_SECONDS = 15.0

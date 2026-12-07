@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-import psycopg
 from pydantic import BaseModel, Field
 from truealpha_contracts.environment_contract import EnvironmentContract, UnknownUniverse, load_environment_contract
 from truealpha_contracts.strategy import ExclusionReason
@@ -189,10 +188,7 @@ def load_macro_curve(*, database_url: str | None = None) -> MacroPanelResponse:
         ]
         return MacroPanelResponse(series=series, months=months)
 
-    try:
-        return with_mart_readonly(_q, database_url=database_url)
-    except psycopg.errors.UndefinedTable:
-        return MacroPanelResponse(available=False, reason="Macro mart views not yet migrated")
+    return with_mart_readonly(_q, database_url=database_url)
 
 
 def load_universes_panel(*, database_url: str | None = None) -> UniverseOverviewResponse:

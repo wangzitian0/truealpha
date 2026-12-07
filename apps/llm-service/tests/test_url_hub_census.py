@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from llm_service.main import app
-from llm_service.mcp_server import build_mcp_server
+from llm_service.mcp import build_mcp_server
 
 pytestmark = pytest.mark.contract
 

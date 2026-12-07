@@ -21,7 +21,6 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from data_engine.datahub._helpers import (
-    has_column,
     safe_case_id_part,
     single_origin_confidence,
     unbacked_status_values,
@@ -45,38 +44,6 @@ __all__ = (
 )
 
 log = logging.getLogger(__name__)
-
-_INSERT_SQL = (
-    "insert into mart.issuer_analyst_ratings ("
-    "run_id, issuer_id, cutoff, consensus_rating, analysts_count, buy_count, hold_count, sell_count, "
-    "confidence, reason_codes, extractor, availability_status, source_evidence_status"
-    ") values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) on conflict (run_id, issuer_id) do update set "
-    "cutoff = excluded.cutoff, consensus_rating = excluded.consensus_rating, analysts_count = excluded.analysts_count, "
-    "buy_count = excluded.buy_count, hold_count = excluded.hold_count, sell_count = excluded.sell_count, "
-    "confidence = excluded.confidence, reason_codes = excluded.reason_codes, extractor = excluded.extractor, "
-    "availability_status = excluded.availability_status, source_evidence_status = excluded.source_evidence_status "
-    "where not (mart.issuer_analyst_ratings.availability_status = 'available' "
-    "and excluded.availability_status <> 'available' "
-    "and exists (select 1 from unnest(excluded.reason_codes) as code where starts_with(code, 'fetch_error:')))"
-)
-
-_INSERT_WITH_TARGETS_SQL = (
-    "insert into mart.issuer_analyst_ratings ("
-    "run_id, issuer_id, cutoff, consensus_rating, analysts_count, buy_count, hold_count, sell_count, "
-    "confidence, reason_codes, extractor, availability_status, source_evidence_status, "
-    "target_price, target_high, target_low, track_record_score"
-    ") values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) on conflict (run_id, issuer_id) do update set "
-    "cutoff = excluded.cutoff, consensus_rating = excluded.consensus_rating, analysts_count = excluded.analysts_count, "
-    "buy_count = excluded.buy_count, hold_count = excluded.hold_count, sell_count = excluded.sell_count, "
-    "confidence = excluded.confidence, reason_codes = excluded.reason_codes, extractor = excluded.extractor, "
-    "availability_status = excluded.availability_status, source_evidence_status = excluded.source_evidence_status, "
-    "target_price = excluded.target_price, "
-    "target_high = excluded.target_high, target_low = excluded.target_low, "
-    "track_record_score = excluded.track_record_score "
-    "where not (mart.issuer_analyst_ratings.availability_status = 'available' "
-    "and excluded.availability_status <> 'available' "
-    "and exists (select 1 from unnest(excluded.reason_codes) as code where starts_with(code, 'fetch_error:')))"
-)
 
 _INSERT_WITH_TARGETS_AND_ANALYSTS_SQL = (
     "insert into mart.issuer_analyst_ratings ("
@@ -780,8 +747,6 @@ def materialize_analyst_ratings(
     ratings_data: Sequence[dict[str, Any] | AnalystTrackRecord],
 ) -> int:
     as_of, source_status = unbacked_status_values(cutoff)
-    store_targets = has_column(connection, "mart", "issuer_analyst_ratings", "target_price")
-    store_analysts = store_targets and has_column(connection, "mart", "issuer_analyst_ratings", "analysts_json")
     for item in ratings_data:
         rating_items: Sequence[AnalystRatingItem] = ()
         analysts_list: list[dict[str, Any]] = []
@@ -839,31 +804,20 @@ def materialize_analyst_ratings(
             elif rating_items:
                 analysts_list = _summaries_from_rating_items(rating_items, as_of=as_of)
         canonical_id = require_canonical_issuer_id(issuer_id)
-        if store_analysts:
-            connection.execute(
-                _INSERT_WITH_TARGETS_AND_ANALYSTS_SQL,
-                (
-                    run_id,
-                    canonical_id,
-                    as_of,
-                    *fields[:-1],
-                    extractor,
-                    fields[-1],
-                    source_status,
-                    *extra,
-                    Jsonb(analysts_list),
-                ),
-            )
-        elif store_targets:
-            connection.execute(
-                _INSERT_WITH_TARGETS_SQL,
-                (run_id, canonical_id, as_of, *fields[:-1], extractor, fields[-1], source_status, *extra),
-            )
-        else:
-            connection.execute(
-                _INSERT_SQL,
-                (run_id, canonical_id, as_of, *fields[:-1], extractor, fields[-1], source_status),
-            )
+        connection.execute(
+            _INSERT_WITH_TARGETS_AND_ANALYSTS_SQL,
+            (
+                run_id,
+                canonical_id,
+                as_of,
+                *fields[:-1],
+                extractor,
+                fields[-1],
+                source_status,
+                *extra,
+                Jsonb(analysts_list),
+            ),
+        )
     return len(ratings_data)
 
 

@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from llm_service.config import settings
 from llm_service.main import app
-from llm_service.mcp_server import build_mcp_server
+from llm_service.mcp import build_mcp_server
 from llm_service.services import library_service
 from truealpha_runtime.storage import read_object_bytes
 from truealpha_runtime.testing import skip_or_fail

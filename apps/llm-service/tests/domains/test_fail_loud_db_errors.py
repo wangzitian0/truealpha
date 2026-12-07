@@ -6,8 +6,8 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from llm_service.main import app
+from llm_service.mcp import MART_READ_FAILED_MESSAGE, build_mcp_server
 from llm_service.mcp_auth import bind_mcp_principal_kind
-from llm_service.mcp_server import MART_READ_FAILED_MESSAGE, build_mcp_server
 from llm_service.services import auth_service, entities_service, panel_service, strategy_service
 from mcp.server.fastmcp.exceptions import ToolError
 from truealpha_runtime.access import PrincipalKind
