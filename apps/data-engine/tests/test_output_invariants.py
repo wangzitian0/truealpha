@@ -1269,9 +1269,9 @@ def test_new_oracle_coverage_and_supply_chain_critical_invariants_against_real_d
     oracle_sql = (
         "insert into mart.oracle_outcomes "
         "(run_id, subject_id, field, period, served_value, oracle_value, oracle_kind, source, observation_id, "
-        "knowable_at, ratio, tolerance, result, reason) values "
+        "knowable_at, ratio, tolerance, result, reason, compared_at) values "
         "(%s, %s, 'gross_profit', '2025-12-31', %s, %s, 'independent_parse', 'sec', 'obs:1', "
-        "'2026-03-01T00:00:00Z', %s, 0.05, %s, %s)"
+        "'2026-03-01T00:00:00Z', %s, 0.05, %s, %s, '2026-03-31T01:00:00Z')"
     )
     conn.execute(oracle_sql, (run_id, "issuer:good", Decimal("100"), Decimal("100"), Decimal("1.0"), "agree", None))
 
@@ -1311,8 +1311,12 @@ def test_new_oracle_coverage_and_supply_chain_critical_invariants_against_real_d
     conn.execute(
         oracle_sql, (run_id, "issuer:bad", Decimal("4015"), Decimal("1000"), Decimal("4.015"), "disagree", None)
     )
+    conn.execute(
+        oracle_sql,
+        (run_id, "issuer:flipped", Decimal("-100"), Decimal("100"), Decimal("1.0"), "disagree", "sign_differs"),
+    )
     code_oracle, out_oracle = _parity_verdict(conn, capsys, "oracle-magnitude-sanity")
-    assert code_oracle == 1 and "1 violation(s)" in out_oracle
+    assert code_oracle == 1 and "2 violation(s)" in out_oracle
 
     conn.execute(
         qcov_sql,
