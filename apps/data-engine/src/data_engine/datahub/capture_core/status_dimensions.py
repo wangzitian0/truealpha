@@ -30,34 +30,53 @@ def contract_not_applicable_issuer_ids(
     metric: str = "gppe",
     universe_id: str | None = None,
 ) -> frozenset[str]:
-    """Resolve issuer identifiers declared not_applicable by the environment contract."""
+    """Resolve issuer identifiers declared not_applicable by contract or non-GP SIC industry rules."""
     contract = load_environment_contract()
     entries = (
         tuple(entry for u in universes_with_role("strategy") for entry in contract.not_applicable_identities(metric, u))
         if universe_id is None
         else contract.not_applicable_for_universe_id(metric, universe_id)
     )
-    if not entries:
-        return frozenset()
-    legacy_ids = list(dict.fromkeys(legacy_id for entry in entries for legacy_id in entry.legacy_ids))
-    ciks = list(dict.fromkeys(entry.cik for entry in entries))
-    leis = list(dict.fromkeys(entry.lei.upper() for entry in entries))
-    resolved: set[str] = set(legacy_ids)
-    rows = connection.execute(
-        """
-        select ei.entity_id::text, ei.legacy_id
-        from mart.entity_identity ei
-        where ei.cik = any(%s::text[])
-           or upper(coalesce(ei.lei, '')) = any(%s::text[])
-           or ei.legacy_id = any(%s::text[])
-        """,
-        (ciks, leis, legacy_ids),
-    ).fetchall()
-    for entity_id, legacy_id in rows:
-        if entity_id:
-            resolved.add(str(entity_id))
-        if legacy_id:
-            resolved.add(str(legacy_id))
+    resolved: set[str] = set()
+    if entries:
+        legacy_ids = list(dict.fromkeys(legacy_id for entry in entries for legacy_id in entry.legacy_ids))
+        ciks = list(dict.fromkeys(entry.cik for entry in entries))
+        leis = list(dict.fromkeys(entry.lei.upper() for entry in entries))
+        resolved.update(legacy_ids)
+        rows = connection.execute(
+            """
+            select ei.entity_id::text, ei.legacy_id
+            from mart.entity_identity ei
+            where ei.cik = any(%s::text[])
+               or upper(coalesce(ei.lei, '')) = any(%s::text[])
+               or ei.legacy_id = any(%s::text[])
+            """,
+            (ciks, leis, legacy_ids),
+        ).fetchall()
+        for entity_id, legacy_id in rows:
+            if entity_id:
+                resolved.add(str(entity_id))
+            if legacy_id:
+                resolved.add(str(legacy_id))
+    if metric == "gppe":
+        reg_row = connection.execute("select to_regclass('staging.issuer_profiles')").fetchone()
+        if reg_row is not None and reg_row[0] is not None:
+            from data_engine.datahub.capture_core.issuer_registry import is_no_gaap_gross_profit_sic
+
+            sic_rows = connection.execute(
+                """
+                select p.issuer_id::text, ei.legacy_id, p.sic
+                from staging.issuer_profiles p
+                left join mart.entity_identity ei on ei.entity_id = p.issuer_id
+                where p.sic is not null
+                """
+            ).fetchall()
+            for entity_id, legacy_id, sic in sic_rows:
+                if is_no_gaap_gross_profit_sic(sic):
+                    if entity_id:
+                        resolved.add(str(entity_id))
+                    if legacy_id:
+                        resolved.add(str(legacy_id))
     return frozenset(resolved)
 
 

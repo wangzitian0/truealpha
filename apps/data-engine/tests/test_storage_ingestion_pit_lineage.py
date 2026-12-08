@@ -224,6 +224,47 @@ def test_status_dimensions_availability_prioritizes_unavailable_over_stale() -> 
         )
 
 
+def test_no_gaap_gross_profit_sic_classification_and_issuer_resolution() -> None:
+    """GAAP non-GP SIC ranges identify utilities/REITs/brokers/asset-managers/E&P accurately (#2012)."""
+    from data_engine.datahub.capture_core.issuer_registry import is_no_gaap_gross_profit_sic
+    from data_engine.datahub.capture_core.status_dimensions import contract_not_applicable_issuer_ids
+
+    for non_gp_sic in ("1311", "4911", "4931", "6199", "6211", "6282", "6411", "6798"):
+        assert is_no_gaap_gross_profit_sic(non_gp_sic) is True, non_gp_sic
+    for operating_or_bank_sic in ("3571", "6021", "6324", "7372", "", None, "invalid"):
+        assert is_no_gaap_gross_profit_sic(operating_or_bank_sic) is False, operating_or_bank_sic
+
+    class _Conn:
+        def execute(self, sql: str, _params: Any = None) -> Any:
+            low = sql.lower()
+
+            class _R:
+                def __init__(self, rows: list[Any]) -> None:
+                    self._rows = rows
+
+                def fetchall(self) -> list[Any]:
+                    return self._rows
+
+                def fetchone(self) -> Any:
+                    return self._rows[0] if self._rows else None
+
+            if "to_regclass" in low:
+                return _R([("staging.issuer_profiles",)])
+            if "staging.issuer_profiles" in low:
+                return _R(
+                    [
+                        ("issuer:aee", None, "4931"),
+                        ("issuer:orcl", None, "7372"),
+                        ("issuer:amt", "issuer:cik:0001053507", "6798"),
+                    ]
+                )
+            return _R([])
+
+    resolved = contract_not_applicable_issuer_ids(_Conn(), metric="gppe", universe_id="universe:qqq-us-2026-09-30")  # type: ignore[arg-type]
+    assert {"issuer:aee", "issuer:amt", "issuer:cik:0001053507"} <= resolved
+    assert "issuer:orcl" not in resolved
+
+
 def test_status_dimensions_source_evidence_requires_dereferenced_pointers() -> None:
     """Missing or unresolved raw pointers must return degraded or rejected, never verified."""
     assert statuses_without_raw_pointer() is InputEvidenceStatus.DEGRADED

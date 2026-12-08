@@ -13,7 +13,7 @@ _KIND = "concept-mapping"
 
 DEFAULT_RULESET = ConceptMappingRuleset.model_validate(
     {
-        "version": "production-topt-concepts:v6",
+        "version": "production-topt-concepts:v7",
         "mappings": (
             {
                 "field": "revenue",
@@ -84,6 +84,11 @@ DEFAULT_RULESET = ConceptMappingRuleset.model_validate(
                 "kind": "synonym",
                 "concepts": (
                     {"taxonomy": "us-gaap", "concept": "PreferredStockValue"},
+                    {"taxonomy": "us-gaap", "concept": "PreferredStockValueOutstanding"},
+                    {
+                        "taxonomy": "us-gaap",
+                        "concept": "PreferredStockIncludingAdditionalPaidInCapital",
+                    },
                     {
                         "taxonomy": "us-gaap",
                         "concept": "PreferredStockIncludingAdditionalPaidInCapitalNetOfDiscount",
@@ -94,7 +99,10 @@ DEFAULT_RULESET = ConceptMappingRuleset.model_validate(
                 "field": "intangible_assets_net_excluding_goodwill",
                 "unit": "USD",
                 "kind": "synonym",
-                "concepts": ({"taxonomy": "us-gaap", "concept": "IntangibleAssetsNetExcludingGoodwill"},),
+                "concepts": (
+                    {"taxonomy": "us-gaap", "concept": "IntangibleAssetsNetExcludingGoodwill"},
+                    {"taxonomy": "us-gaap", "concept": "OtherIntangibleAssetsNet"},
+                ),
             },
             {
                 "field": "finite_lived_intangibles_net",
@@ -301,8 +309,18 @@ def publish_governed_object(
     return contract_id, sequence
 
 
+_DEFAULT_VERSION_PREFIX = "production-topt-concepts:v"
+
+
+def _default_series_version(version: str) -> int | None:
+    if not version.startswith(_DEFAULT_VERSION_PREFIX):
+        return None
+    suffix = version.removeprefix(_DEFAULT_VERSION_PREFIX)
+    return int(suffix) if suffix.isdigit() else None
+
+
 def resolve_ruleset(connection: Connection[Any] | None) -> ConceptMappingRuleset:
-    """Resolve the governed `staging.accepted_ruleset_head` ruleset, or `DEFAULT_RULESET` when absent."""
+    """Resolve the governed `staging.accepted_ruleset_head` ruleset, or `DEFAULT_RULESET` when absent/older."""
     if connection is None:
         return DEFAULT_RULESET
     row = connection.execute(
@@ -314,7 +332,14 @@ def resolve_ruleset(connection: Connection[Any] | None) -> ConceptMappingRuleset
         """,
         (_KIND,),
     ).fetchone()
-    return DEFAULT_RULESET if row is None else ConceptMappingRuleset.model_validate(row[0])
+    if row is None:
+        return DEFAULT_RULESET
+    stored = ConceptMappingRuleset.model_validate(row[0])
+    stored_ver = _default_series_version(stored.version)
+    default_ver = _default_series_version(DEFAULT_RULESET.version)
+    if stored_ver is not None and default_ver is not None and default_ver > stored_ver:
+        return DEFAULT_RULESET
+    return stored
 
 
 def publish_ruleset(connection: Connection[Any], ruleset: ConceptMappingRuleset, *, note: str) -> tuple[str, int]:

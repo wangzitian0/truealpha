@@ -19,6 +19,13 @@ from data_engine.sources.gateway import CapacityExceeded
 
 _DEPOSITORY_INSTITUTION_SIC = range(6000, 6100)
 _INSURANCE_SIC = range(6300, 6400)
+_NO_GAAP_GROSS_PROFIT_SIC_RANGES: tuple[range, ...] = (
+    range(1300, 1400),  # Oil & gas E&P / field services (single-step cost presentation)
+    range(4900, 5000),  # Regulated utilities (electric, gas, water)
+    range(6100, 6300),  # Non-depository credit, brokers/dealers, exchanges, asset managers
+    range(6400, 6500),  # Insurance agents, brokers & service
+    range(6500, 6800),  # Real estate operators & REITs
+)
 
 ANNUAL_STATEMENT_FORMS = frozenset({"10-K", "10-K/A", "10-KT", "10-KT/A", "20-F", "20-F/A", "40-F", "40-F/A"})
 INTERIM_STATEMENT_FORMS = frozenset({"10-Q", "10-Q/A", "10-QT", "10-QT/A"})
@@ -78,6 +85,14 @@ def operating_branch_for_sic(sic: str | None) -> OperatingBranch:
     if code in _INSURANCE_SIC:
         return OperatingBranch.INSURANCE
     return OperatingBranch.NON_FINANCIAL
+
+
+def is_no_gaap_gross_profit_sic(sic: str | None) -> bool:
+    """Return True for SIC industries whose GAAP income statements omit a `GrossProfit` subtotal."""
+    if sic is None or not sic.strip().isdigit():
+        return False
+    code = int(sic.strip())
+    return any(code in sic_range for sic_range in _NO_GAAP_GROSS_PROFIT_SIC_RANGES)
 
 
 @dataclass(frozen=True)
