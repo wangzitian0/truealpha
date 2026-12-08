@@ -13,7 +13,7 @@ from data_engine.datahub.capture_core.issuer_registry import (
     RegistryReading,
     resolve_issuer_classifications,
 )
-from data_engine.datahub.capture_core.materialization import PostgresCoreRepository
+from data_engine.datahub.capture_core.materialization import FinancialFactPayload, PostgresCoreRepository
 from data_engine.datahub.capture_core.metric_node_values import _materialize_panel_leaves
 from data_engine.datahub.capture_core.sec_financial_adapter import (
     _companyfacts_headcount,
@@ -836,6 +836,8 @@ def test_moomoo_gross_profit_failover_guardrails_and_single_origin_honesty() -> 
     ok = _run_fetch(sic="7372", mm_rev="67357000000", mm_gp="44336000000")
     assert ok.record.payload["gross_profit"] == "44336000000"
     assert ok.record.payload["gross_profit_origin"] == "moomoo-financials"
+    validated = FinancialFactPayload.model_validate(ok.record.payload)
+    assert validated.gross_profit_origin == "moomoo-financials"
     assert ok.record.payload["operating_period_end"] == "2026-05-31"
     assert "operating_period_stale" not in ok.record.payload
     # Confidence report must see strictly 1 origin (moomoo-financials), never two_origins_agree!

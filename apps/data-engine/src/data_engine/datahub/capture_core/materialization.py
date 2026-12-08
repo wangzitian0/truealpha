@@ -119,6 +119,7 @@ class FinancialFactPayload(FrozenModel):
     operating_branch: OperatingBranch
     currency: str = Field(pattern=r"^[A-Z]{3}$")
     gross_profit: Decimal | None
+    gross_profit_origin: str | None = None
     total_assets: Decimal | None
     headcount: Decimal | None
     revenue: Decimal | None
