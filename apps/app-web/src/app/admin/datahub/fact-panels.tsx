@@ -198,6 +198,9 @@ export function DatahubFactPanels({ stats }: { stats: Record<string, unknown> })
   const staleCount = Number(diff.stale_head_count ?? 0);
   const mismatchedCount = Number(diff.mismatched_report_count ?? 0);
   const outputInvariants = (stats.output_invariants ?? []) as Record<string, unknown>[];
+  const semanticAuditRows = outputInvariants.filter((inv) =>
+    String(inv.invariant_id ?? "").startsWith("llm-semantic-"),
+  );
   const validation = (stats.validation ?? []) as Record<string, unknown>[];
   const confidence = (stats.confidence ?? []) as Record<string, unknown>[];
   const capacity = (stats.capacity ?? []) as Record<string, unknown>[];
@@ -312,6 +315,47 @@ export function DatahubFactPanels({ stats }: { stats: Record<string, unknown> })
           ))}
         </ResearchTable>
       </div>
+
+      {semanticAuditRows.length > 0 && (
+        <div className="space-y-2 rounded-xl border border-border bg-card/40 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold">LLM Semantic Audit (Fact)</h2>
+            <span className={badgeTone("neutral")}>non-blocking</span>
+          </div>
+          <ResearchTable
+            caption="LLM semantic yield and sampled critic facts"
+            headers={["Check", "Population", "Flags / Defects", "Sample rows", "Checked at"]}
+          >
+            {semanticAuditRows.map((inv) => {
+              const flagCount = Number(inv.violation_count ?? 0);
+              const samples = Array.isArray(inv.sample_rows) ? inv.sample_rows : [];
+              return (
+                <tr key={`sem-${String(inv.invariant_id ?? "")}`} className="border-t border-border font-mono text-xs">
+                  <td className="px-3 py-2">{safeCell(inv.invariant_id)}</td>
+                  <td className="px-3 py-2">{safeCell(inv.population)}</td>
+                  <td className="px-3 py-2">
+                    <span className={badgeTone(flagCount > 0 ? "amber" : "emerald")}>{safeCell(flagCount)}</span>
+                  </td>
+                  <td className="px-3 py-2">
+                    {samples.length > 0 ? (
+                      <div className="space-y-1">
+                        {samples.slice(0, 6).map((row, idx) => (
+                          <div key={idx} className="truncate max-w-[540px]">
+                            {Array.isArray(row) ? row.map((cell) => String(cell)).join(" · ") : safeCell(row)}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      "0 samples"
+                    )}
+                  </td>
+                  <td className="px-3 py-2 whitespace-nowrap">{formatCompactUtc(inv.checked_at as string | null | undefined)}</td>
+                </tr>
+              );
+            })}
+          </ResearchTable>
+        </div>
+      )}
 
       <details className="min-w-0 rounded-xl border border-border bg-card/40 p-4">
         <summary className="cursor-pointer select-none text-sm font-semibold">

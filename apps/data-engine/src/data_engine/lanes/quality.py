@@ -30,7 +30,7 @@ from data_engine.environment_universes import (
 from data_engine.external_op import external_op
 from data_engine.lanes.capture import TICKS
 from data_engine.lanes.standards import HEAD_REPORTS_JOB_NAME, STANDARD_BACKFILL_JOB_NAME, run_universe
-from data_engine.quality import job_run_health, output_invariants, surface_proof, topt_baseline
+from data_engine.quality import job_run_health, llm_semantic_audit, output_invariants, surface_proof, topt_baseline
 from data_engine.quality.nightly_verdicts import (
     TICK_TAG,
     check_name,
@@ -107,6 +107,10 @@ def run_output_invariants(context: dg.OpExecutionContext) -> str:
         outcome.failed = exit_code != 0
         if outcome.failed:
             context.log.warning("output invariants: exit %s — recorded critical failure (#1647, #2010)", exit_code)
+    try:
+        llm_semantic_audit.run_non_blocking(dagster_run_id=context.run_id)
+    except Exception as exc:
+        context.log.warning("llm semantic audit failed non-blockingly: %s", exc)
     return report.getvalue()
 
 
