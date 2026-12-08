@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from data_engine.sources import gateway, llm, llm_agent, model_policy
+from data_engine.sources import gateway, llm, llm_agent, model_decoding, model_policy
 from pydantic_ai.exceptions import ModelHTTPError as SdkModelHTTPError
 from pydantic_ai.exceptions import RetryModelRequest
 
@@ -156,3 +156,130 @@ def test_llm_agent_reuses_single_async_client_across_retries(
     assert len(post_calls) == 2
     assert len(sleep_waits) == 1
     assert closed_count == 1
+
+
+def test_wire_format_text_omits_response_format_and_unifies_lock_key_across_decoding() -> None:
+    text_task = llm.ModelTask(
+        prompt_version="text:v1",
+        instructions="Output HTML only.",
+        response_schema={"type": "string"},
+        wire_format="text",
+    )
+    req_v1 = llm.build_chat_request(text_task, "prompt body", model="glm-5.3-flash", decoding=model_decoding.V1)
+    req_v2 = llm.build_chat_request(text_task, "prompt body", model="glm-5.3-flash", decoding=model_decoding.V2)
+    req_other = llm.build_chat_request(text_task, "other prompt", model="glm-5.3-flash", decoding=model_decoding.V1)
+    assert "response_format" not in req_v1
+    assert "response_format" not in req_v2
+    assert llm._lock_question_key(req_v1) == llm._lock_question_key(req_v2)
+    assert llm._lock_question_key(req_v1) != llm._lock_question_key(req_other)
+
+
+def test_invoke_validate_decision_marks_invalid_before_persist_and_skips_poisoned_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(llm.settings, "llm_api_key", "test-key")
+    monkeypatch.setattr(llm.settings, "llm_small_model", "glm-5.3-flash")
+    task = llm.ModelTask(
+        prompt_version="card:v1",
+        instructions="Output HTML.",
+        response_schema={"type": "string"},
+        wire_format="text",
+    )
+    stored_rows: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
+    calls = 0
+
+    class _DummyCur:
+        def __init__(self, row: Any = None) -> None:
+            self._row = row
+
+        def fetchone(self) -> Any:
+            return self._row
+
+    class _FakeConn:
+        autocommit = False
+
+        def execute(self, sql: str, params: Any = None) -> _DummyCur:
+            low = " ".join(sql.lower().split())
+            if "from staging.model_invocations" in low:
+                assert "coalesce(decision ->> 'outcome', 'accepted') <> 'invalid'" in low
+                for inv_id, sha, dec, req in stored_rows:
+                    if dec.get("outcome") != "invalid" and sha in params:
+                        return _DummyCur((inv_id, dec, "rsha", 10, 5, sha, "zhipu", req["model"], req["model"]))
+                return _DummyCur(None)
+            if "insert into staging.model_invocations" in low:
+                stored_rows.append((params[0], params[11], json.loads(params[17]), json.loads(params[18])))
+            return _DummyCur(None)
+
+    def _transport(_url: str, _headers: dict[str, str], _body: bytes) -> tuple[int, bytes]:
+        nonlocal calls
+        calls += 1
+        html = "<html><body>bad</body></html>" if calls == 1 else "<html><body>good card</body></html>"
+        payload = {
+            "model": "glm-5.3-flash",
+            "choices": [{"finish_reason": "stop", "message": {"content": html}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+        }
+        return 200, json.dumps(payload).encode("utf-8")
+
+    def _validate(dec: dict[str, Any]) -> list[str]:
+        return [] if "good card" in str(dec.get("html") or "") else ["missing_content"]
+
+    conn = _FakeConn()
+    with gateway.run_scope("dagster:run-validate-1"):
+        first = llm.invoke(
+            conn,
+            task=task,
+            cik=None,
+            subject_key="card:1",
+            accession="card:1",
+            user_content="make card",
+            caller="test",
+            standard="xhs_card",
+            parse=lambda c: {"html": c, "reason": "ok", "outcome": "accepted"},
+            refusal=lambda msg: {"html": "", "reason": msg, "outcome": "invalid"},
+            validate_decision=_validate,
+            transport=_transport,
+        )
+    assert first.decision["outcome"] == "invalid"
+    assert first.decision["validation_errors"] == ["missing_content"]
+    assert stored_rows[0][2]["outcome"] == "invalid"
+
+    # Next invocation must NOT replay the poisoned invalid row and must execute live (calls == 2).
+    with gateway.run_scope("dagster:run-validate-2"):
+        second = llm.invoke(
+            conn,
+            task=task,
+            cik=None,
+            subject_key="card:1",
+            accession="card:1",
+            user_content="make card",
+            caller="test",
+            standard="xhs_card",
+            parse=lambda c: {"html": c, "reason": "ok", "outcome": "accepted"},
+            refusal=lambda msg: {"html": "", "reason": msg, "outcome": "invalid"},
+            validate_decision=_validate,
+            transport=_transport,
+        )
+    assert calls == 2
+    assert second.replayed is False
+    assert second.decision["outcome"] == "accepted"
+
+    # Third invocation cleanly replays the accepted row without hitting transport.
+    with gateway.run_scope("dagster:run-validate-3"):
+        third = llm.invoke(
+            conn,
+            task=task,
+            cik=None,
+            subject_key="card:1",
+            accession="card:1",
+            user_content="make card",
+            caller="test",
+            standard="xhs_card",
+            parse=lambda c: {"html": c, "reason": "ok", "outcome": "accepted"},
+            refusal=lambda msg: {"html": "", "reason": msg, "outcome": "invalid"},
+            validate_decision=_validate,
+            transport=_transport,
+        )
+    assert calls == 2
+    assert third.replayed is True
+    assert third.decision["outcome"] == "accepted"

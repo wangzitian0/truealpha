@@ -1392,10 +1392,47 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                    coalesce(sum(prompt_tokens), 0)::bigint as prompt_tokens,
                    coalesce(sum(completion_tokens), 0)::bigint as completion_tokens,
                    (coalesce(sum(prompt_tokens), 0) + coalesce(sum(completion_tokens), 0))::bigint as total_tokens,
+                   -- staging.model_invocations.cost currently records total_tokens, not USD
                    coalesce(sum(cost), 0)::text as cost,
+                   'total_tokens_proxy'::text as cost_basis,
                    (count(*) filter (where status_code is distinct from 200))::int as error_calls,
-                   (count(*) filter (where coalesce(decision->>'abstained', 'false') = 'true'
-                                         or coalesce(decision->>'refusal', '') <> ''))::int as refusal_calls
+                   (count(*) filter (where status_code = 200 and (
+                       decision->>'outcome' in ('abstained', 'invalid')
+                       or (
+                           not (decision ? 'outcome') and (
+                               (decision ? 'value' and decision->>'value' is null)
+                               or (decision ? 'growth_pct' and decision->>'growth_pct' is null)
+                               or (standard = 'xhs_card' and coalesce(decision->>'html', '') = '')
+                               or (decision ? 'partners' and jsonb_typeof(decision->'partners') = 'array'
+                                   and jsonb_array_length(decision->'partners') = 0)
+                               or (decision ? 'verdicts' and jsonb_typeof(decision->'verdicts') = 'array'
+                                   and not exists (
+                                       select 1 from jsonb_array_elements_text(decision->'verdicts') as v(val)
+                                       where v.val is not null and v.val <> 'null'
+                                   ))
+                           )
+                       )
+                   )))::int as refusal_calls,
+                   (count(*) filter (where status_code = 200 and (
+                       decision->>'outcome' = 'abstained'
+                       or (
+                           not (decision ? 'outcome') and (
+                               (decision ? 'value' and decision->>'value' is null)
+                               or (decision ? 'growth_pct' and decision->>'growth_pct' is null)
+                               or (decision ? 'partners' and jsonb_typeof(decision->'partners') = 'array'
+                                   and jsonb_array_length(decision->'partners') = 0)
+                               or (decision ? 'verdicts' and jsonb_typeof(decision->'verdicts') = 'array'
+                                   and not exists (
+                                       select 1 from jsonb_array_elements_text(decision->'verdicts') as v(val)
+                                       where v.val is not null and v.val <> 'null'
+                                   ))
+                           )
+                       )
+                   )))::int as abstained_calls,
+                   (count(*) filter (where status_code = 200 and (
+                       decision->>'outcome' = 'invalid'
+                       or (not (decision ? 'outcome') and standard = 'xhs_card' and coalesce(decision->>'html', '') = '')
+                   )))::int as invalid_calls
             from staging.model_invocations
             where started_at >= {UTC_DAY_START_SQL} - interval '13 days'
             group by 1, 2, 3, 4

@@ -11,7 +11,7 @@ from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from factors.shared import extraction as extraction_primitive
@@ -71,6 +71,7 @@ class ModelTask:
     timeout_seconds: int = 60
     max_context_tokens: int = MAX_CONTEXT_TOKENS
     answer_required: bool = True
+    wire_format: Literal["json_object", "text"] = "json_object"
 
     @property
     def prompt_sha256(self) -> str:
@@ -264,14 +265,16 @@ def build_chat_request(
 ) -> dict[str, Any]:
     """Build canonical chat request payload for replay key hashing."""
     version = decoding or model_decoding.for_environment(gateway.capacity_environment())
-    return {
+    payload: dict[str, Any] = {
         "model": model,
         "messages": [{"role": "system", "content": task.instructions}, {"role": "user", "content": user_content}],
         "max_tokens": task.max_tokens,
         "temperature": 0,
-        "response_format": {"type": "json_object"},
         **model_decoding.wire_parameters(version),
     }
+    if task.wire_format == "json_object":
+        payload["response_format"] = {"type": "json_object"}
+    return payload
 
 
 def _headcount_user_content(issuer_label: str, form: str, candidates: Sequence[Candidate]) -> str:
@@ -375,14 +378,26 @@ from staging.model_invocations
 where {subject_where} and accession = %s
   and status_code is not null and status_code < 400
   and coalesce(response -> 'choices' -> 0 ->> 'finish_reason', '') <> '{FINISH_REASON_CUT_OFF}'
+  and coalesce(decision ->> 'outcome', 'accepted') <> 'invalid'
+  and not (standard = 'xhs_card' and coalesce(decision ->> 'html', '') = '')
   and ({same_digest}
        or (served_model = %s and (request - 'model') in ({same_question})))
-order by id asc
+order by case when decision ->> 'outcome' = 'accepted' then 0 else 1 end, id desc
 limit 1
 """
 
 
 _LOCK_SQL = "select pg_advisory_xact_lock(hashtextextended(%s, 0))"
+
+
+def _lock_question_key(request_body: dict[str, Any]) -> str:
+    """Serialize V1 and V2 requests sharing the same task and user content on one lock key."""
+    without_decoding = {
+        key: value
+        for key, value in _stored_request(request_body).items()
+        if key not in ("model", "thinking", "reasoning_effort")
+    }
+    return json.dumps(without_decoding, sort_keys=True, ensure_ascii=False)
 
 
 def _lock_question(
@@ -402,6 +417,7 @@ def _replay(
     accession: str,
     model: str,
     requests: Sequence[dict[str, Any]],
+    validate_decision: Callable[[dict[str, Any]], Sequence[str]] | None = None,
 ) -> ModelInvocation | None:
     use_subject_key = cik is None
     if use_subject_key and not subject_key:
@@ -418,6 +434,10 @@ def _replay(
     if row is None:
         return None
     decision = row[1] if isinstance(row[1], dict) else json.loads(row[1])
+    if decision.get("outcome") == "invalid":
+        return None
+    if validate_decision is not None and any(str(err).strip() for err in validate_decision(decision)):
+        return None
     return ModelInvocation(
         decision=decision,
         model=row[8],
@@ -455,6 +475,7 @@ def invoke(
     model: str | None = None,
     decoding: DecodingSpec | None = None,
     exact_decoding_replay: bool = False,
+    validate_decision: Callable[[dict[str, Any]], Sequence[str]] | None = None,
 ) -> ModelInvocation:
     """Invoke seated model with locked replay and append-only persistence."""
     if not is_configured():
@@ -487,7 +508,7 @@ def invoke(
                 cik=resolved_cik,
                 subject_key=resolved_key,
                 accession=accession,
-                question=_question(known[0]),
+                question=_lock_question_key(request_body),
             )
             if (
                 replayed := _replay(
@@ -498,6 +519,7 @@ def invoke(
                     accession=accession,
                     model=resolved_model,
                     requests=known,
+                    validate_decision=validate_decision,
                 )
             ) is not None:
                 return replayed
@@ -534,7 +556,7 @@ def invoke(
                     }
                 }
             ).encode("utf-8")
-            decision = refusal(limit_msg)
+            decision = {"outcome": "invalid", **refusal(limit_msg)}
         else:
             status, body, payload, usage, provider_code = _call_provider(
                 llm_cfg,
@@ -553,11 +575,20 @@ def invoke(
                     context_limit_exceeded = True
                     limit_msg = f"{context_prefix} {redacted_http_error(status, provider_code)}"
                     logger.error("LLM provider rejected prompt for exceeding context window: %s", limit_msg)
-                    decision = refusal(limit_msg)
+                    decision = {"outcome": "invalid", **refusal(limit_msg)}
                 else:
-                    decision = refusal(redacted_http_error(status, provider_code))
+                    decision = {"outcome": "invalid", **refusal(redacted_http_error(status, provider_code))}
             else:
                 decision = _answer_decision(payload, request_body["max_tokens"], task.answer_required, parse, refusal)
+                if validate_decision is not None and not (task.answer_required and _cut_off(payload)):
+                    val_errors = [str(err) for err in validate_decision(decision) if str(err).strip()]
+                    if val_errors:
+                        decision = {**decision, "outcome": "invalid", "validation_errors": val_errors}
+                if "outcome" not in decision:
+                    decision = {
+                        **decision,
+                        "outcome": "invalid" if (task.answer_required and _cut_off(payload)) else "accepted",
+                    }
         completed_at = now()
         response_sha256 = hashlib.sha256(body).hexdigest()
         invocation_id = "model-invocation:" + canonical_sha256(
@@ -805,6 +836,7 @@ def _parse_theme_verdicts(content: str, segments: Sequence[str]) -> dict[str, An
         return {
             "verdicts": verdicts,
             "reasons": [f"unparseable model answer: {content[:120]!r}"] * len(segments),
+            "outcome": "invalid",
         }
     for item in items:
         if not isinstance(item, dict):
@@ -815,7 +847,8 @@ def _parse_theme_verdicts(content: str, segments: Sequence[str]) -> dict[str, An
         value = item.get("in_theme")
         verdicts[index] = value if isinstance(value, bool) else None
         reasons[index] = str(item.get("reason", ""))[:400]
-    return {"verdicts": verdicts, "reasons": reasons}
+    outcome = "accepted" if any(v is not None for v in verdicts) else "abstained"
+    return {"verdicts": verdicts, "reasons": reasons, "outcome": outcome}
 
 
 def classify_segments(
@@ -866,25 +899,25 @@ def _jsonb_or_null(body: bytes) -> str | None:
 
 
 def _parse_decision(content: str, candidates: Sequence[Candidate]) -> dict[str, Any]:
-    def _null(reason: str) -> dict[str, Any]:
-        return {"value": None, "candidate_index": None, "reason": reason}
+    def _null(reason: str, *, outcome: str) -> dict[str, Any]:
+        return {"value": None, "candidate_index": None, "reason": reason, "outcome": outcome}
 
     parsed = _parse_json_payload(content)
     if not isinstance(parsed, dict):
-        return _null(f"unparseable model answer: {content[:120]!r}")
+        return _null(f"unparseable model answer: {content[:120]!r}", outcome="invalid")
     value, index = parsed.get("value"), parsed.get("candidate_index")
     reason = str(parsed.get("reason", ""))[:400]
     if value is None:
-        return _null(reason or "model answered null")
+        return _null(reason or "model answered null", outcome="abstained")
     try:
         value = int(value)
     except (TypeError, ValueError):
-        return _null(f"non-integer model value {value!r}")
+        return _null(f"non-integer model value {value!r}", outcome="invalid")
     matching = [i for i, c in enumerate(candidates) if c.value == value]
     if not matching:
-        return _null(f"model chose {value}, which is not a candidate")
+        return _null(f"model chose {value}, which is not a candidate", outcome="invalid")
     chosen = index if isinstance(index, int) and index in matching else matching[0]
-    return {"value": value, "candidate_index": chosen, "reason": reason}
+    return {"value": value, "candidate_index": chosen, "reason": reason, "outcome": "accepted"}
 
 
 def as_selection(selection: ModelSelection) -> extraction_primitive.Selection | None:
@@ -1046,7 +1079,7 @@ def _as_partner(item: Any) -> ExtractedSupplyChainPartner | None:
 def _parse_supply_chain_partners(content: str) -> dict[str, Any]:
     items = _json_list_field(content, "partners")
     if items is None:
-        return {"partners": [], "reason": f"unparseable model answer: {content[:120]!r}"}
+        return {"partners": [], "reason": f"unparseable model answer: {content[:120]!r}", "outcome": "invalid"}
     partners: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     for item in items:
@@ -1058,7 +1091,7 @@ def _parse_supply_chain_partners(content: str) -> dict[str, Any]:
             row = asdict(partner)
             row["revenue_share_pct"] = None if partner.revenue_share_pct is None else str(partner.revenue_share_pct)
             partners.append(row)
-    return {"partners": partners, "reason": "ok"}
+    return {"partners": partners, "reason": "ok", "outcome": "accepted" if partners else "abstained"}
 
 
 _SUPPLY_CHAIN_MAX_FILING_CHARS = (MAX_CONTEXT_TOKENS - 8_000) // 8 - 4_000
@@ -1173,11 +1206,21 @@ class XhsCardGenerationResult:
 def _parse_xhs_card_html(content: str) -> dict[str, Any]:
     parsed = _parse_json_payload(content)
     if isinstance(parsed, dict) and isinstance(parsed.get("html"), str):
-        return {"html": extract_html_document(parsed["html"]), "reason": "ok"}
+        extracted_json_html = extract_html_document(parsed["html"])
+        if "<html" in extracted_json_html.lower() and "</html>" in extracted_json_html.lower():
+            return {"html": extracted_json_html, "reason": "ok", "outcome": "accepted"}
     extracted = extract_html_document(content)
     if "<html" in extracted.lower() and "</html>" in extracted.lower():
-        return {"html": extracted, "reason": "ok"}
-    return {"html": "", "reason": f"unparseable html output: {content[:120]!r}"}
+        return {"html": extracted, "reason": "ok", "outcome": "accepted"}
+    return {"html": "", "reason": f"unparseable html output: {content[:120]!r}", "outcome": "invalid"}
+
+
+def _validate_xhs_card_decision(card: ResearchCard, decision: dict[str, Any]) -> list[str]:
+    candidate_html = str(decision.get("html") or "")
+    if not candidate_html:
+        return [str(decision.get("reason") or "empty_html")]
+    ok, violations = verify_card_html(card, candidate_html)
+    return [] if ok else list(violations)
 
 
 def generate_xhs_card_html(
@@ -1201,12 +1244,18 @@ def generate_xhs_card_html(
         caller=caller,
         standard=standard,
         parse=_parse_xhs_card_html,
-        refusal=lambda detail: {"html": "", "reason": detail},
+        refusal=lambda detail: {"html": "", "reason": detail, "outcome": "invalid"},
         persist=persist,
         transport=transport,
         now=now,
+        validate_decision=lambda dec: _validate_xhs_card_decision(card, dec),
     )
     candidate_html = str(invocation.decision.get("html") or "")
+    if invocation.decision.get("outcome") == "invalid":
+        violations = invocation.decision.get("validation_errors") or [
+            invocation.decision.get("reason") or "invalid_html"
+        ]
+        raise ValueError(f"xhs_card_html failed fact-preservation verifier for {card.card_id}: {violations}")
     ok, violations = verify_card_html(card, candidate_html)
     if not ok:
         raise ValueError(f"xhs_card_html failed fact-preservation verifier for {card.card_id}: {violations}")
@@ -1290,32 +1339,32 @@ def _quote_mentions_headcount(quote: str, expected: int) -> bool:
 
 
 def _parse_filing_headcount(content: str, filing_text: str) -> dict[str, Any]:
-    def _null(reason: str, quote: str = "") -> dict[str, Any]:
-        return {"value": None, "as_of": None, "evidence_quote": quote, "reason": reason}
+    def _null(reason: str, quote: str = "", *, outcome: str) -> dict[str, Any]:
+        return {"value": None, "as_of": None, "evidence_quote": quote, "reason": reason, "outcome": outcome}
 
     parsed = _parse_json_payload(content)
     if not isinstance(parsed, dict):
-        return _null(f"unparseable model answer: {content[:120]!r}")
+        return _null(f"unparseable model answer: {content[:120]!r}", outcome="invalid")
     raw_val = parsed.get("value")
     quote = str(parsed.get("evidence_quote") or "").strip()[:240]
     reason = str(parsed.get("reason") or "")[:400]
     raw_as_of = parsed.get("as_of")
     as_of = str(raw_as_of).strip()[:32] if isinstance(raw_as_of, str) and raw_as_of.strip() else None
     if raw_val is None:
-        return _null(reason or "model answered null", quote)
+        return _null(reason or "model answered null", quote, outcome="abstained")
     if isinstance(raw_val, bool):
-        return _null(f"invalid boolean value {raw_val!r}", quote)
+        return _null(f"invalid boolean value {raw_val!r}", quote, outcome="invalid")
     try:
         value = int(raw_val)
     except (TypeError, ValueError):
-        return _null(f"non-integer headcount {raw_val!r}", quote)
+        return _null(f"non-integer headcount {raw_val!r}", quote, outcome="invalid")
     if not 10 <= value <= 5_000_000:
-        return _null(f"headcount {value} outside plausible [10, 5_000_000]", quote)
+        return _null(f"headcount {value} outside plausible [10, 5_000_000]", quote, outcome="invalid")
     if not _quote_is_anchored(quote, filing_text):
-        return _null("evidence_quote not anchored verbatim in filing text", quote)
+        return _null("evidence_quote not anchored verbatim in filing text", quote, outcome="invalid")
     if not _quote_mentions_headcount(quote, value):
-        return _null(f"headcount {value} not supported numerically by evidence_quote", quote)
-    return {"value": value, "as_of": as_of, "evidence_quote": quote, "reason": reason}
+        return _null(f"headcount {value} not supported numerically by evidence_quote", quote, outcome="invalid")
+    return {"value": value, "as_of": as_of, "evidence_quote": quote, "reason": reason, "outcome": "accepted"}
 
 
 def extract_headcount_from_filing_text(
@@ -1444,18 +1493,19 @@ def _quote_mentions_guidance_pct(quote: str, expected_pct: Decimal) -> bool:
 
 
 def _parse_company_guidance(content: str, filing_text: str) -> dict[str, Any]:
-    def _null(reason: str, quote: str = "") -> dict[str, Any]:
+    def _null(reason: str, quote: str = "", *, outcome: str) -> dict[str, Any]:
         return {
             "growth_pct": None,
             "metric_basis": None,
             "fiscal_period": None,
             "evidence_quote": quote,
             "reason": reason,
+            "outcome": outcome,
         }
 
     parsed = _parse_json_payload(content)
     if not isinstance(parsed, dict):
-        return _null(f"unparseable model answer: {content[:120]!r}")
+        return _null(f"unparseable model answer: {content[:120]!r}", outcome="invalid")
     raw_growth = parsed.get("growth_pct")
     basis = parsed.get("metric_basis")
     quote = str(parsed.get("evidence_quote") or "").strip()[:240]
@@ -1463,28 +1513,31 @@ def _parse_company_guidance(content: str, filing_text: str) -> dict[str, Any]:
     raw_fp = parsed.get("fiscal_period")
     fiscal_period = str(raw_fp).strip()[:24] if isinstance(raw_fp, str) and raw_fp.strip() else None
     if raw_growth is None:
-        return _null(reason or "model answered null", quote)
+        return _null(reason or "model answered null", quote, outcome="abstained")
     if isinstance(raw_growth, bool):
-        return _null(f"invalid boolean growth_pct {raw_growth!r}", quote)
+        return _null(f"invalid boolean growth_pct {raw_growth!r}", quote, outcome="invalid")
     try:
         growth_pct = Decimal(str(raw_growth))
     except Exception:  # noqa: BLE001
-        return _null(f"non-numeric growth_pct {raw_growth!r}", quote)
+        return _null(f"non-numeric growth_pct {raw_growth!r}", quote, outcome="invalid")
     if not growth_pct.is_finite() or growth_pct <= Decimal("-99") or growth_pct > Decimal("500"):
-        return _null(f"growth_pct {growth_pct} outside (-99, 500]", quote)
+        return _null(f"growth_pct {growth_pct} outside (-99, 500]", quote, outcome="invalid")
     clean_basis = str(basis).strip().lower() if isinstance(basis, str) else ""
     if clean_basis not in _ALLOWED_GUIDANCE_BASES:
-        return _null(f"invalid metric_basis {basis!r}", quote)
+        return _null(f"invalid metric_basis {basis!r}", quote, outcome="invalid")
     if not _quote_is_anchored(quote, filing_text):
-        return _null("evidence_quote not anchored verbatim in filing text", quote)
+        return _null("evidence_quote not anchored verbatim in filing text", quote, outcome="invalid")
     if not _quote_mentions_guidance_pct(quote, growth_pct):
-        return _null(f"growth_pct {growth_pct}% not supported by percentages in evidence_quote", quote)
+        return _null(
+            f"growth_pct {growth_pct}% not supported by percentages in evidence_quote", quote, outcome="invalid"
+        )
     return {
         "growth_pct": str(growth_pct),
         "metric_basis": clean_basis,
         "fiscal_period": fiscal_period,
         "evidence_quote": quote,
         "reason": reason,
+        "outcome": "accepted",
     }
 
 

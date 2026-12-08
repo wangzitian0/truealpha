@@ -1113,3 +1113,57 @@ def test_load_wide_panel_maps_canonical_revenue_and_price_aliases(monkeypatch: p
     assert row["revenue_total"].node_key == "revenue_total"
     assert row["last_close"].value == "230.5"
     assert row["last_close"].node_key == "last_close"
+
+
+def test_get_datahub_stats_llm_usage_queries_outcome_and_legacy_refusals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    executed: list[str] = []
+
+    class _FakeCur:
+        def __init__(self) -> None:
+            self._sql = ""
+            self.connection = SimpleNamespace(transaction=lambda: nullcontext())
+
+        def execute(self, sql: str, _params: Any = None) -> None:
+            self._sql = sql
+            executed.append(sql)
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            if "from staging.model_invocations" in self._sql.lower():
+                return [
+                    {
+                        "day": "2026-12-08",
+                        "provider": "zhipu",
+                        "served_model": "glm-5",
+                        "standard": "xhs_card",
+                        "calls": 10,
+                        "prompt_tokens": 500,
+                        "completion_tokens": 300,
+                        "total_tokens": 800,
+                        "cost": "800",
+                        "cost_basis": "total_tokens_proxy",
+                        "error_calls": 0,
+                        "refusal_calls": 3,
+                        "abstained_calls": 1,
+                        "invalid_calls": 2,
+                    }
+                ]
+            return []
+
+        def fetchone(self) -> dict[str, Any] | None:
+            return None
+
+    monkeypatch.setattr(admin_service, "with_ops_reader", lambda fn, **_k: fn(_FakeCur()))
+    monkeypatch.setattr(admin_service, "read_backup_status", lambda *_a, **_k: {})
+    stats = admin_service.get_datahub_stats(database_url="postgresql://unused")
+    assert stats.llm_usage[0]["refusal_calls"] == 3
+    assert stats.llm_usage[0]["abstained_calls"] == 1
+    assert stats.llm_usage[0]["invalid_calls"] == 2
+    assert stats.llm_usage[0]["cost_basis"] == "total_tokens_proxy"
+    llm_sql = next(s for s in executed if "from staging.model_invocations" in s.lower())
+    assert "decision->>'outcome' in ('abstained', 'invalid')" in llm_sql
+    assert "standard = 'xhs_card' and coalesce(decision->>'html', '') = ''" in llm_sql
