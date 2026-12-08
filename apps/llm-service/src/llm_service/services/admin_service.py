@@ -382,6 +382,8 @@ FAILED_JOB_ERRORS_SQL = """
   left join dagster.runs r on r.run_id = t.run_id
   cross join lateral (
     select coalesce(
+      nullif(t.event::jsonb #>> '{dagster_event,event_specific_data,error,cause,cause,message}', ''),
+      nullif(t.event::jsonb #>> '{dagster_event,event_specific_data,error,cause,message}', ''),
       nullif(t.event::jsonb #>> '{dagster_event,event_specific_data,error,message}', ''),
       nullif(t.event::jsonb #>> '{error_info,message}', ''),
       nullif(t.event::jsonb ->> 'user_message', ''),
@@ -431,6 +433,8 @@ FAILED_JOB_ERRORS_EVENT_ONLY_SQL = """
   from top_runs t
   cross join lateral (
     select coalesce(
+      nullif(t.event::jsonb #>> '{dagster_event,event_specific_data,error,cause,cause,message}', ''),
+      nullif(t.event::jsonb #>> '{dagster_event,event_specific_data,error,cause,message}', ''),
       nullif(t.event::jsonb #>> '{dagster_event,event_specific_data,error,message}', ''),
       nullif(t.event::jsonb #>> '{error_info,message}', ''),
       nullif(t.event::jsonb ->> 'user_message', ''),
