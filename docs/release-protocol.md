@@ -1,6 +1,6 @@
 # Release protocol
 
-Release orchestration, staging auto-release, surface-walk gating, daily delivery
+Release orchestration, surface-walk gating, daily delivery
 reporting, and scheduler-liveness checks run centrally in wangzitian0/infra2
 (#1588). This repository publishes its container images on `main` pushes via
  `.github/workflows/ci-required.yml` and `.github/workflows/release-images.yml`,
@@ -17,16 +17,13 @@ and `apps/llm-service/required-env.generated.json` on every CI run via
 `python -m infra2_sdk.delivery check-hooks runtime-hooks.manifest.json`.
 
 It lists each check once, with its `needs`, `writes`, `accepts_scale` and `timeout_seconds`. The SDK
-maps each check to the cells of the stage grid (`infra2_sdk.delivery.CELL_POLICIES`), and `infra2` runs
-each cell from `CELL_POLICIES[cell].budget_seconds`. Run
+maps each check to the cells of the stage grid (`infra2_sdk/data/stages.yaml`), and `infra2` runs
+each cell within the `budget_seconds` of that cell in `stages.yaml`. Run
 `python -m infra2_sdk.delivery check-hooks runtime-hooks.manifest.json` to print the check-to-cell result.
 A check leaves a default cell through `cells.remove` with a reason and an issue.
 The hook environment carries `APP_URL`, `APP_VERSION_REF` and `ENVIRONMENT`.
-A check `bootstrap` runs under a separate 120s cap (`BOOTSTRAP_CAP_SECONDS`) outside the cell budget. It installs no OS package: the `ubuntu-24.04`
+A check `bootstrap` runs under a separate cap (`bootstrap_cap_seconds` in `stages.yaml`) outside the cell budget. It installs no OS package: the `ubuntu-24.04`
 runner image holds every library of the Playwright headless shell (#1843).
-
-The `infra2` release train enforces its own daily automatic-release cap
-(`DEFAULT_DAILY_CAP` in the `infra2` release controller) and staging soak rules.
 
 ## Production needs the owner
 
