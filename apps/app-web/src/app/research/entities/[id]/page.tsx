@@ -148,7 +148,7 @@ export default async function EntityDetailPage({
               </ResearchTable>
             </div>
           )}
-          {(detail.node_values?.length ?? 0) > 0 && <div className="rounded-xl border border-border bg-card p-5"><h2 className="text-base font-semibold">Metric forest nodes</h2><TraceInputsTable nodeValues={detail.node_values ?? []} /></div>}
+          {(detail.node_values?.length ?? 0) > 0 && <div className="rounded-xl border border-border bg-card p-5"><h2 className="text-base font-semibold">Metric forest nodes</h2><TraceInputsTable nodeValues={detail.node_values ?? []} mode="nodes" /></div>}
           {analystRatings && (() => {
             const analysts = analystRatings.analysts ?? [];
             const hasInstitution = analysts.some((a) => Boolean(a.institution));

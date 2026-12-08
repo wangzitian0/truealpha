@@ -73,12 +73,13 @@ export function formatUsdMagnitude(value: string | number | null | undefined): s
 export function formatNumberMagnitude(value: string | number | null | undefined): string | null {
   const n = toFinite(value);
   if (n === null) return null;
+  if (n === 0) return "0";
   const high = scaleHighMagnitude(n);
   if (high !== null) return high;
   const abs = Math.abs(n);
   const sign = n < 0 ? "-" : "";
-  if (abs >= 1e3) return `${sign}${abs.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
-  return typeof value === "number" ? String(value) : value!.trim();
+  const decimals = Number.isInteger(n) ? 0 : 2;
+  return `${sign}${abs.toLocaleString("en-US", { maximumFractionDigits: decimals })}`;
 }
 
 export function formatRatio(value: string | number | null | undefined): string | null {

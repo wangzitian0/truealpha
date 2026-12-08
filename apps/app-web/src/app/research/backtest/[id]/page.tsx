@@ -98,7 +98,12 @@ export default async function BacktestDetailPage({ params }: { params: Promise<{
             <div className="rounded-lg border border-border/60 bg-background/50 p-3">
               <div className="text-gray-400">Excess t-stat / p-value</div>
               <div className="mt-1 font-mono text-base font-bold text-white">
-                {formatCell(formatRatio(stats.tStat))} / {formatCell(stats.pValue)}
+                {formatCell(formatRatio(stats.tStat))} /{" "}
+                {(() => {
+                  const p = stats.pValue !== null && stats.pValue !== undefined ? Number(stats.pValue) : NaN;
+                  if (!Number.isFinite(p)) return formatCell(null);
+                  return p < 0.001 ? "<0.001" : p.toFixed(3);
+                })()}
               </div>
               <div className="text-[10px] text-gray-500">{stats.observations} daily observations</div>
             </div>

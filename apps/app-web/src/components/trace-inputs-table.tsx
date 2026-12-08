@@ -18,13 +18,16 @@ export function TraceInputsTable({
   nodeValues,
   lineageResultId = null,
   lineageInputs = [],
+  mode,
 }: {
   nodeValues: readonly TraceNodeValue[];
   lineageResultId?: string | null;
   lineageInputs?: readonly TraceLineageInput[];
+  mode?: "lineage" | "nodes";
 }) {
+  const resolvedMode: "lineage" | "nodes" = mode ?? (lineageInputs.length > 0 ? "lineage" : "nodes");
   const rows: TraceLineageInput[] =
-    lineageInputs.length > 0
+    resolvedMode === "lineage"
       ? [...lineageInputs]
       : nodeValues.map((n) => ({
           key: n.node_key,
@@ -36,15 +39,17 @@ export function TraceInputsTable({
         }));
   return (
     <>
-      <p className="mt-1 text-xs text-gray-500">{`Core result: ${lineageResultId ?? NR}.`}</p>
+      {resolvedMode === "lineage" && (
+        <p className="mt-1 text-xs text-gray-500">{`Core result: ${lineageResultId ?? NR}.`}</p>
+      )}
       <table className="mt-2 w-full text-left text-xs" data-testid="trace-inputs">
         <thead className="text-gray-500">
           <tr>
             <th className="pr-4 font-normal">Input</th>
             <th className="pr-4 font-normal">Value</th>
             <th className="pr-4 font-normal">Period</th>
-            <th className="pr-4 font-normal">{lineageInputs.length > 0 ? "Knowable at" : "Confidence"}</th>
-            <th className="pr-4 font-normal">{lineageInputs.length > 0 ? "Accession" : "Availability"}</th>
+            <th className="pr-4 font-normal">{resolvedMode === "lineage" ? "Knowable at" : "Confidence"}</th>
+            <th className="pr-4 font-normal">{resolvedMode === "lineage" ? "Accession" : "Availability"}</th>
             <th className="font-normal">Source</th>
           </tr>
         </thead>

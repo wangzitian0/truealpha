@@ -154,7 +154,10 @@ export default async function CoveragePage() {
                   {dates.slice(0, 24).map((d) => (
                     <tr key={d} className="border-t border-border">
                       <td className="py-1.5 pr-4">{d}</td>
-                      {series.map((s) => <td key={s.series_id} className="py-1.5 pr-4">{formatCell(valueOf.get(`${d}|${s.series_id}`) ?? null)}</td>)}
+                      {series.map((s) => {
+                        const raw = valueOf.get(`${d}|${s.series_id}`) ?? null;
+                        return <td key={s.series_id} className="py-1.5 pr-4">{formatCell(raw ? (formatMacroValue(s.unit, raw) ?? raw) : null)}</td>;
+                      })}
                     </tr>
                   ))}
                 </DataTable>
