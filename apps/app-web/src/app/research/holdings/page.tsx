@@ -28,8 +28,8 @@ export default async function HoldingsPage() {
               <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                 <h2 className="text-lg font-semibold">{fund.fund_name}</h2>
                 <span className="text-xs text-gray-400">
-                  period {fund.report_period} · filed weight {fund.total_weight_pct}% · resolved {fund.resolved_weight_pct}% · valued {fund.valued_weight_pct}%
-                  {fund.weighted_gap ? ` · weighted gap (${valuationBasisLabel(fund.weighted_gap_basis)}) ${fund.weighted_gap}` : ""}
+                  period {fund.report_period} · filed weight {formatCell(formatRatio(fund.total_weight_pct))}% · resolved {formatCell(formatRatio(fund.resolved_weight_pct))}% · valued {formatCell(formatRatio(fund.valued_weight_pct))}%
+                  {fund.weighted_gap ? ` · weighted gap (${valuationBasisLabel(fund.weighted_gap_basis)}) ${formatCell(formatRatio(fund.weighted_gap))}` : ""}
                   {fund.virtual_revenue ? ` · virtual rev ${formatUsdMagnitude(fund.virtual_revenue)}` : ""}
                   {fund.virtual_gross_profit ? ` · virtual GP ${formatUsdMagnitude(fund.virtual_gross_profit)}` : ""}
                   {fund.virtual_employees ? ` · virtual emp ${formatNumberMagnitude(fund.virtual_employees)}` : ""}

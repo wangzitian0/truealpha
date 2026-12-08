@@ -13,7 +13,14 @@ function millions(value: string): string {
   return Number.isFinite(n) ? `${(n / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 0 })}` : "—";
 }
 
-export default async function ThemesPage() {
+const THEMES_PAGE_SIZE = 20;
+
+export default async function ThemesPage(
+  props?: { searchParams?: Promise<{ page?: string }> },
+) {
+  const sp = props?.searchParams ? await props.searchParams : {};
+  const parsedPage = Number.parseInt(sp?.page ?? "1", 10);
+  const currentPage = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
   const { data, error } = await loadAuthed("/research/themes", (opts) => api.getThemes(opts));
   const groups = data?.groups ?? [];
   const unvisitedCount = Number(data?.unvisited_count ?? 0);
@@ -34,7 +41,13 @@ export default async function ThemesPage() {
       {groups.length === 0 && !error ? (
         <p className="text-sm text-gray-400">No theme purity materialized yet.</p>
       ) : (
-        groups.map((group) => (
+        groups.map((group) => {
+          const allRows = group.rows ?? [];
+          const totalPages = Math.max(1, Math.ceil(allRows.length / THEMES_PAGE_SIZE));
+          const safePage = Math.min(currentPage, totalPages);
+          const start = (safePage - 1) * THEMES_PAGE_SIZE;
+          const visibleRows = allRows.slice(start, start + THEMES_PAGE_SIZE);
+          return (
           <div key={group.theme_id} className="space-y-3">
             <div>
               <h2 className="text-lg font-semibold">{group.theme}</h2>
@@ -43,9 +56,9 @@ export default async function ThemesPage() {
               </p>
             </div>
             <ResearchTable caption={`Issuers ranked by ${group.theme}`} headers={headers}>
-              {(group.rows ?? []).map((row, index) => (
+              {visibleRows.map((row, index) => (
                 <tr key={row.issuer_id} className="border-t border-border">
-                  <td className="px-4 py-3">{row.theme_share === null ? "—" : index + 1}</td>
+                  <td className="px-4 py-3">{row.theme_share === null ? "—" : start + index + 1}</td>
                   <th scope="row" className="px-4 py-3 font-medium">
                     <Link href={`/research/entities/${encodeURIComponent(row.issuer_id)}`} className="text-accent hover:underline" title={row.issuer_id}>{row.label}</Link>
                   </th>
@@ -67,8 +80,18 @@ export default async function ThemesPage() {
                 </tr>
               ))}
             </ResearchTable>
+            {totalPages > 1 && (
+              <nav aria-label={`${group.theme} pagination`} className="flex items-center justify-between text-xs text-gray-400" data-testid="themes-pagination">
+                <span>Showing {start + 1}–{start + visibleRows.length} of {allRows.length} (page {safePage} / {totalPages})</span>
+                <div className="flex gap-2">
+                  {safePage > 1 && <Link href={`/research/themes?page=${safePage - 1}`} className="rounded border border-border px-2.5 py-1 hover:border-accent hover:text-white">Prev</Link>}
+                  {safePage < totalPages && <Link href={`/research/themes?page=${safePage + 1}`} className="rounded border border-border px-2.5 py-1 hover:border-accent hover:text-white">Next</Link>}
+                </div>
+              </nav>
+            )}
           </div>
-        ))
+          );
+        })
       )}
     </section>
   );
