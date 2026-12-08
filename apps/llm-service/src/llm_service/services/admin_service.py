@@ -41,6 +41,10 @@ LEDGER_COVERAGE_DAYS = 8
 _DB_HYGIENE_CACHE_TTL_SECONDS = 60.0
 _DB_HYGIENE_LOCK = threading.Lock()
 _DB_HYGIENE_CACHE: tuple[float, dict[str, Any]] | None = None
+_DATAHUB_STATS_CACHE_TTL_SECONDS = 30.0
+_DATAHUB_STATS_LOCK = threading.Lock()
+_DATAHUB_STATS_CACHE: tuple[float, DatahubStatsResponse] | None = None
+_DEFAULT_WITH_OPS_READER = with_ops_reader
 
 
 def _clear_db_hygiene_cache() -> None:
@@ -48,6 +52,13 @@ def _clear_db_hygiene_cache() -> None:
     global _DB_HYGIENE_CACHE
     with _DB_HYGIENE_LOCK:
         _DB_HYGIENE_CACHE = None
+
+
+def _clear_datahub_stats_cache() -> None:
+    """Reset the cached `get_datahub_stats` response (used in tests)."""
+    global _DATAHUB_STATS_CACHE
+    with _DATAHUB_STATS_LOCK:
+        _DATAHUB_STATS_CACHE = None
 
 
 def _aggregate_ledger_window_rows(
@@ -1192,6 +1203,17 @@ def get_ops_overview(*, database_url: str | None = None) -> OpsOverviewResponse:
 
 
 def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsResponse:
+    global _DATAHUB_STATS_CACHE
+    use_cache = database_url is None and with_ops_reader is _DEFAULT_WITH_OPS_READER
+    if use_cache:
+        now_mono = time.monotonic()
+        with _DATAHUB_STATS_LOCK:
+            if (
+                _DATAHUB_STATS_CACHE is not None
+                and now_mono - _DATAHUB_STATS_CACHE[0] < _DATAHUB_STATS_CACHE_TTL_SECONDS
+            ):
+                return _DATAHUB_STATS_CACHE[1]
+
     contract = load_environment_contract()
     sentinel_likes = [id_prefix_like(k) for k, u in contract.universes.items() if u.is_sentinel]
 
@@ -1211,7 +1233,8 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             f"select source, count(*)::int as fetches_total, "
             f"(count(*) filter (where recorded_at > now() - interval '24 hours'))::int as fetches_24h, "
             f"max(recorded_at)::text as last_fetch from raw.fetches "
-            f"group by source having {REGISTERED_RAW_SOURCE_FILTER} "
+            f"where {REGISTERED_RAW_SOURCE_FILTER} "
+            f"group by source "
             "order by max(recorded_at) desc, count(*) desc limit 12",
         )
         recent_status = _rows(
@@ -1632,7 +1655,11 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
         )
         return stats.model_copy(update={"diff": build_datahub_fact_diff(stats)})
 
-    return with_ops_reader(_q, database_url=database_url)
+    result = with_ops_reader(_q, database_url=database_url)
+    if use_cache:
+        with _DATAHUB_STATS_LOCK:
+            _DATAHUB_STATS_CACHE = (time.monotonic(), result)
+    return result
 
 
 def get_admin_settings(*, database_url: str | None = None) -> AdminSettingsResponse:

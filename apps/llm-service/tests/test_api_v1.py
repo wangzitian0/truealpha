@@ -1308,3 +1308,50 @@ def test_extract_lineage_inputs_surfaces_banking_fields_and_close_period() -> No
     assert by_key["goodwill"]["value"] == "24967000000 USD"
     assert by_key["intangible_assets_net_excluding_goodwill"]["value"] == "935000000 USD"
     assert by_key["close"]["period"] == "2026-12-07"
+
+
+def test_get_datahub_stats_ttl_cache_and_raw_source_where_pushdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    calls = 0
+    executed: list[str] = []
+
+    class _FakeCur:
+        def __init__(self) -> None:
+            self.connection = SimpleNamespace(transaction=lambda: nullcontext())
+
+        def execute(self, sql: str, _params: Any = None) -> None:
+            executed.append(" ".join(sql.split()))
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            return []
+
+        def fetchone(self) -> dict[str, Any] | None:
+            return None
+
+    def _fake_reader(fn: Any, **_kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return fn(_FakeCur())
+
+    admin_service._clear_datahub_stats_cache()
+    monkeypatch.setattr(admin_service, "_DEFAULT_WITH_OPS_READER", _fake_reader)
+    monkeypatch.setattr(admin_service, "with_ops_reader", _fake_reader)
+    monkeypatch.setattr(admin_service, "read_backup_status", lambda *_a, **_k: {})
+
+    try:
+        first = admin_service.get_datahub_stats()
+        second = admin_service.get_datahub_stats()
+        assert first is second
+        assert calls == 1
+        assert any(
+            "from raw.fetches where not (source ~" in sql.lower() and "group by source" in sql.lower()
+            for sql in executed
+        )
+
+        # Explicit database_url bypasses cache cleanly
+        admin_service.get_datahub_stats(database_url="postgresql://explicit")
+        assert calls == 2
+    finally:
+        admin_service._clear_datahub_stats_cache()
