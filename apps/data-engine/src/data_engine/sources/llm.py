@@ -1175,20 +1175,13 @@ def identify_supply_chain_partners(
     return SupplyChainExtraction(partners=partners, invocation=inv)
 
 
-XHS_CARD_RESPONSE_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {"html": {"type": "string"}},
-    "required": ["html"],
-}
-
 XHS_CARD_TASK = ModelTask(
     prompt_version=XHS_CARD_PROMPT_VERSION,
-    instructions=(
-        f'{XHS_CARD_INSTRUCTIONS}\nRespond ONLY with a JSON object of shape `{{"html": "<!DOCTYPE html>...</html>"}}`.'
-    ),
-    response_schema=XHS_CARD_RESPONSE_SCHEMA,
+    instructions=XHS_CARD_INSTRUCTIONS,
+    response_schema={"type": "string"},
     max_tokens=8_192,
-    timeout_seconds=90,
+    timeout_seconds=120,
+    wire_format="text",
 )
 
 

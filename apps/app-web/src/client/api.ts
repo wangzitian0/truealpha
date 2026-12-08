@@ -34,6 +34,8 @@ export type CreateDocumentResponse = Schemas["CreateDocumentResponse"];
 export type DeleteDocumentResponse = Schemas["DeleteDocumentResponse"];
 export type CardExportRequest = Schemas["CardExportRequest"];
 export type CardExportResponse = Schemas["CardExportResponse"];
+export type ResearchCardSummary = Schemas["ResearchCardSummaryDto"];
+export type ResearchCardListResponse = Schemas["ResearchCardListResponse"];
 export type OpsOverviewResponse = Schemas["OpsOverviewResponse"];
 export type DatahubStatsResponse = Schemas["DatahubStatsResponse"];
 export type AdminSettingsResponse = Schemas["AdminSettingsResponse"];
@@ -130,6 +132,8 @@ export const api = {
     apiRequest<EntityDetailResponse>(`${apiRoute("/api/v1/entities/{issuer_id}", { issuer_id: issuerId })}${qs({ convention })}`, opts),
   getLibraryReport: (params?: { report_kind?: string; target_entity_ids?: string | readonly string[]; cutoff_at?: string; format?: "json" | "markdown" }, opts?: RequestOpts) =>
     apiRequest<LibraryReportResponse>(`${apiRoute("/api/v1/library/reports")}${qs(params ?? {})}`, opts),
+  listCards: (params?: { card_kind?: string; universe?: string; limit?: number; offset?: number }, opts?: RequestOpts) =>
+    apiRequest<ResearchCardListResponse>(`${apiRoute("/api/v1/library/cards")}${qs(params ?? {})}`, opts),
   exportCard: (body: CardExportRequest, opts?: RequestOpts) => json<CardExportResponse>(apiRoute("/api/v1/library/cards/export"), body, opts),
   listDocuments: (params?: { limit?: number; before_created_at?: string; before_document_id?: string }, opts?: RequestOpts) =>
     apiRequest<DocumentListResponse>(`${apiRoute("/api/v1/library/documents")}${qs(params ?? {})}`, opts),

@@ -641,7 +641,7 @@ def run_question_coverage(context: dg.OpExecutionContext, config: StandardBackfi
     from data_engine.datahub import confidence_report as _confidence_report
     from data_engine.datahub.oracle_outcomes import record_oracle_outcomes_safely
     from data_engine.datahub.question_coverage import NO_HEAD_SUMMARY, compile_report, persist, summary_line
-    from data_engine.datahub.research_card_artifacts import materialize_head_research_cards
+    from data_engine.datahub.research_card_artifacts import fallback_existing_count, materialize_head_research_cards
 
     if (
         early := _downstream_canonical_op(
@@ -700,6 +700,7 @@ def run_question_coverage(context: dg.OpExecutionContext, config: StandardBackfi
             return compiled
 
         card_counts = _cards()
+        fallback_cards = int(_try("fallback_card_count skipped", lambda: fallback_existing_count(connection)) or 0)
         conf_report = _try("confidence_report refresh skipped", _conf)
         connection.commit()
         if conf_report is not None:
@@ -726,16 +727,21 @@ def run_question_coverage(context: dg.OpExecutionContext, config: StandardBackfi
             s = int(card_counts.get("skipped_existing", 0))
             f = int(card_counts.get("failed", 0))
             attempted = w + f
+            fallback_note = f", legacy_fallback={fallback_cards}" if fallback_cards > 0 else ""
             if f > 0 and w == 0:
                 outcome.failed = True
-                card_note = f"; research_card_materialization written=0, model_glm={m}, skipped={s}, failed={f}"
+                card_note = (
+                    f"; research_card_materialization written=0, model_glm={m}, skipped={s}, failed={f}{fallback_note}"
+                )
             elif attempted > 0 and (f / attempted) > XHS_CARD_FAILURE_RATE_CEILING:
                 outcome.failed = True
                 card_note = (
                     f"; research_card_materialization failure rate {f}/{attempted} "
                     f"({f * 100.0 / attempted:.1f}% > {XHS_CARD_FAILURE_RATE_CEILING * 100.0:.1f}%), "
-                    f"written={w}, model_glm={m}, skipped={s}"
+                    f"written={w}, model_glm={m}, skipped={s}{fallback_note}"
                 )
+            elif fallback_cards > 0:
+                card_note = f"; research_card_legacy_fallback={fallback_cards}"
         suffix = (
             f" ({zero_failure})"
             if zero_failure is not None

@@ -56,6 +56,7 @@ _TOOL_POLICIES: dict[str, _ToolPolicy] = {
     "entities_analyst_ratings": _ToolPolicy(read_only=True, requires_admin=False),
     "entities_detail": _ToolPolicy(read_only=True, requires_admin=False),
     "library_report": _ToolPolicy(read_only=True, requires_admin=False),
+    "library_cards_list": _ToolPolicy(read_only=True, requires_admin=False),
     "library_card_export": _ToolPolicy(read_only=True, requires_admin=False),
     "library_documents_list": _ToolPolicy(read_only=True, requires_admin=False),
     "library_document_create": _ToolPolicy(read_only=False, requires_admin=False),

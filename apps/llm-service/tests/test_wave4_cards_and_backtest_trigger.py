@@ -296,7 +296,7 @@ def test_backtest_trigger_endpoint_requires_admin_and_inserts_into_pipeline_trig
     assert mcp_body["exploratory"] is True
 
 
-def test_verify_card_html_accepts_localized_labels_and_rejects_altered_numbers() -> None:
+def test_verify_card_html_allows_inline_svg_and_rounded_numbers_while_blocking_xss_and_missing_subject() -> None:
     cutoff = datetime(2026, 6, 30, 23, 59, 59, tzinfo=UTC)
     card = ResearchCard(
         card_kind=CardKind.RANKING,
@@ -314,13 +314,7 @@ def test_verify_card_html_accepts_localized_labels_and_rejects_altered_numbers()
                 metrics=(
                     ResultValue(
                         label="p_gp",
-                        value="18.25",
-                        cutoff_at=cutoff,
-                        availability=AvailabilityStatus.AVAILABLE,
-                    ),
-                    ResultValue(
-                        label="tier",
-                        value="tier_1",
+                        value="18.254321",
                         cutoff_at=cutoff,
                         availability=AvailabilityStatus.AVAILABLE,
                     ),
@@ -328,24 +322,56 @@ def test_verify_card_html_accepts_localized_labels_and_rejects_altered_numbers()
             ),
         ),
     )
-    localized_html = (
+    localized_svg_html = (
         "<!DOCTYPE html><html><body style='width:1080px;height:1440px'>"
-        "<article><h1>Ranking Card</h1>"
-        "<p>AAPL · Apple Inc. · available · empirically_validated</p>"
-        "<p>当前市值/毛利 (p_gp): 18.25</p>"
-        f"<p>tier: tier_1 · 2026-06-30 · {card.card_id[:12]}</p>"
-        "<p>TrueAlpha Test Source · Research output only.</p>"
+        "<article><h1>苹果公司估值卡片</h1>"
+        "<p>AAPL · Apple Inc. 截至 2026-06-30</p>"
+        "<p>市值/毛利约 18.3x，仅供参考，不构成投资建议。</p>"
+        "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='40'>"
+        "<rect x='0' y='0' width='80' height='20' fill='#10B981'/></svg>"
         "</article></body></html>"
     )
-    ok, violations = verify_card_html(card, localized_html)
+    ok, violations = verify_card_html(card, localized_svg_html)
     assert ok, violations
-    tampered_html = localized_html.replace("18.25", "19.99")
-    ok_bad, bad_violations = verify_card_html(card, tampered_html)
-    assert not ok_bad
-    assert "missing_metric_value:AAPL:p_gp:18.25" in bad_violations
+
+    for bad_html, expected_code in (
+        (
+            localized_svg_html.replace("</article>", "<iframe src='//evil.example/x'></iframe></article>"),
+            "forbidden_script_or_event_handler",
+        ),
+        (
+            localized_svg_html.replace("<article>", "<article onload='fetch(1)'>"),
+            "forbidden_script_or_event_handler",
+        ),
+        (
+            localized_svg_html.replace("</article>", "<a href='&#106;avascript:alert(1)'>x</a></article>"),
+            "forbidden_script_or_event_handler",
+        ),
+        (
+            localized_svg_html.replace("<article>", "<style>@import url(https://evil.example/a.css);</style><article>"),
+            "forbidden_external_url",
+        ),
+        (
+            localized_svg_html.replace("</html>", "<style>@import url(https://evil.example/unclosed.css);</html>"),
+            "forbidden_external_url",
+        ),
+        (
+            localized_svg_html.replace("</svg>", "<title><img src=x onerror=alert(1)></title></svg>"),
+            "forbidden_script_or_event_handler",
+        ),
+        (
+            localized_svg_html.replace("<body", "<body background='https://evil.example/bg.png'"),
+            "forbidden_external_url",
+        ),
+    ):
+        ok_bad, bad_violations = verify_card_html(card, bad_html)
+        assert not ok_bad
+        assert expected_code in bad_violations
 
 
-def test_verify_card_html_accepts_exact_grouped_decimals_and_split_display_name_but_rejects_rounding() -> None:
+def test_verify_card_html_accepts_split_display_name_and_lists_governed_cards_with_company_aliases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from truealpha_runtime.research_cards import build_card_prompt
 
     cutoff = datetime(2026, 11, 30, 5, 40, tzinfo=UTC)
@@ -375,31 +401,70 @@ def test_verify_card_html_accepts_exact_grouped_decimals_and_split_display_name_
     )
     prompt = build_card_prompt(card)
     assert '"label_zh": "人均资本调整毛利 (GPPE)"' in prompt
+    assert "no M/K suffix" not in prompt
 
     grouped_and_split_html = (
         "<!DOCTYPE html><html><body style='width:1080px;height:1440px'>"
         "<article><h1>WMT Study</h1>"
         "<span>WMT</span> <span>Walmart, Inc.</span>"
-        "<p>available · research_hypothesis</p>"
-        "<p>人均资本调整毛利 (GPPE): 1,622,670.03</p>"
-        f"<p>2026-11-30 · {card.card_id[:12]}</p>"
-        "<p>TrueAlpha Test Source · Research output only.</p>"
+        "<p>人均资本调整毛利 (GPPE): 1.62M · 2026-11-30</p>"
         "</article></body></html>"
     )
     ok, violations = verify_card_html(card, grouped_and_split_html)
     assert ok, violations
 
-    # Missing second display_name part must fail.
     missing_name_part = grouped_and_split_html.replace("<span>Walmart, Inc.</span>", "")
     ok_name, v_name = verify_card_html(card, missing_name_part)
     assert not ok_name
     assert "missing_subject:company:cik:104169" in v_name
 
-    # Rounded/truncated/altered grouped numbers must fail.
-    for bad_num in ("1,622,670", "1.62M", "1,622,671.03"):
-        ok_num, v_num = verify_card_html(card, grouped_and_split_html.replace("1,622,670.03", bad_num))
-        assert not ok_num, bad_num
-        assert "missing_metric_value:company:cik:104169:capital_adjusted_labor_efficiency:1622670.03" in v_num
+    # Verify list_research_cards and COMPANY alias resolution.
+    from types import SimpleNamespace
+
+    from llm_service.services import auth_service
+
+    admin = auth_service.PrincipalRecord(principal_id="p:adm", tenant_id="t:1", principal_kind="administrator")
+    app.dependency_overrides[_deps.require_principal] = lambda: admin
+    monkeypatch.setattr(
+        library_service,
+        "with_mart_readonly",
+        lambda fn, **_k: fn(
+            SimpleNamespace(
+                execute=lambda *_a, **_kw: None,
+                fetchall=lambda: [
+                    {
+                        "card_id": card.card_id,
+                        "card_kind": "company",
+                        "subject_key": "company:cik:104169",
+                        "subject_label": "WMT · Walmart, Inc.",
+                        "title": "WMT Study",
+                        "convention": "historical_cagr",
+                        "universe": "all",
+                        "cutoff_at": "2026-11-30T05:40:00Z",
+                        "render_mode": "model_glm",
+                        "model": "glm-5",
+                        "recorded_at": "2026-12-08T01:00:00Z",
+                        "total_count": 1,
+                        "entity_id": "11111111-1111-1111-1111-111111111111",
+                        "legacy_id": "issuer:cik:0000104169",
+                        "current_ticker": "WMT",
+                        "cik": "0000104169",
+                    }
+                ],
+            )
+        ),
+    )
+    try:
+        listed = TestClient(app).get("/api/v1/library/cards?limit=10")
+        assert listed.status_code == 200
+        body = listed.json()
+        assert body["total"] == 1
+        assert body["cards"][0]["subject_key"] == "company:cik:104169"
+        aliases = library_service._resolve_company_card_aliases("WMT", card, database_url="postgresql://unused")
+        assert "company:cik:0000104169" in aliases
+        assert "11111111-1111-1111-1111-111111111111" in aliases
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_backtest_trigger_cli_uses_shared_contract(

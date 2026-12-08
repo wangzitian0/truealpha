@@ -194,6 +194,21 @@ def _materialize_card_list(
     }
 
 
+def fallback_existing_count(connection: Connection[Any]) -> int:
+    """Count legacy deterministic_fallback artifacts still residing in `mart.research_card_artifacts`."""
+    if not hasattr(connection, "execute"):
+        return 0
+    try:
+        row = connection.execute(
+            "select count(*)::int from mart.research_card_artifacts where render_mode = 'deterministic_fallback'"
+        ).fetchone()
+    except Exception:  # noqa: BLE001
+        return 0
+    if row is None:
+        return 0
+    return int(row[0] if isinstance(row, tuple) else row.get("count", 0))
+
+
 def _single_card_report_spec(
     card_kind: CardKind,
     subject_key: str,

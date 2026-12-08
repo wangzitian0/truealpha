@@ -218,6 +218,7 @@ async def test_cf2_mcp_tool_policy_completeness_and_zero_write_readonly_tier(
                 "cutoff_at": datetime(2026, 6, 30, tzinfo=UTC).isoformat(),
             }
         },
+        "library_cards_list": {},
         "library_card_export": {
             "request": {
                 "report_kind": "theme_ranking",

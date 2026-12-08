@@ -22,6 +22,7 @@ from llm_service.services.library_service import (
     DocumentDetailResponse,
     DocumentListResponse,
     LibraryReportResponse,
+    ResearchCardListResponse,
 )
 from llm_service.services.panel_service import MacroPanelResponse, PanelCoverageResponse, UniverseOverviewResponse
 from llm_service.services.strategy_service import BacktestDetailResponse, BacktestRunsResponse, RankingsResponse
@@ -72,6 +73,7 @@ def test_cf3_rest_and_mcp_share_typed_response_models() -> None:
         "entities_trace": TraceResponse,
         "entities_detail": EntityDetailResponse,
         "library_report": LibraryReportResponse,
+        "library_cards_list": ResearchCardListResponse,
         "library_documents_list": DocumentListResponse,
         "library_document_create": CreateDocumentResponse,
         "library_document_detail": DocumentDetailResponse,
