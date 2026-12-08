@@ -52,6 +52,14 @@ where s.run_id = %(run_id)s
   and v.source_record_id like 'companyfacts:CIK%%'
 """
 
+_ALL_SNAPSHOT_MEMBERS_SQL = """
+select distinct m.issuer_id
+from staging.core_snapshots s
+join staging.core_snapshot_members m using (snapshot_id)
+where s.run_id = %(run_id)s
+order by m.issuer_id
+"""
+
 _SINGLE_SEGMENT_MARKER = "single_segment_statement="
 _SINGLE_SEGMENT_RULES = "rule:single-segment:"
 NO_DESCRIPTION = "no_description"
@@ -150,6 +158,12 @@ def governed_members(connection: Connection[Any], *, run_id: str) -> dict[int, s
         if digits.isdigit():
             claims.setdefault(int(digits), set()).add(str(issuer_id))
     return {cik: next(iter(issuers)) for cik, issuers in claims.items() if len(issuers) == 1}
+
+
+def _snapshot_member_ids(connection: Connection[Any], *, run_id: str) -> tuple[str, ...]:
+    """Return every distinct issuer_id in the governed capture snapshot."""
+    rows = connection.execute(_ALL_SNAPSHOT_MEMBERS_SQL, {"run_id": run_id}).fetchall()
+    return tuple(str(row[0]) for row in rows if row and row[0])
 
 
 def _descriptions_for(parts: list[tuple[str, Decimal]], evidence_ref: str) -> tuple[str, ...]:
@@ -369,7 +383,9 @@ def materialize_theme_purity(
             computed.append((partition, definition, subject_id, purity, extractor))
         if checkpoint is not None:
             checkpoint()
+    written_subjects: set[str] = set()
     for partition, definition, subject_id, purity, extractor in computed:
+        written_subjects.add(subject_id)
         availability, evidence = _status_dimensions(purity, definition)
         connection.execute(
             _INSERT_SQL,
@@ -398,6 +414,36 @@ def materialize_theme_purity(
                 evidence.value,
             ),
         )
+    all_members = set(_snapshot_member_ids(connection, run_id=run_id)) | set(members.values())
+    for subject_id in sorted(all_members - written_subjects):
+        for definition in themes:
+            connection.execute(
+                _INSERT_SQL,
+                (
+                    run_id,
+                    subject_id,
+                    None,
+                    definition.theme_id,
+                    definition.theme,
+                    definition.factor_version,
+                    definition.content_sha256,
+                    cutoff,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    0,
+                    Decimal("0"),
+                    ["no_segment_partition"],
+                    "lane:unvisited:v1",
+                    AvailabilityStatus.UNAVAILABLE.value,
+                    InputEvidenceStatus.DEGRADED.value,
+                ),
+            )
     return tuple(purity for *_, purity, _extractor in computed)
 
 

@@ -264,3 +264,45 @@ def test_unknown_stock_logs_warning_and_records_world_absence_without_failure(ca
     assert row["reason_codes"] == ["fetch_error:MoomooSymbolNotFoundError"]
     assert any(r.levelno == logging.WARNING and "WBD" in r.message for r in caplog.records)
     assert not any(r.levelno >= logging.ERROR for r in caplog.records)
+
+
+def test_analyst_uid_fallback_and_nested_institution_extraction() -> None:
+    """Use Moomoo `analyst_uid` over display name and parse nested `institution_info` (#2012)."""
+    from data_engine.datahub.analyst_ratings import parse_rating_summary
+
+    as_of = datetime(2026, 12, 8, tzinfo=UTC)
+    payload = {
+        "analyst_rating_summary_list": [
+            {
+                "analyst_info": {
+                    "analyst_uid": "uid-1",
+                    "analyst_name": "Jane Doe",
+                    "institution_info": {"institution_name": "Nested Bank"},
+                    "success_rate": 72,
+                },
+                "rating_item_list": [{"recommendation_date_str": "2026-01-05", "rating": 5, "target_price": 200}],
+            },
+            {
+                "analyst_info": {"analyst_uid": "uid-2", "analyst_name": "John Smith", "success_rate": 65},
+                "institution_info": {"org_name": "Top-Level Firm"},
+                "rating_item_list": [{"recommendation_date_str": "2026-01-05", "rating": 4, "target_price": 180}],
+            },
+            {
+                "analyst_info": {"analyst_uid": "uid-3", "analyst_name": "Solo Analyst", "success_rate": 50},
+                "rating_item_list": [{"recommendation_date_str": "2026-01-05", "rating": 3}],
+            },
+        ]
+    }
+    parsed = parse_rating_summary(payload, as_of=as_of)
+    assert [p.analyst_id for p in parsed] == ["uid-1", "uid-2", "uid-3"]
+
+    closes = [(date(2026, 1, 5), Decimal("100")), (date(2026, 4, 3), Decimal("120"))]
+    score = compute_matured_track_record(payload, closes=closes, entity_id="issuer:cik:0000320193", as_of=as_of)
+    assert score is not None
+
+    summaries = compute_per_analyst_summaries(payload, closes=closes, as_of=as_of)
+    by_id = {s["analyst_id"]: s for s in summaries}
+    assert by_id["uid-1"]["analyst_name"] == "Jane Doe"
+    assert by_id["uid-1"]["institution"] == "Nested Bank"
+    assert by_id["uid-2"]["institution"] == "Top-Level Firm"
+    assert by_id["uid-3"]["institution"] is None
