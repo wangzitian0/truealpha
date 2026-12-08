@@ -41,32 +41,23 @@ LEDGER_COVERAGE_DAYS = 8
 _DB_HYGIENE_CACHE_TTL_SECONDS = 60.0
 _DB_HYGIENE_LOCK = threading.Lock()
 _DB_HYGIENE_CACHE: tuple[float, dict[str, Any]] | None = None
-_DATAHUB_STATS_CACHE_TTL_SECONDS = 60.0
+_DATAHUB_STATS_CACHE_TTL_SECONDS = 30.0
+_DATAHUB_STATS_STALE_MAX_SECONDS = 600.0
 _DATAHUB_STATS_LOCK = threading.Lock()
 _DATAHUB_STATS_CACHE: tuple[float, tuple[Any, ...], DatahubStatsResponse] | None = None
 _DEFAULT_WITH_OPS_READER = with_ops_reader
 _DATAHUB_WATERMARK_COLS = (
-    "raw_max",
-    "ledger_max",
-    "model_max",
     "health_max",
     "inv_max",
     "oracle_max",
-    "capture_max",
-    "conf_max",
-    "qcov_max",
+    "pointer_count",
 )
 _DATAHUB_WATERMARK_SQL = """
 select
-  case when to_regclass('raw.fetches') is not null then (select max(id) from raw.fetches) end as raw_max,
-  case when to_regclass('staging.api_call_ledger') is not null then (select max(id) from staging.api_call_ledger) end as ledger_max,
-  case when to_regclass('staging.model_invocations') is not null then (select max(id) from staging.model_invocations) end as model_max,
   case when to_regclass('staging.ingestion_health_log') is not null then (select max(id) from staging.ingestion_health_log) end as health_max,
   case when to_regclass('ops.output_invariant_results') is not null then (select max(result_id) from ops.output_invariant_results) end as inv_max,
   case when to_regclass('mart.oracle_outcomes') is not null then (select max(outcome_id) from mart.oracle_outcomes) end as oracle_max,
-  case when to_regclass('ops.capture_status') is not null then (select max(cutoff)::text from ops.capture_status) end as capture_max,
-  case when to_regclass('mart.datahub_confidence_report') is not null then (select max(created_at)::text from mart.datahub_confidence_report) end as conf_max,
-  case when to_regclass('mart.question_coverage_report') is not null then (select max(created_at)::text from mart.question_coverage_report) end as qcov_max
+  case when to_regclass('mart.current_pointer') is not null then (select count(*)::bigint from mart.current_pointer) end as pointer_count
 """
 
 
@@ -240,21 +231,24 @@ CONFIDENCE_REPORT_SQL = """
   from latest
 """.replace("__HIGH_FROM__", str(_HIGH_CONFIDENCE_FROM)).replace("__MEDIUM_FROM__", str(_MEDIUM_CONFIDENCE_FROM))
 ORACLE_OUTCOMES_SQL = """
-  with deduped as (
+  with served_runs as (
+    select distinct h.universe_id, coalesce(h.run_id, h.head_run_id) as run_id
+    from mart.served_head h
+    where coalesce(h.run_id, h.head_run_id) is not null
+  ),
+  deduped as (
     select distinct on (
-      h.universe_id,
+      sr.universe_id,
       o.oracle_kind,
       o.period,
-      coalesce(o.observation_id::text, o.outcome_id::text),
       o.subject_id,
       o.field
     )
-      h.universe_id, o.field, o.result, o.reason, o.compared_at
-    from mart.served_head h
-    join mart.oracle_outcomes o on o.run_id = coalesce(h.run_id, h.head_run_id)
-    order by h.universe_id, o.oracle_kind, o.period,
-             coalesce(o.observation_id::text, o.outcome_id::text),
-             o.subject_id, o.field, o.compared_at desc, o.recorded_at desc, o.outcome_id desc
+      sr.universe_id, o.field, o.result, o.reason, o.compared_at
+    from served_runs sr
+    join mart.oracle_outcomes o on o.run_id = sr.run_id
+    order by sr.universe_id, o.oracle_kind, o.period, o.subject_id, o.field,
+             o.compared_at desc, o.recorded_at desc, o.outcome_id desc
   )
   select universe_id, field,
     (count(*) filter (where result in ('agree', 'disagree')))::int as compared,
@@ -269,8 +263,13 @@ ORACLE_OUTCOMES_SQL = """
 """
 
 ORACLE_DISAGREEMENTS_SQL = """
-  select distinct on (h.universe_id, o.oracle_kind, o.period, o.subject_id, o.field)
-    h.universe_id,
+  with served_runs as (
+    select distinct h.universe_id, coalesce(h.run_id, h.head_run_id) as run_id
+    from mart.served_head h
+    where coalesce(h.run_id, h.head_run_id) is not null
+  )
+  select distinct on (sr.universe_id, o.oracle_kind, o.period, o.subject_id, o.field)
+    sr.universe_id,
     o.subject_id,
     o.field,
     o.period,
@@ -282,10 +281,10 @@ ORACLE_DISAGREEMENTS_SQL = """
     o.tolerance::text as tolerance,
     o.reason,
     to_char(o.compared_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as compared_at
-  from mart.served_head h
-  join mart.oracle_outcomes o on o.run_id = coalesce(h.run_id, h.head_run_id)
+  from served_runs sr
+  join mart.oracle_outcomes o on o.run_id = sr.run_id
   where o.result = 'disagree'
-  order by h.universe_id, o.oracle_kind, o.period, o.subject_id, o.field,
+  order by sr.universe_id, o.oracle_kind, o.period, o.subject_id, o.field,
            o.compared_at desc, o.recorded_at desc, o.outcome_id desc
   limit 100
 """
@@ -831,7 +830,11 @@ def _optional_rows(
     params: tuple[Any, ...] = (),
     *,
     table_check: str | None = None,
+    label: str | None = None,
+    timings: dict[str, float] | None = None,
+    degraded: list[str] | None = None,
 ) -> list[dict[str, Any]]:
+    t0 = time.perf_counter()
     try:
         with cur.connection.transaction():
             if table_check:
@@ -844,9 +847,21 @@ def _optional_rows(
                 cur.execute(sql, params)
             else:
                 cur.execute(sql)
-            return [dict(r) for r in cur.fetchall()]
-    except (psycopg.errors.UndefinedTable, psycopg.errors.InsufficientPrivilege) as exc:
-        logger.warning("optional query failed (%s): %s", table_check or "query", exc)
+            rows = [dict(r) for r in cur.fetchall()]
+            if timings is not None and label:
+                timings[label] = round((time.perf_counter() - t0) * 1000.0, 1)
+            return rows
+    except (
+        psycopg.errors.UndefinedTable,
+        psycopg.errors.InsufficientPrivilege,
+        psycopg.errors.QueryCanceled,
+    ) as exc:
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        if timings is not None and label:
+            timings[label] = elapsed_ms
+        if degraded is not None and label and isinstance(exc, psycopg.errors.QueryCanceled):
+            degraded.append(label)
+        logger.warning("optional query failed (%s, %.1fms): %s", label or table_check or "query", elapsed_ms, exc)
         return []
 
 
@@ -1242,13 +1257,19 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
     use_cache = database_url is None and with_ops_reader is _DEFAULT_WITH_OPS_READER
     contract = load_environment_contract()
     sentinel_likes = [id_prefix_like(k) for k, u in contract.universes.items() if u.is_sentinel]
-
-    def _rows(cur: Any, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-        cur.execute(sql, params)
-        return [dict(r) for r in cur.fetchall()]
+    stale_fallback: DatahubStatsResponse | None = None
+    if use_cache:
+        now_entry = time.monotonic()
+        with _DATAHUB_STATS_LOCK:
+            if (
+                _DATAHUB_STATS_CACHE is not None
+                and now_entry - _DATAHUB_STATS_CACHE[0] < _DATAHUB_STATS_STALE_MAX_SECONDS
+            ):
+                stale_fallback = _DATAHUB_STATS_CACHE[2]
 
     def _q(cur: Any) -> DatahubStatsResponse:
         global _DATAHUB_STATS_CACHE
+        req_t0 = time.perf_counter()
         watermark = _datahub_watermark(cur) if use_cache else None
         if watermark is not None:
             now_mono = time.monotonic()
@@ -1258,14 +1279,26 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                     and _DATAHUB_STATS_CACHE[1] == watermark
                     and now_mono - _DATAHUB_STATS_CACHE[0] < _DATAHUB_STATS_CACHE_TTL_SECONDS
                 ):
+                    logger.info(
+                        "datahub_stats cache=hit total_ms=%.1f",
+                        (time.perf_counter() - req_t0) * 1000.0,
+                    )
                     return _DATAHUB_STATS_CACHE[2]
-        env_rows = _optional_rows(cur, "select environment from mart.environment_identity limit 1")
+        timings: dict[str, float] = {}
+        degraded: list[str] = []
+        env_rows = _optional_rows(
+            cur,
+            "select environment from mart.environment_identity limit 1",
+            label="env_identity",
+            timings=timings,
+            degraded=degraded,
+        )
         env_name = (
             str(env_rows[0]["environment"]) if env_rows and env_rows[0].get("environment") else settings.environment
         )
         normalized_env = contract.normalize_environment(env_name)
 
-        sources = _rows(
+        sources = _optional_rows(
             cur,
             f"""
             with recursive distinct_sources as (
@@ -1289,34 +1322,73 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                    agg.last_fetch_ts::text as last_fetch
             from filtered_sources s
             cross join lateral (
-              select count(*)::int as fetches_total,
-                     (count(*) filter (where f.recorded_at > now() - interval '24 hours'))::int as fetches_24h,
-                     max(f.recorded_at) as last_fetch_ts
-              from raw.fetches f
-              where f.source = s.source
+              select (select count(*)::int from raw.fetches f where f.source = s.source) as fetches_total,
+                     (select count(*)::int from raw.fetches f where f.source = s.source and f.recorded_at > now() - interval '24 hours') as fetches_24h,
+                     (select f.recorded_at from raw.fetches f where f.source = s.source order by f.recorded_at desc limit 1) as last_fetch_ts
             ) agg
             order by agg.last_fetch_ts desc nulls last, agg.fetches_total desc
             limit 12
             """,
+            label="sources",
+            timings=timings,
+            degraded=degraded,
         )
-        recent_status = _rows(
+        if "sources" in degraded:
+            sources = _optional_rows(
+                cur,
+                f"""
+                with recursive distinct_sources as (
+                  (select source from raw.fetches order by source asc limit 1)
+                  union all
+                  select (
+                    select f.source from raw.fetches f
+                    where f.source > d.source
+                    order by f.source asc limit 1
+                  )
+                  from distinct_sources d
+                  where d.source is not null
+                ),
+                filtered_sources as (
+                  select source from distinct_sources
+                  where source is not null and {REGISTERED_RAW_SOURCE_FILTER}
+                )
+                select s.source,
+                       null::int as fetches_total,
+                       (select count(*)::int from raw.fetches f where f.source = s.source and f.recorded_at > now() - interval '24 hours') as fetches_24h,
+                       (select f.recorded_at from raw.fetches f where f.source = s.source order by f.recorded_at desc limit 1)::text as last_fetch
+                from filtered_sources s
+                order by last_fetch desc nulls last, fetches_24h desc
+                limit 12
+                """,
+                label="sources_fast",
+                timings=timings,
+                degraded=degraded,
+            )
+        recent_status = _optional_rows(
             cur,
             "select run_id, universe_id, cutoff::text as cutoff_str, "
             "to_char(cutoff at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as cutoff_iso, "
             "obligation_count, (success_count + unchanged_count)::int as resolved, "
             "unchanged_count::int as unchanged_count, failed_count, complete, "
             "(cutoff > now() - interval '24 hours') as in_24h "
-            "from ops.capture_status where cutoff >= now() - interval '3 days' order by cutoff desc",
+            "from ops.capture_status where cutoff >= now() - interval '3 days' order by cutoff desc limit 40",
+            label="capture_status_3d",
+            timings=timings,
+            degraded=degraded,
         )
-        if not recent_status:
-            recent_status = _rows(
+        if not recent_status and "capture_status_3d" not in degraded:
+            recent_status = _optional_rows(
                 cur,
                 "select run_id, universe_id, cutoff::text as cutoff_str, "
                 "to_char(cutoff at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as cutoff_iso, "
                 "obligation_count, (success_count + unchanged_count)::int as resolved, "
                 "unchanged_count::int as unchanged_count, failed_count, complete, "
                 "(cutoff > now() - interval '24 hours') as in_24h "
-                "from ops.capture_status order by ops.capture_status.cutoff desc limit 12",
+                "from ops.capture_status where cutoff >= now() - interval '30 days' "
+                "order by ops.capture_status.cutoff desc limit 12",
+                label="capture_status_30d",
+                timings=timings,
+                degraded=degraded,
             )
         capture_runs = [
             {
@@ -1484,6 +1556,9 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             """,
             ("%1302%", "%rate limit%", "%1302%", LEDGER_COVERAGE_DAYS),
             table_check="staging.api_call_ledger",
+            label="ledger_bundle",
+            timings=timings,
+            degraded=degraded,
         )
         ledger_window = [dict(r["row_data"]) for r in ledger_bundle if r.get("row_kind") == "window"]
         peak_rows = [dict(r["row_data"]) for r in ledger_bundle if r.get("row_kind") == "peak"]
@@ -1501,21 +1576,62 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                 u["peak_60s_24h"] = int(p.get("peak_60s_24h") or 0)
                 u["kline_stocks_7d"] = int(p.get("kline_stocks_7d") or 0)
         capacity = _build_vendor_capacity(contract, normalized_env, usage_rows)
-        recent_calls = _rows(
+        recent_calls = _optional_rows(
             cur,
             "select l.id, to_char(l.called_at at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS\"Z\"') as called_at, "
             "l.source, l.endpoint, l.caller, l.ok, l.status_code, l.duration_ms, left(l.error, 160) as error, l.run_key "
             "from staging.api_call_ledger l order by l.called_at desc, l.id desc limit 40",
+            label="recent_calls",
+            timings=timings,
+            degraded=degraded,
         )
-        question_cov = _rows(cur, QUESTION_COVERAGE_SQL)
-        confidence = [_summarize_confidence_row(r) for r in _rows(cur, CONFIDENCE_REPORT_SQL)]
-        oracle_outcomes = _attach_wilson_upper_bounds(_rows(cur, ORACLE_OUTCOMES_SQL))
-        oracle_disagreements = _optional_rows(cur, ORACLE_DISAGREEMENTS_SQL)
-        served_heads = _optional_rows(cur, SERVED_HEADS_SQL)
+        question_cov = _optional_rows(
+            cur,
+            QUESTION_COVERAGE_SQL,
+            label="question_coverage",
+            timings=timings,
+            degraded=degraded,
+        )
+        confidence = [
+            _summarize_confidence_row(r)
+            for r in _optional_rows(
+                cur,
+                CONFIDENCE_REPORT_SQL,
+                label="confidence",
+                timings=timings,
+                degraded=degraded,
+            )
+        ]
+        oracle_outcomes = _attach_wilson_upper_bounds(
+            _optional_rows(
+                cur,
+                ORACLE_OUTCOMES_SQL,
+                label="oracle_outcomes",
+                timings=timings,
+                degraded=degraded,
+            )
+        )
+        oracle_disagreements = _optional_rows(
+            cur,
+            ORACLE_DISAGREEMENTS_SQL,
+            label="oracle_disagreements",
+            timings=timings,
+            degraded=degraded,
+        )
+        served_heads = _optional_rows(
+            cur,
+            SERVED_HEADS_SQL,
+            label="served_heads",
+            timings=timings,
+            degraded=degraded,
+        )
         served_artifacts = _optional_rows(
             cur,
             "select artifact_key, lane, schedule_name, universe_like, family, served_to, wired "
             "from mart.served_artifact order by lane, artifact_key",
+            label="served_artifacts",
+            timings=timings,
+            degraded=degraded,
         )
         output_invariants = _optional_rows(
             cur,
@@ -1526,6 +1642,9 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             from ops.output_invariant_results
             order by invariant_id, checked_at desc, result_id desc
             """,
+            label="output_invariants",
+            timings=timings,
+            degraded=degraded,
         )
         critical_invariants = [r for r in output_invariants if str(r.get("kind") or "") in ("critical", "hard")]
         fact_invariants = [r for r in output_invariants if str(r.get("kind") or "") not in ("critical", "hard")]
@@ -1595,6 +1714,9 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             order by 1 desc, calls desc
             limit 100
             """,
+            label="llm_usage",
+            timings=timings,
+            degraded=degraded,
         )
         backfill_health = _optional_rows(
             cur,
@@ -1605,6 +1727,9 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             order by logged_at desc, id desc
             limit 40
             """,
+            label="backfill_health",
+            timings=timings,
+            degraded=degraded,
         )
         global _DB_HYGIENE_CACHE
         now_mono = time.monotonic()
@@ -1618,6 +1743,9 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                 cur,
                 "select to_char(stats_reset at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') as stats_reset "
                 "from pg_stat_database where datname = current_database()",
+                label="db_hygiene_reset",
+                timings=timings,
+                degraded=degraded,
             )
             zero_scan_indexes = _optional_rows(
                 cur,
@@ -1628,6 +1756,9 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                 "where s.schemaname in ('raw', 'staging', 'mart', 'ops', 'app') "
                 "  and not i.indisprimary and not i.indisunique and s.idx_scan = 0 "
                 "order by pg_relation_size(s.indexrelid) desc, s.schemaname, s.relname, s.indexrelname limit 50",
+                label="db_hygiene_zero_scan",
+                timings=timings,
+                degraded=degraded,
             )
             idle_tables = _optional_rows(
                 cur,
@@ -1638,13 +1769,16 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                 "where schemaname in ('raw', 'staging', 'mart', 'ops', 'app') "
                 "  and coalesce(seq_scan, 0) = 0 and coalesce(idx_scan, 0) = 0 "
                 "order by n_live_tup desc, pg_total_relation_size(relid) desc, schemaname, relname limit 50",
+                label="db_hygiene_idle_tables",
+                timings=timings,
+                degraded=degraded,
             )
             db_hygiene = {
                 "stats_reset": stats_reset_rows[0].get("stats_reset") if stats_reset_rows else None,
                 "zero_scan_indexes": zero_scan_indexes,
                 "idle_tables": idle_tables,
             }
-            if database_url is None:
+            if database_url is None and not any(lbl.startswith("db_hygiene_") for lbl in degraded):
                 with _DB_HYGIENE_LOCK:
                     _DB_HYGIENE_CACHE = (now_mono, db_hygiene)
         non_canary_ids = [
@@ -1659,6 +1793,9 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                 "select run_id, coalesce((payload->>'implausible_count')::int, 0)::int as implausible "
                 "from mart.datahub_quality_report where run_id = any(%s::text[])",
                 (non_canary_ids,),
+                label="quality_report_by_ids",
+                timings=timings,
+                degraded=degraded,
             )
             q_by_run = {str(q["run_id"]): int(q["implausible"]) for q in q_rows}
             for r in recent_status:
@@ -1674,14 +1811,18 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                     )
                     break
         if not implausible_rows:
-            implausible_rows = _rows(
+            implausible_rows = _optional_rows(
                 cur,
                 f"select 'plausibility sign checks' as check, "
                 f"case when coalesce((q.payload->>'implausible_count')::int, 0) = 0 then 'pass' else 'violations' end as verdict, "
                 f"coalesce(q.payload->>'implausible_count', '0') || ' implausible cells in the newest report' as detail "
-                f"from mart.datahub_quality_report q join ops.capture_status s using (run_id) where {NON_CANARY_UNIVERSE_WHERE} "
+                f"from mart.datahub_quality_report q join ops.capture_status s using (run_id) "
+                f"where {NON_CANARY_UNIVERSE_WHERE} and s.cutoff >= now() - interval '30 days' "
                 "order by s.cutoff desc limit 1",
                 (sentinel_likes,),
+                label="quality_report_fallback",
+                timings=timings,
+                degraded=degraded,
             )
         runs_24h = [r for r in recent_status if r.get("in_24h")]
         unchanged_24h = sum(int(r.get("unchanged_count") or 0) for r in runs_24h)
@@ -1693,6 +1834,16 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             }
         ]
         backup_status = read_backup_status(settings.backup_manifest_path, settings.restore_rehearsal_status_path)
+        total_ms = round((time.perf_counter() - req_t0) * 1000.0, 1)
+        logger.info(
+            "datahub_stats cache=miss total_ms=%.1f degraded=%s sections=%s",
+            total_ms,
+            degraded or [],
+            timings,
+        )
+        if degraded and stale_fallback is not None:
+            logger.warning("datahub_stats serving stale cache after section timeout(s): %s", degraded)
+            return stale_fallback
         stats = DatahubStatsResponse(
             sources=sources,
             capture_runs=capture_runs,
@@ -1716,12 +1867,18 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             backup_status=backup_status,
         )
         result = stats.model_copy(update={"diff": build_datahub_fact_diff(stats)})
-        if watermark is not None:
+        if watermark is not None and not degraded:
             with _DATAHUB_STATS_LOCK:
                 _DATAHUB_STATS_CACHE = (time.monotonic(), watermark, result)
         return result
 
-    return with_ops_reader(_q, database_url=database_url)
+    try:
+        return with_ops_reader(_q, database_url=database_url)
+    except psycopg.Error as exc:
+        if stale_fallback is not None:
+            logger.warning("datahub_stats serving stale cache after psycopg.Error: %s", exc)
+            return stale_fallback
+        raise
 
 
 def get_admin_settings(*, database_url: str | None = None) -> AdminSettingsResponse:

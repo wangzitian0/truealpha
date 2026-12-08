@@ -1317,15 +1317,10 @@ def test_get_datahub_stats_ttl_cache_and_raw_source_where_pushdown(monkeypatch: 
     heavy_queries = 0
     executed: list[str] = []
     wm_state = {
-        "raw_max": 10,
-        "ledger_max": 20,
-        "model_max": 30,
         "health_max": 1,
         "inv_max": 5,
         "oracle_max": 6,
-        "capture_max": "2026-12-08",
-        "conf_max": "2026-12-08",
-        "qcov_max": "2026-12-08",
+        "pointer_count": 4,
     }
 
     class _FakeCur:
@@ -1344,7 +1339,7 @@ def test_get_datahub_stats_ttl_cache_and_raw_source_where_pushdown(monkeypatch: 
             return []
 
         def fetchone(self) -> dict[str, Any] | None:
-            if "as raw_max" in self._sql:
+            if "as health_max" in self._sql:
                 return dict(wm_state)
             return None
 
@@ -1365,6 +1360,7 @@ def test_get_datahub_stats_ttl_cache_and_raw_source_where_pushdown(monkeypatch: 
             "with recursive distinct_sources as" in sql.lower() and "filtered_sources" in sql.lower()
             for sql in executed
         )
+        assert not any("ops.capture_status" in sql for sql in executed if "as health_max" in sql)
 
         # Simulated DB insert updates watermark -> immediate cache invalidation
         wm_state["health_max"] = 2
@@ -1375,5 +1371,64 @@ def test_get_datahub_stats_ttl_cache_and_raw_source_where_pushdown(monkeypatch: 
         # Explicit database_url bypasses cache cleanly
         admin_service.get_datahub_stats(database_url="postgresql://explicit")
         assert heavy_queries == 3
+    finally:
+        admin_service._clear_datahub_stats_cache()
+
+
+def test_get_datahub_stats_degrades_and_uses_stale_cache_on_query_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    import psycopg
+
+    wm_state = {"health_max": 10, "inv_max": 1, "oracle_max": 1, "pointer_count": 1}
+    timeout_sources = False
+
+    class _FakeCur:
+        def __init__(self) -> None:
+            self.connection = SimpleNamespace(transaction=lambda: nullcontext())
+            self._sql = ""
+
+        def execute(self, sql: str, _params: Any = None) -> None:
+            self._sql = " ".join(sql.split())
+            low = self._sql.lower()
+            if timeout_sources and "raw.fetches" in low and "null::int as fetches_total" not in low:
+                raise psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            low = self._sql.lower()
+            if "raw.fetches" in low:
+                return [{"source": "sec", "fetches_total": 42, "fetches_24h": 5, "last_fetch": "2026-12-08 01:00:00Z"}]
+            return []
+
+        def fetchone(self) -> dict[str, Any] | None:
+            if "as health_max" in self._sql:
+                return dict(wm_state)
+            return None
+
+    def _fake_reader(fn: Any, **_kwargs: Any) -> Any:
+        return fn(_FakeCur())
+
+    admin_service._clear_datahub_stats_cache()
+    monkeypatch.setattr(admin_service, "_DEFAULT_WITH_OPS_READER", _fake_reader)
+    monkeypatch.setattr(admin_service, "with_ops_reader", _fake_reader)
+    monkeypatch.setattr(admin_service, "read_backup_status", lambda *_a, **_k: {})
+
+    try:
+        healthy = admin_service.get_datahub_stats()
+        assert healthy.sources and healthy.sources[0]["fetches_total"] == 42
+
+        # Watermark changes while sources full-count times out -> serve healthy stale cache (never 503)
+        wm_state["inv_max"] = 2
+        timeout_sources = True
+        served = admin_service.get_datahub_stats()
+        assert served is healthy
+
+        # Without cache, timeout degrades cleanly to fast sources fallback without raising 503
+        admin_service._clear_datahub_stats_cache()
+        partial = admin_service.get_datahub_stats()
+        assert partial.sources and partial.sources[0]["source"] == "sec"
     finally:
         admin_service._clear_datahub_stats_cache()
