@@ -89,6 +89,7 @@ _TOOL_CALLS: dict[str, dict[str, Any]] = {
             "cutoff_at": _CUTOFF,
         }
     },
+    "library_cards_list": {},
     "library_card_export": {
         "request": {
             "report_kind": "theme_ranking",

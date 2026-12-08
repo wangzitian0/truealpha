@@ -700,7 +700,7 @@ def run_question_coverage(context: dg.OpExecutionContext, config: StandardBackfi
             return compiled
 
         card_counts = _cards()
-        fallback_cards = fallback_existing_count(connection)
+        fallback_cards = int(_try("fallback_card_count skipped", lambda: fallback_existing_count(connection)) or 0)
         conf_report = _try("confidence_report refresh skipped", _conf)
         connection.commit()
         if conf_report is not None:

@@ -360,7 +360,9 @@ _CTRL_WS_RE = re.compile(r"[\x00-\x20]+")
 _CSS_HEX_ESCAPE_RE = re.compile(r"\\([0-9a-fA-F]{1,6})\s?")
 _CSS_URL_RE = re.compile(r"url\(([^)]+)\)", re.IGNORECASE)
 _FORBIDDEN_TAGS = frozenset({"script", "iframe", "object", "embed", "applet", "base", "form"})
-_URL_ATTRS = frozenset({"src", "href", "xlink:href", "poster", "action", "formaction", "data", "srcset"})
+_URL_ATTRS = frozenset(
+    {"src", "href", "xlink:href", "poster", "action", "formaction", "data", "srcset", "background", "ping"}
+)
 _ALLOWED_XMLNS = frozenset(
     {
         "http://www.w3.org/2000/svg",
@@ -424,18 +426,43 @@ class _CardHtmlSecurityParser(HTMLParser):
         self.violations: list[str] = []
         self._skip_text_depth = 0
         self._in_style = False
+        self._in_title = False
+        self._in_svg_depth = 0
         self._style_chunks: list[str] = []
+        self._title_chunks: list[str] = []
         self.visible_chunks: list[str] = []
+
+    def _flush_style(self) -> None:
+        if self._style_chunks:
+            css_raw = "".join(self._style_chunks)
+            if self._in_svg_depth > 0 and re.search(r"<[a-z]", css_raw, re.IGNORECASE):
+                self.violations.append("forbidden_script_or_event_handler")
+            _check_css_fragment(css_raw, self.violations)
+            self._style_chunks = []
+        self._in_style = False
+
+    def _flush_title(self) -> None:
+        if self._title_chunks:
+            title_raw = "".join(self._title_chunks)
+            if self._in_svg_depth > 0 and re.search(r"<[a-z]", title_raw, re.IGNORECASE):
+                self.violations.append("forbidden_script_or_event_handler")
+            self._title_chunks = []
+        self._in_title = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         low_tag = tag.lower()
+        if low_tag == "svg":
+            self._in_svg_depth += 1
         if low_tag in _FORBIDDEN_TAGS:
             self.violations.append("forbidden_script_or_event_handler")
         if low_tag in ("style", "title", "script"):
             self._skip_text_depth += 1
         if low_tag == "style":
+            self._flush_style()
             self._in_style = True
-            self._style_chunks = []
+        elif low_tag == "title":
+            self._flush_title()
+            self._in_title = True
 
         attr_map: dict[str, str] = {}
         for raw_name, raw_val in attrs:
@@ -471,16 +498,24 @@ class _CardHtmlSecurityParser(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         low_tag = tag.lower()
         if low_tag == "style":
-            self._in_style = False
-            if self._style_chunks:
-                _check_css_fragment("".join(self._style_chunks), self.violations)
-                self._style_chunks = []
+            self._flush_style()
+        elif low_tag == "title":
+            self._flush_title()
+        elif low_tag == "svg" and self._in_svg_depth > 0:
+            self._in_svg_depth -= 1
         if low_tag in ("style", "title", "script") and self._skip_text_depth > 0:
             self._skip_text_depth -= 1
+
+    def close(self) -> None:
+        super().close()
+        self._flush_style()
+        self._flush_title()
 
     def handle_data(self, data: str) -> None:
         if self._in_style:
             self._style_chunks.append(data)
+        elif self._in_title:
+            self._title_chunks.append(data)
         elif self._skip_text_depth == 0:
             self.visible_chunks.append(data)
 

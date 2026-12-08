@@ -711,9 +711,9 @@ def list_research_cards(
               select distinct on (a.card_kind, a.subject_key, a.convention)
                 a.card_id,
                 a.card_kind,
-                a.subject_key,
-                coalesce(nullif(a.card_json->'subjects'->0->>'display_name', ''), a.subject_key) as subject_label,
-                coalesce(nullif(a.card_json->>'title', ''), a.subject_key) as title,
+                coalesce(ei.legacy_id, a.subject_key) as subject_key,
+                coalesce(nullif(a.card_json->'subjects'->0->>'display_name', ''), coalesce(ei.legacy_id, a.subject_key)) as subject_label,
+                coalesce(nullif(a.card_json->>'title', ''), coalesce(ei.legacy_id, a.subject_key)) as title,
                 a.convention,
                 a.universe,
                 to_char(a.cutoff_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as cutoff_at,
@@ -723,6 +723,12 @@ def list_research_cards(
                 a.recorded_at as recorded_ts
               from mart.research_card_artifacts a
               join mart.served_head h on h.run_id = a.run_id
+              left join lateral (
+                select ei.legacy_id from mart.entity_identity ei
+                where ei.entity_id::text = a.subject_key
+                order by ei.legacy_id
+                limit 1
+              ) ei on true
               where h.run_id is not null
                 and not starts_with(h.universe_id, 'universe:canary-')
                 and (%s::text is null or a.card_kind = %s)

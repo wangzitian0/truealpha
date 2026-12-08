@@ -351,6 +351,18 @@ def test_verify_card_html_allows_inline_svg_and_rounded_numbers_while_blocking_x
             localized_svg_html.replace("<article>", "<style>@import url(https://evil.example/a.css);</style><article>"),
             "forbidden_external_url",
         ),
+        (
+            localized_svg_html.replace("</html>", "<style>@import url(https://evil.example/unclosed.css);</html>"),
+            "forbidden_external_url",
+        ),
+        (
+            localized_svg_html.replace("</svg>", "<title><img src=x onerror=alert(1)></title></svg>"),
+            "forbidden_script_or_event_handler",
+        ),
+        (
+            localized_svg_html.replace("<body", "<body background='https://evil.example/bg.png'"),
+            "forbidden_external_url",
+        ),
     ):
         ok_bad, bad_violations = verify_card_html(card, bad_html)
         assert not ok_bad
