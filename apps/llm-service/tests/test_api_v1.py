@@ -1167,3 +1167,93 @@ def test_get_datahub_stats_llm_usage_queries_outcome_and_legacy_refusals(
     llm_sql = next(s for s in executed if "from staging.model_invocations" in s.lower())
     assert "decision->>'outcome' in ('abstained', 'invalid')" in llm_sql
     assert "standard = 'xhs_card' and coalesce(decision->>'html', '') = ''" in llm_sql
+
+
+def test_get_datahub_stats_separates_critical_and_fact_invariants_and_coalesces_ledger(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    executed: list[str] = []
+
+    class _FakeCur:
+        def __init__(self) -> None:
+            self._sql = ""
+            self.connection = SimpleNamespace(transaction=lambda: nullcontext())
+
+        def execute(self, sql: str, _params: Any = None) -> None:
+            self._sql = sql
+            executed.append(sql)
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            low = self._sql.lower()
+            if "with base_14d as materialized" in low:
+                return [
+                    {
+                        "row_kind": "window",
+                        "row_data": {
+                            "day": "2026-12-08",
+                            "day_str": "2026-12-08",
+                            "source": "sec",
+                            "total_calls": 5,
+                            "failed_calls": 0,
+                            "status_429": 0,
+                            "code_1302": 0,
+                            "today_dur_sum": 250,
+                            "today_dur_cnt": 5,
+                            "today_calls": 5,
+                            "today_failed": 0,
+                            "today_last_call": "2026-12-08 01:00:00Z",
+                            "calls_1s": 0,
+                            "calls_30s": 0,
+                            "calls_60s": 0,
+                            "calls_24h": 5,
+                            "failed_24h": 0,
+                            "rate_limited_24h": 0,
+                            "calls_7d": 5,
+                            "failed_7d": 0,
+                        },
+                    },
+                    {
+                        "row_kind": "cov",
+                        "row_data": {
+                            "day": "2026-12-08",
+                            "source": "sec",
+                            "endpoint": "filing",
+                            "calls": 5,
+                            "no_key": 0,
+                            "by_reason": {},
+                            "keys_twice": 0,
+                            "run_share": "1.0000",
+                            "calls_per_run": "5.0",
+                        },
+                    },
+                ]
+            if "from ops.output_invariant_results" in low:
+                return [
+                    {"invariant_id": "crit-1", "kind": "critical", "population": 10, "violation_count": 0},
+                    {"invariant_id": "hard-1", "kind": "hard", "population": 10, "violation_count": 1},
+                    {"invariant_id": "fact-1", "kind": "fact", "population": 10, "violation_count": 4},
+                ]
+            return []
+
+        def fetchone(self) -> dict[str, Any] | None:
+            if "to_regclass" in self._sql.lower():
+                return {"reg": "staging.api_call_ledger"}
+            return None
+
+    monkeypatch.setattr(admin_service, "with_ops_reader", lambda fn, **_k: fn(_FakeCur()))
+    monkeypatch.setattr(admin_service, "read_backup_status", lambda *_a, **_k: {})
+    stats = admin_service.get_datahub_stats(database_url="postgresql://unused")
+    assert stats.output_invariant_summary == {
+        "critical_violations": 1,
+        "fact_violations": 4,
+        "critical_held": 1,
+        "critical_total": 2,
+        "fact_held": 0,
+        "fact_total": 1,
+    }
+    assert stats.traffic[0]["source"] == "sec"
+    assert stats.ledger_coverage[0]["endpoint"] == "filing"
+    assert sum(1 for sql in executed if "from staging.api_call_ledger" in sql.lower()) == 2

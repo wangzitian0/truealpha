@@ -138,7 +138,16 @@ __setApiFetch(async (input) => {
             ],
             output_invariants: [
               { invariant_id: "selected-weights-close", kind: "critical", population: 20, violation_count: 0, deferred: false, sample_rows: [], checked_at: "2026-11-25T01:00:00Z" },
+              { invariant_id: "llm-audit-fact", kind: "fact", population: 5, violation_count: 2, deferred: false, sample_rows: [], checked_at: "2026-11-25T01:00:00Z" },
             ],
+            output_invariant_summary: {
+              critical_violations: 0,
+              fact_violations: 2,
+              critical_held: 1,
+              critical_total: 1,
+              fact_held: 0,
+              fact_total: 1,
+            },
             validation: [{ check: "plausibility sign checks", verdict: "pass", detail: "0 implausible cells" }],
             confidence: [
               {
@@ -483,16 +492,19 @@ try {
     "+2 (2: AAPL, MSFT)",
     "world_absence=3",
     "custom_extra_metric",
-    "0.9100",
+    "0.91",
     "3 / 2 / 0",
     "2 / 3",
-    "1.0000",
+    "1.00",
     "Oracle disagreements (sample)",
     "Backup not_recorded",
     "Pipeline artifacts &amp; head diff",
     "head:topt",
     "Output invariants &amp; validation",
     "selected-weights-close",
+    "llm-audit-fact",
+    "2 fact notes",
+    "1/1 critical held",
     "critical",
     "Capacity, Vendor Quotas &amp; 429/1302",
     "20.00%",
@@ -506,6 +518,12 @@ try {
   ]) {
     assert(dhRich.includes(needle), `AdminDatahubPage missing ${needle}`);
   }
+  const factCardStart = dhRich.indexOf("Output Invariants");
+  const factCardSlice = dhRich.slice(factCardStart, factCardStart + 450);
+  assert(!factCardSlice.includes("text-red-300") && factCardSlice.includes("text-amber-300"), "Output Invariants card must use amber (not red) when only fact violations exist");
+  const factRowStart = dhRich.indexOf("llm-audit-fact");
+  const factRowSlice = dhRich.slice(factRowStart, dhRich.indexOf("</tr>", factRowStart));
+  assert(!factRowSlice.includes("text-red-300") && factRowSlice.includes("text-amber-300"), "llm-audit-fact row must use amber (not red) violation pill");
 
   // 2. Empty AdminOps + AdminDatahub + AdminSettings (zero leakage)
   mode = "empty";

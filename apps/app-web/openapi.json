@@ -1062,6 +1062,13 @@
             "title": "Oracle Outcomes",
             "type": "array"
           },
+          "output_invariant_summary": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Output Invariant Summary",
+            "type": "object"
+          },
           "output_invariants": {
             "items": {
               "additionalProperties": true,

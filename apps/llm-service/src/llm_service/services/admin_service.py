@@ -716,6 +716,7 @@ class DatahubStatsResponse(BaseModel):
     served_heads: list[dict[str, Any]] = Field(default_factory=list)
     served_artifacts: list[dict[str, Any]] = Field(default_factory=list)
     output_invariants: list[dict[str, Any]] = Field(default_factory=list)
+    output_invariant_summary: dict[str, int] = Field(default_factory=dict)
     oracle_disagreements: list[dict[str, Any]] = Field(default_factory=list)
     llm_usage: list[dict[str, Any]] = Field(default_factory=list)
     backfill_health: list[dict[str, Any]] = Field(default_factory=list)
@@ -1244,65 +1245,77 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             }
             for r in recent_status[:12]
         ]
-        ledger_window = _optional_rows(
+        ledger_bundle = _optional_rows(
             cur,
             f"""
-            select (l.called_at at time zone 'utc')::date as day,
-                   to_char((l.called_at at time zone 'utc')::date, 'YYYY-MM-DD') as day_str,
-                   l.source,
-                   count(*)::int as total_calls,
-                   (count(*) filter (where not l.ok))::int as failed_calls,
-                   (count(*) filter (where l.status_code = 429))::int as status_429,
-                   (count(*) filter (where coalesce(l.error, '') ilike %s or coalesce(l.error, '') ilike %s))::int as code_1302,
-                   coalesce(sum(l.duration_ms) filter (where l.called_at >= {UTC_DAY_START_SQL}), 0)::bigint as today_dur_sum,
-                   (count(l.duration_ms) filter (where l.called_at >= {UTC_DAY_START_SQL}))::int as today_dur_cnt,
-                   (count(*) filter (where l.called_at >= {UTC_DAY_START_SQL}))::int as today_calls,
-                   (count(*) filter (where l.called_at >= {UTC_DAY_START_SQL} and not l.ok))::int as today_failed,
-                   to_char(max(l.called_at) filter (where l.called_at >= {UTC_DAY_START_SQL}) at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS"Z"') as today_last_call,
-                   (count(*) filter (where l.called_at > now() - interval '1 second'))::int as calls_1s,
-                   (count(*) filter (where l.called_at > now() - interval '30 seconds'))::int as calls_30s,
-                   (count(*) filter (where l.called_at > now() - interval '60 seconds'))::int as calls_60s,
-                   (count(*) filter (where l.called_at > now() - interval '24 hours'))::int as calls_24h,
-                   (count(*) filter (where l.called_at > now() - interval '24 hours' and not l.ok))::int as failed_24h,
-                   (count(*) filter (where l.called_at > now() - interval '24 hours' and (l.status_code = 429 or coalesce(l.error, '') ilike %s)))::int as rate_limited_24h,
-                   (count(*) filter (where l.called_at > now() - interval '7 days'))::int as calls_7d,
-                   (count(*) filter (where l.called_at > now() - interval '7 days' and not l.ok))::int as failed_7d
-            from staging.api_call_ledger l
-            where l.called_at >= {UTC_DAY_START_SQL} - interval '13 days'
-            group by 1, 2, 3
-            """,
-            ("%1302%", "%rate limit%", "%1302%"),
-        )
-        traffic, usage_rows, model_1302_by_day = _aggregate_ledger_window_rows(ledger_window)
-        peak_rows = _optional_rows(
-            cur,
-            """
-            with base as (
+            with base_14d as materialized (
+              select l.called_at,
+                     (l.called_at at time zone 'utc')::date as day,
+                     l.source,
+                     l.endpoint,
+                     l.ok,
+                     l.status_code,
+                     l.duration_ms,
+                     l.error,
+                     l.fetch_key,
+                     l.run_key,
+                     l.repeat_reason
+              from staging.api_call_ledger l
+              where l.called_at >= {UTC_DAY_START_SQL} - interval '13 days'
+            ),
+            win as (
+              select 'window'::text as row_kind,
+                     jsonb_build_object(
+                       'day', day,
+                       'day_str', to_char(day, 'YYYY-MM-DD'),
+                       'source', source,
+                       'total_calls', count(*)::int,
+                       'failed_calls', (count(*) filter (where not ok))::int,
+                       'status_429', (count(*) filter (where status_code = 429))::int,
+                       'code_1302', (count(*) filter (where coalesce(error, '') ilike %s or coalesce(error, '') ilike %s))::int,
+                       'today_dur_sum', coalesce(sum(duration_ms) filter (where called_at >= {UTC_DAY_START_SQL}), 0)::bigint,
+                       'today_dur_cnt', (count(duration_ms) filter (where called_at >= {UTC_DAY_START_SQL}))::int,
+                       'today_calls', (count(*) filter (where called_at >= {UTC_DAY_START_SQL}))::int,
+                       'today_failed', (count(*) filter (where called_at >= {UTC_DAY_START_SQL} and not ok))::int,
+                       'today_last_call', to_char(max(called_at) filter (where called_at >= {UTC_DAY_START_SQL}) at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS"Z"'),
+                       'calls_1s', (count(*) filter (where called_at > now() - interval '1 second'))::int,
+                       'calls_30s', (count(*) filter (where called_at > now() - interval '30 seconds'))::int,
+                       'calls_60s', (count(*) filter (where called_at > now() - interval '60 seconds'))::int,
+                       'calls_24h', (count(*) filter (where called_at > now() - interval '24 hours'))::int,
+                       'failed_24h', (count(*) filter (where called_at > now() - interval '24 hours' and not ok))::int,
+                       'rate_limited_24h', (count(*) filter (where called_at > now() - interval '24 hours' and (status_code = 429 or coalesce(error, '') ilike %s)))::int,
+                       'calls_7d', (count(*) filter (where called_at > now() - interval '7 days'))::int,
+                       'failed_7d', (count(*) filter (where called_at > now() - interval '7 days' and not ok))::int
+                     ) as row_data
+              from base_14d
+              group by day, source
+            ),
+            base_24h as (
               select source, called_at
-              from staging.api_call_ledger
+              from base_14d
               where called_at > now() - interval '24 hours'
             ),
             b1 as (
               select source, max(cnt)::int as peak_1s_24h
-              from (select source, date_trunc('second', called_at) as b, count(*) as cnt from base group by 1, 2) s1
+              from (select source, date_trunc('second', called_at) as b, count(*) as cnt from base_24h group by 1, 2) s1
               group by source
             ),
             b30 as (
               select source, max(cnt)::int as peak_30s_24h
               from (
                 select source, date_bin('30 seconds', called_at, '2020-01-01'::timestamptz) as b, count(*) as cnt
-                from base group by 1, 2
+                from base_24h group by 1, 2
               ) s30
               group by source
             ),
             b60 as (
               select source, max(cnt)::int as peak_60s_24h
-              from (select source, date_trunc('minute', called_at) as b, count(*) as cnt from base group by 1, 2) s60
+              from (select source, date_trunc('minute', called_at) as b, count(*) as cnt from base_24h group by 1, 2) s60
               group by source
             ),
             k7 as (
               select source, count(distinct fetch_key)::int as kline_stocks_7d
-              from staging.api_call_ledger
+              from base_14d
               where called_at > now() - interval '7 days'
                 and endpoint = 'request_history_kline'
                 and ok
@@ -1311,20 +1324,90 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             ),
             srcs as (
               select source from b1 union select source from b30 union select source from b60 union select source from k7
+            ),
+            pk as (
+              select 'peak'::text as row_kind,
+                     jsonb_build_object(
+                       'source', srcs.source,
+                       'peak_1s_24h', coalesce(b1.peak_1s_24h, 0),
+                       'peak_30s_24h', coalesce(b30.peak_30s_24h, 0),
+                       'peak_60s_24h', coalesce(b60.peak_60s_24h, 0),
+                       'kline_stocks_7d', coalesce(k7.kline_stocks_7d, 0)
+                     ) as row_data
+              from srcs
+              left join b1 using (source)
+              left join b30 using (source)
+              left join b60 using (source)
+              left join k7 using (source)
+            ),
+            cov_base as (
+              select day, source, endpoint, ok, fetch_key, run_key, repeat_reason
+              from base_14d
+              where called_at >= {UTC_DAY_START_SQL} - (%s::int - 1) * interval '1 day'
+            ),
+            per_reason as (
+              select day, source, endpoint, jsonb_object_agg(repeat_reason, rows) as by_reason
+              from (
+                select day, source, endpoint, repeat_reason, count(*)::int as rows
+                from cov_base
+                where repeat_reason is not null
+                group by 1, 2, 3, 4
+              ) reasons
+              group by 1, 2, 3
+            ),
+            twice as (
+              select day, source, endpoint, count(*)::int as keys_twice
+              from (
+                select day, source, endpoint, fetch_key
+                from cov_base
+                where ok and fetch_key is not null and repeat_reason is null
+                group by 1, 2, 3, 4
+                having count(*) > 1
+              ) rep
+              group by 1, 2, 3
+            ),
+            totals as (
+              select day, source, endpoint, count(*)::int as calls,
+                     (count(*) filter (where fetch_key is null))::int as no_key,
+                     round(count(*) filter (where run_key is not null)::numeric / count(*), 4)::text as run_share,
+                     round(count(*) filter (where run_key is not null)::numeric / nullif(count(distinct run_key), 0), 1)::text as calls_per_run
+              from cov_base
+              group by 1, 2, 3
+            ),
+            cov as (
+              select 'cov'::text as row_kind,
+                     jsonb_build_object(
+                       'day', to_char(t.day, 'YYYY-MM-DD'),
+                       'source', t.source,
+                       'endpoint', t.endpoint,
+                       'calls', t.calls,
+                       'no_key', t.no_key,
+                       'by_reason', coalesce(r.by_reason, '{{}}'::jsonb),
+                       'keys_twice', coalesce(w.keys_twice, 0),
+                       'run_share', t.run_share,
+                       'calls_per_run', t.calls_per_run
+                     ) as row_data
+              from totals t
+              left join per_reason r using (day, source, endpoint)
+              left join twice w using (day, source, endpoint)
             )
-            select srcs.source,
-                   coalesce(b1.peak_1s_24h, 0) as peak_1s_24h,
-                   coalesce(b30.peak_30s_24h, 0) as peak_30s_24h,
-                   coalesce(b60.peak_60s_24h, 0) as peak_60s_24h,
-                   coalesce(k7.kline_stocks_7d, 0) as kline_stocks_7d
-            from srcs
-            left join b1 using (source)
-            left join b30 using (source)
-            left join b60 using (source)
-            left join k7 using (source)
+            select row_kind, row_data from win
+            union all
+            select row_kind, row_data from pk
+            union all
+            select row_kind, row_data from cov
             """,
+            ("%1302%", "%rate limit%", "%1302%", LEDGER_COVERAGE_DAYS),
             table_check="staging.api_call_ledger",
         )
+        ledger_window = [dict(r["row_data"]) for r in ledger_bundle if r.get("row_kind") == "window"]
+        peak_rows = [dict(r["row_data"]) for r in ledger_bundle if r.get("row_kind") == "peak"]
+        ledger_cov = sorted(
+            [dict(r["row_data"]) for r in ledger_bundle if r.get("row_kind") == "cov"],
+            key=lambda x: (str(x.get("source") or ""), str(x.get("endpoint") or "")),
+        )
+        ledger_cov.sort(key=lambda x: str(x.get("day") or ""), reverse=True)
+        traffic, usage_rows, model_1302_by_day = _aggregate_ledger_window_rows(ledger_window)
         peak_by_source = {str(r["source"]): r for r in peak_rows if r.get("source") is not None}
         for u in usage_rows:
             if p := peak_by_source.get(str(u.get("source") or "")):
@@ -1338,28 +1421,6 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             "select l.id, to_char(l.called_at at time zone 'utc', 'YYYY-MM-DD HH24:MI:SS\"Z\"') as called_at, "
             "l.source, l.endpoint, l.caller, l.ok, l.status_code, l.duration_ms, left(l.error, 160) as error, l.run_key "
             "from staging.api_call_ledger l order by l.called_at desc, l.id desc limit 40",
-        )
-        ledger_cov = _rows(
-            cur,
-            f"with ledger as (select (l.called_at at time zone 'utc')::date as day, l.source, l.endpoint, "
-            f"l.ok, l.fetch_key, l.run_key, l.repeat_reason from staging.api_call_ledger l "
-            f"where l.called_at >= {UTC_DAY_START_SQL} - (%s::int - 1) * interval '1 day'), "
-            "per_reason as (select day, source, endpoint, jsonb_object_agg(repeat_reason, rows) as by_reason "
-            "from (select day, source, endpoint, repeat_reason, count(*)::int as rows from ledger "
-            "where repeat_reason is not null group by 1, 2, 3, 4) reasons group by 1, 2, 3), "
-            "twice as (select day, source, endpoint, count(*)::int as keys_twice from (select day, source, endpoint, fetch_key "
-            "from ledger where ok and fetch_key is not null and repeat_reason is null group by 1, 2, 3, 4 having count(*) > 1) rep "
-            "group by 1, 2, 3), "
-            "totals as (select day, source, endpoint, count(*)::int as calls, "
-            "(count(*) filter (where fetch_key is null))::int as no_key, "
-            "round(count(*) filter (where run_key is not null)::numeric / count(*), 4)::text as run_share, "
-            "round(count(*) filter (where run_key is not null)::numeric / nullif(count(distinct run_key), 0), 1)::text as calls_per_run "
-            "from ledger group by 1, 2, 3) "
-            "select to_char(t.day, 'YYYY-MM-DD') as day, t.source, t.endpoint, t.calls, t.no_key, "
-            "coalesce(r.by_reason, '{}'::jsonb) as by_reason, coalesce(w.keys_twice, 0) as keys_twice, "
-            "t.run_share, t.calls_per_run from totals t left join per_reason r using (day, source, endpoint) "
-            "left join twice w using (day, source, endpoint) order by t.day desc, t.source, t.endpoint",
-            (LEDGER_COVERAGE_DAYS,),
         )
         question_cov = _rows(cur, QUESTION_COVERAGE_SQL)
         confidence = [_summarize_confidence_row(r) for r in _rows(cur, CONFIDENCE_REPORT_SQL)]
@@ -1381,6 +1442,16 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             order by invariant_id, checked_at desc, result_id desc
             """,
         )
+        critical_invariants = [r for r in output_invariants if str(r.get("kind") or "") in ("critical", "hard")]
+        fact_invariants = [r for r in output_invariants if str(r.get("kind") or "") not in ("critical", "hard")]
+        output_invariant_summary = {
+            "critical_violations": sum(int(r.get("violation_count") or 0) for r in critical_invariants),
+            "fact_violations": sum(int(r.get("violation_count") or 0) for r in fact_invariants),
+            "critical_held": sum(1 for r in critical_invariants if int(r.get("violation_count") or 0) == 0),
+            "critical_total": len(critical_invariants),
+            "fact_held": sum(1 for r in fact_invariants if int(r.get("violation_count") or 0) == 0),
+            "fact_total": len(fact_invariants),
+        }
         llm_usage = _optional_rows(
             cur,
             f"""
@@ -1552,6 +1623,7 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             served_heads=served_heads,
             served_artifacts=served_artifacts,
             output_invariants=output_invariants,
+            output_invariant_summary=output_invariant_summary,
             oracle_disagreements=oracle_disagreements,
             llm_usage=llm_usage,
             backfill_health=backfill_health,

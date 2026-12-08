@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { formatCell, formatCompactUtc, formatRatio, formatShortSha } from "@/client/format";
+import { formatCell, formatCompactUtc, formatNumberMagnitude, formatRatio, formatShortSha } from "@/client/format";
 import { ResearchTable } from "@/components/research-table";
 import { confidenceBand } from "@/contracts/confidenceBands.generated";
 
@@ -9,11 +9,15 @@ export function safeCell(value: unknown): string {
   return formatCell(JSON.stringify(value));
 }
 
-export function badgeTone(tone: "emerald" | "red" | "amber" | "neutral"): string {
-  if (tone === "emerald") return "inline-block whitespace-nowrap rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-emerald-300";
-  if (tone === "red") return "inline-block whitespace-nowrap rounded-full border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-red-300";
-  if (tone === "amber") return "inline-block whitespace-nowrap rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-amber-300";
-  return "inline-block whitespace-nowrap rounded-full border border-border bg-card px-2 py-0.5 text-gray-300";
+export function badgeTone(
+  tone: "emerald" | "red" | "amber" | "neutral",
+  layout: "inline" | "truncate" = "inline",
+): string {
+  const layoutCls = layout === "truncate" ? "block max-w-[260px] truncate" : "inline-block whitespace-nowrap";
+  if (tone === "emerald") return `${layoutCls} rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-emerald-300`;
+  if (tone === "red") return `${layoutCls} rounded-full border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-red-300`;
+  if (tone === "amber") return `${layoutCls} rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-amber-300`;
+  return `${layoutCls} rounded-full border border-border bg-card px-2 py-0.5 text-gray-300`;
 }
 
 export function DataSection({ title, headers, rows }: { title: string; headers: string[]; rows: (string | number)[][] }) {
@@ -141,10 +145,10 @@ export function QuestionCoverageDetails({ questionCoverage }: { questionCoverage
               <span className={row.hasGap ? "text-amber-300" : "text-gray-300"}>{String(row.cells[3])}</span>
             </td>
             <td className="px-3 py-2">{String(row.cells[4])}</td>
-            <td className="px-3 py-2">
+            <td className="px-3 py-2 max-w-[260px]">
               <span
                 title={String(row.cells[5])}
-                className={`${badgeTone(row.delta > 0 ? "emerald" : row.delta < 0 ? "red" : "neutral")} max-w-[260px] truncate align-middle`}
+                className={`${badgeTone(row.delta > 0 ? "emerald" : row.delta < 0 ? "red" : "neutral", "truncate")} align-middle`}
               >
                 {String(row.cells[5])}
               </span>
@@ -238,10 +242,12 @@ export function DatahubFactPanels({ stats }: { stats: Record<string, unknown> })
         safeCell(c.universe_id),
         famName,
         Number(fam.cells ?? 0),
-        safeCell(fam.mean_confidence),
+        formatRatio(fam.mean_confidence as string | number | null | undefined) ?? safeCell(fam.mean_confidence),
         tierSummary,
         `${oneOrigin} / ${multiOrigin}`,
-        agreement === null || agreement === undefined ? formatCell(null) : safeCell(agreement),
+        agreement === null || agreement === undefined
+          ? formatCell(null)
+          : (formatRatio(agreement as string | number | null | undefined) ?? safeCell(agreement)),
         formatCompactUtc(c.cutoff as string | null | undefined),
       ];
     });
@@ -259,9 +265,9 @@ export function DatahubFactPanels({ stats }: { stats: Record<string, unknown> })
           safeCell(d.period),
           safeCell(d.oracle_kind),
           safeCell(d.source),
-          safeCell(d.served_value),
-          safeCell(d.oracle_value),
-          `${safeCell(d.ratio)} / ${safeCell(d.tolerance)}`,
+          formatNumberMagnitude(d.served_value as string | number | null | undefined) ?? safeCell(d.served_value),
+          formatNumberMagnitude(d.oracle_value as string | number | null | undefined) ?? safeCell(d.oracle_value),
+          `${formatRatio(d.ratio as string | number | null | undefined) ?? safeCell(d.ratio)} / ${formatRatio(d.tolerance as string | number | null | undefined) ?? safeCell(d.tolerance)}`,
           safeCell(d.reason),
           formatCompactUtc(d.compared_at as string | null | undefined),
         ])}
@@ -275,16 +281,18 @@ export function DatahubFactPanels({ stats }: { stats: Record<string, unknown> })
         >
           {outputInvariants.map((inv) => {
             const vCount = Number(inv.violation_count ?? 0);
+            const isCritical = inv.kind === "critical" || inv.kind === "hard";
+            const violationTone = vCount <= 0 ? "emerald" : isCritical ? "red" : "amber";
             return (
               <tr key={`inv-${String(inv.invariant_id ?? "")}`} className="border-t border-border font-mono text-xs">
                 <td className="px-3 py-2">{safeCell(inv.invariant_id)}</td>
                 <td className="px-3 py-2">
-                  <span className={badgeTone(inv.kind === "critical" || inv.kind === "hard" ? "amber" : "neutral")}>
-                    {inv.kind === "critical" || inv.kind === "hard" ? "critical" : safeCell(inv.kind)}
+                  <span className={badgeTone(isCritical ? "amber" : "neutral")}>
+                    {isCritical ? "critical" : safeCell(inv.kind)}
                   </span>
                 </td>
                 <td className="px-3 py-2">{safeCell(inv.population)}</td>
-                <td className="px-3 py-2"><span className={badgeTone(vCount > 0 ? "red" : "emerald")}>{safeCell(inv.violation_count)}</span></td>
+                <td className="px-3 py-2"><span className={badgeTone(violationTone)}>{safeCell(inv.violation_count)}</span></td>
                 <td className="px-3 py-2">
                   {Array.isArray(inv.sample_rows) && inv.sample_rows.length > 0 ? safeCell(inv.sample_rows.slice(0, 2)) : "0 samples"}
                 </td>
