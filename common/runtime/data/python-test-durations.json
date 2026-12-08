@@ -29,6 +29,7 @@
   "apps/data-engine/tests/test_job_run_health.py": 3.56,
   "apps/data-engine/tests/test_landed_keys.py": 0.87,
   "apps/data-engine/tests/test_llm_agent.py": 0.0,
+  "apps/data-engine/tests/test_llm_semantic_audit.py": 0.1,
   "apps/data-engine/tests/test_m1_m2_postgres_integration.py": 0.38,
   "apps/data-engine/tests/test_macro_refresh_precedes_the_readers.py": 0.18,
   "apps/data-engine/tests/test_moomoo_ledger.py": 1.02,
