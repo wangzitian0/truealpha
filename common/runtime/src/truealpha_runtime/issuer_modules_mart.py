@@ -133,7 +133,8 @@ _IDENTITY_MATCH_SQL = (
     "     and (upper(ei.current_ticker) = upper(split_part(inp.q, ':', 3))"
     "          or lower(ei.listing_id) = lower(inp.q)))"
     " or (regexp_replace(inp.q, '^(?:issuer:cik:|company:cik:|cik:)', '', 'i') ~ '^[0-9]{1,10}$'"
-    "     and ei.cik = lpad(regexp_replace(inp.q, '^(?:issuer:cik:|company:cik:|cik:)', '', 'i'), 10, '0'))"
+    "     and btrim(coalesce(ei.cik, '')) ~ '^[0-9]{1,10}$'"
+    "     and lpad(btrim(ei.cik), 10, '0') = lpad(regexp_replace(inp.q, '^(?:issuer:cik:|company:cik:|cik:)', '', 'i'), 10, '0'))"
     " or upper(ei.lei) = upper(regexp_replace(inp.q, '^(?:issuer:lei:|company:lei:|lei:)', '', 'i'))"
 )
 
@@ -170,7 +171,13 @@ def _display_keys_for_row(row: dict[str, Any]) -> tuple[str, ...]:
             keys.append(clean)
     if isinstance(cik := row.get("cik"), str) and (clean_cik := cik.strip()):
         padded = clean_cik.zfill(10)
-        for cand in (f"issuer:cik:{padded}", f"company:cik:{padded.lstrip('0') or '0'}"):
+        unpadded = padded.lstrip("0") or "0"
+        for cand in (
+            f"issuer:cik:{padded}",
+            f"company:cik:{padded}",
+            f"company:cik:{unpadded}",
+            f"issuer:cik:{unpadded}",
+        ):
             if cand not in keys:
                 keys.append(cand)
     if isinstance(lei := row.get("lei"), str) and (clean_lei := lei.strip()):
@@ -265,9 +272,26 @@ def _append_resolved_candidates(target: list[str], row: dict[str, Any]) -> None:
         parts = lid.split(":")
         if len(parts) >= 3 and (listing_ticker := parts[2].strip().upper()) and listing_ticker not in target:
             target.append(listing_ticker)
-    for pre, k in (("issuer:cik:", "cik"), ("company:cik:", "cik"), ("issuer:lei:", "lei")):
-        if (v := row.get(k)) and f"{pre}{v}" not in target:
-            target.append(f"{pre}{v}")
+    if isinstance(raw_cik := row.get("cik"), str) and (clean_cik := raw_cik.strip()):
+        cik_candidates: tuple[str, ...]
+        if clean_cik.isdigit():
+            padded = clean_cik.zfill(10)
+            unpadded = padded.lstrip("0") or "0"
+            cik_candidates = (
+                padded,
+                unpadded,
+                f"issuer:cik:{padded}",
+                f"company:cik:{padded}",
+                f"company:cik:{unpadded}",
+                f"issuer:cik:{unpadded}",
+            )
+        else:
+            cik_candidates = (f"issuer:cik:{clean_cik}", f"company:cik:{clean_cik}")
+        for cand in cik_candidates:
+            if cand not in target:
+                target.append(cand)
+    if (v := row.get("lei")) and f"issuer:lei:{v}" not in target:
+        target.append(f"issuer:lei:{v}")
 
 
 def resolve_issuer_identity_from_cursor(cur: Any, issuer_id: str) -> tuple[list[str], dict[str, str]]:

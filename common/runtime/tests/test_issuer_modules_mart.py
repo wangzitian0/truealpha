@@ -317,3 +317,46 @@ def test_identity_match_and_candidate_expansion_include_listing_id_ticker() -> N
     target_asml: list[str] = ["0000937966"]
     _append_resolved_candidates(target_asml, {"listing_id": "listing:xnas:asml"})
     assert "ASML" in target_asml
+
+
+def test_append_resolved_candidates_and_display_keys_emit_padded_and_unpadded_cik_forms() -> None:
+    """Padded and unpadded numeric CIKs must resolve symmetrically (#2012)."""
+    from truealpha_runtime.issuer_modules_mart import (
+        _IDENTITY_MATCH_SQL,
+        _append_resolved_candidates,
+        _display_keys_for_row,
+    )
+
+    padded_targets: list[str] = []
+    _append_resolved_candidates(
+        padded_targets,
+        {"entity_id": "e-1", "cik": "0000320193", "lei": "HWUPKR0MPOU8FGXBT394"},
+    )
+    for expected in (
+        "0000320193",
+        "320193",
+        "issuer:cik:0000320193",
+        "company:cik:0000320193",
+        "company:cik:320193",
+        "issuer:cik:320193",
+        "issuer:lei:HWUPKR0MPOU8FGXBT394",
+    ):
+        assert expected in padded_targets
+
+    unpadded_targets: list[str] = []
+    _append_resolved_candidates(unpadded_targets, {"entity_id": "e-2", "cik": "320193"})
+    for expected in (
+        "0000320193",
+        "320193",
+        "issuer:cik:0000320193",
+        "company:cik:0000320193",
+        "company:cik:320193",
+        "issuer:cik:320193",
+    ):
+        assert expected in unpadded_targets
+
+    display_keys = _display_keys_for_row({"issuer_id": "e-1", "cik": "320193"})
+    for expected in ("issuer:cik:0000320193", "company:cik:0000320193", "company:cik:320193", "issuer:cik:320193"):
+        assert expected in display_keys
+    assert "btrim(coalesce(ei.cik, '')) ~ '^[0-9]{1,10}$'" in _IDENTITY_MATCH_SQL
+    assert "lpad(btrim(ei.cik), 10, '0')" in _IDENTITY_MATCH_SQL

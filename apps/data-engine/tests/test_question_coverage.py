@@ -917,3 +917,120 @@ def test_classify_question_separates_world_absence_and_pipeline_gap() -> None:
     assert entry["actionable_coverage_pct"] == pytest.approx(66.7)
     line = summary_line({"universe_id": TOPT, "cutoff": "2026-11-26T00:00:00Z", "questions": {"q1": entry}})
     assert "2/3 answered (66.7% actionable, gaps=1)" in line
+
+
+def test_materialize_theme_purity_writes_governed_fill_rows_for_unpartitioned_members(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Q6 fill rows (`lane:unvisited:v1`) must cover unpartitioned snapshot members (#2012)."""
+    from datetime import date
+
+    from data_engine.contracts.theme_purity import THEMES
+    from data_engine.datahub.capture_core import theme_purity
+    from factors.base.theme_purity import ThemePurity
+    from factors.types import FactorResult, UnitFamily
+
+    cutoff = datetime(2026, 4, 1, tzinfo=UTC)
+    run_id = "capture-run:" + "a" * 64
+    partitioned = theme_purity.IssuerPartition(
+        cik=320193,
+        partition_id="part-1",
+        period_end=date(2025, 12, 31),
+        consolidated_revenue=Decimal("100"),
+        partition_residual=Decimal("0"),
+        parts=(("Hardware", Decimal("100")),),
+        descriptions=("Hardware",),
+        accession="0000320193-26-000001",
+        extraction_confidence=Decimal("0.9"),
+        extractor="rule:xbrl-tag:v1",
+    )
+    monkeypatch.setattr(theme_purity, "load_partitions", lambda *_a, **_k: (partitioned,))
+    monkeypatch.setattr(theme_purity, "_resolve_member_tickers", lambda *_a, **_k: {})
+
+    def _fake_compute(_conn: Any, partition: theme_purity.IssuerPartition, definition: Any, **_k: Any):
+        result = FactorResult(
+            factor="theme_purity",
+            entity_id="issuer:aapl",
+            value=Decimal("0.75"),
+            unit_family=UnitFamily.RATIO,
+            confidence=Decimal("0.9"),
+            as_of=cutoff,
+            flags=[],
+        )
+        pur = ThemePurity(
+            entity_id="issuer:aapl",
+            theme=definition.theme,
+            result=result,
+            consolidated_revenue=partition.consolidated_revenue,
+            in_theme_revenue=Decimal("75"),
+            out_of_theme_revenue=Decimal("25"),
+            unclassified_revenue=Decimal("0"),
+            partition_residual=Decimal("0"),
+            segments=1,
+        )
+        return pur, "llm:classifier:v1"
+
+    monkeypatch.setattr(theme_purity, "compute_for_theme", _fake_compute)
+
+    class _FakeResult:
+        def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+            self._rows = rows
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            return list(self._rows)
+
+    class _FakeConn:
+        def __init__(self) -> None:
+            self.inserted: list[tuple[Any, ...]] = []
+            self.deleted_fill_run_ids: list[str] = []
+
+        def execute(self, sql: str, params: Any = None) -> _FakeResult:
+            low = " ".join(sql.lower().split())
+            if low.startswith("delete from mart.issuer_theme_purity"):
+                self.deleted_fill_run_ids.append(str(params[0]))
+                return _FakeResult([])
+            if "join staging.core_snapshot_members" in low and "raw.capture_source_vintages" in low:
+                return _FakeResult(
+                    [("issuer:aapl", "companyfacts:CIK0000320193"), ("issuer:acgl", "companyfacts:CIK0000947484")]
+                )
+            if "join staging.core_snapshot_members" in low:
+                return _FakeResult([("issuer:aapl",), ("issuer:acgl",), ("issuer:no-cf",)])
+            if low.startswith("insert into mart.issuer_theme_purity"):
+                assert isinstance(params, tuple)
+                self.inserted.append(params)
+                return _FakeResult([])
+            if "select issuer_id, availability_status, reason_codes, theme_share from mart.issuer_theme_purity" in low:
+                rows = [(p[1], p[20], p[18], p[10]) for p in sorted(self.inserted, key=lambda r: (r[1], r[3]))]
+                return _FakeResult(rows)
+            return _FakeResult([])
+
+    conn = _FakeConn()
+    rows = theme_purity.materialize_theme_purity(conn, run_id=run_id, cutoff=cutoff, persist_invocations=False)  # type: ignore[arg-type]
+
+    assert conn.deleted_fill_run_ids == [run_id]
+    assert len(rows) == len(THEMES)
+
+    real_rows = [r for r in conn.inserted if r[1] == "issuer:aapl"]
+    fill_rows = [r for r in conn.inserted if r[1] in ("issuer:acgl", "issuer:no-cf")]
+    assert len(real_rows) == len(THEMES)
+    assert len(fill_rows) == 2 * len(THEMES)
+
+    for fr in fill_rows:
+        assert fr[2] is None  # cik
+        assert fr[8] is None  # period_end
+        assert fr[9] is None  # partition_id
+        assert fr[10] is None  # theme_share
+        assert fr[16] == 0  # segments
+        assert fr[17] == Decimal("0")  # confidence
+        assert fr[18] == ["no_segment_partition"]  # reason_codes
+        assert fr[19] == "lane:unvisited:v1"  # extractor
+        assert fr[20] == "unavailable"  # availability_status
+        assert fr[21] == "degraded"  # source_evidence_status
+
+    cells = {c.subject_id: c for c in theme_purity_cells(conn, run_id)}  # type: ignore[arg-type]
+    assert set(cells) == {"issuer:aapl", "issuer:acgl", "issuer:no-cf"}
+    assert cells["issuer:aapl"].answered is True
+    assert cells["issuer:acgl"].answered is False
+    assert cells["issuer:acgl"].reason == "no_segment_partition"
+    assert cells["issuer:no-cf"].answered is False
+    assert cells["issuer:no-cf"].reason == "no_segment_partition"

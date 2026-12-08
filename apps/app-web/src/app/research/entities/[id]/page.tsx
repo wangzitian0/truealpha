@@ -151,6 +151,7 @@ export default async function EntityDetailPage({
           {(detail.node_values?.length ?? 0) > 0 && <div className="rounded-xl border border-border bg-card p-5"><h2 className="text-base font-semibold">Metric forest nodes</h2><TraceInputsTable nodeValues={detail.node_values ?? []} /></div>}
           {analystRatings && (() => {
             const analysts = analystRatings.analysts ?? [];
+            const hasInstitution = analysts.some((a) => Boolean(a.institution));
             return (
               <div className="space-y-3 rounded-xl border border-border bg-card p-5" data-testid="entity-analyst-section">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -167,12 +168,22 @@ export default async function EntityDetailPage({
                   <>
                     <ResearchTable
                       caption="Per-analyst calls &amp; 90-day matured track record"
-                      headers={["Analyst", "Institution", "Rating", "Target", "Date", "Matured", "Hit rate", "Avg 90d return", "Conf"]}
+                      headers={[
+                        "Analyst",
+                        ...(hasInstitution ? ["Institution"] : []),
+                        "Rating",
+                        "Target",
+                        "Date",
+                        "Matured",
+                        "Hit rate",
+                        "Avg 90d return",
+                        "Conf",
+                      ]}
                     >
                       {analysts.map((a, idx) => (
                         <tr key={`${a.analyst_id ?? idx}`} className="border-t border-border font-mono text-xs">
                           <td className={`${td} font-sans font-medium text-white`}>{formatCell(a.analyst_name ?? a.analyst_id)}</td>
-                          <td className={`${td} font-sans text-gray-300`}>{formatCell(a.institution)}</td>
+                          {hasInstitution && <td className={`${td} font-sans text-gray-300`}>{formatCell(a.institution)}</td>}
                           <td className={`${td} tabular-nums`}>{formatCell(a.latest_rating)}</td>
                           <td className={`${td} tabular-nums`}>{formatCell(formatRatio(a.latest_target_price))}</td>
                           <td className={td}>{formatCell(a.latest_date)}</td>

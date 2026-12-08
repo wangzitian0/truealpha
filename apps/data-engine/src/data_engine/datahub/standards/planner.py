@@ -221,7 +221,28 @@ def deepening_cells(
         if iss.listing_id:
             by_subject.setdefault(iss.listing_id, iss)
     by_cik = {iss.cik: iss for iss in issuers if iss.cik is not None}
+    missing_guidance_issuers: list[UniverseIssuer] = []
+    if has_table(connection, "staging.company_guidance_facts"):
+        ciks = sorted(by_cik)
+        present_ciks = {
+            int(row[0])
+            for row in safe_fetchall(
+                connection,
+                "select distinct cik from staging.company_guidance_facts where cik = any(%s) and knowable_at <= %s",
+                (ciks, cutoff),
+            )
+            if row and row[0] is not None
+        }
+        missing_guidance_issuers = [by_cik[cik_int] for cik_int in ciks if cik_int not in present_ciks]
+
+    guidance_quota = (
+        min(len(missing_guidance_issuers), max(1, max_cells // 4))
+        if (max_cells >= 2 and missing_guidance_issuers)
+        else 0
+    )
+    non_guidance_cap = max_cells - guidance_quota
     candidates: list[DeepeningCandidate] = []
+    overflow_low_conf: list[DeepeningCandidate] = []
     seen: set[tuple[str, str]] = set()
 
     def _add(
@@ -230,16 +251,22 @@ def deepening_cells(
         reason: DeepeningReason,
         detail: str = "",
         conf: Decimal | None = None,
+        *,
+        limit: int = max_cells,
+        overflow: list[DeepeningCandidate] | None = None,
     ) -> None:
-        if issuer is None or issuer.cik is None or len(candidates) >= max_cells:
+        if issuer is None or issuer.cik is None:
             return
         key = (issuer.issuer_id, standard)
         if key in seen:
             return
+        cand = DeepeningCandidate(issuer=issuer, standard=standard, reason=reason, detail=detail, confidence=conf)
+        if len(candidates) >= limit:
+            if overflow is not None:
+                overflow.append(cand)
+            return
         seen.add(key)
-        candidates.append(
-            DeepeningCandidate(issuer=issuer, standard=standard, reason=reason, detail=detail, confidence=conf)
-        )
+        candidates.append(cand)
 
     if has_table(connection, "mart.oracle_outcomes"):
         rows = safe_fetchall(
@@ -253,7 +280,13 @@ def deepening_cells(
         for subject_id, field_name, oracle_kind in rows:
             raw_field = str(field_name or "employees_total")
             std = "employees_total" if raw_field in ("headcount", "employees_total") else raw_field
-            _add(by_subject.get(str(subject_id)), std, "oracle_disagree", f"oracle_kind={oracle_kind}")
+            _add(
+                by_subject.get(str(subject_id)),
+                std,
+                "oracle_disagree",
+                f"oracle_kind={oracle_kind}",
+                limit=max_cells,
+            )
 
     if len(candidates) < max_cells and has_table(connection, "staging.model_invocations"):
         rows = safe_fetchall(
@@ -277,9 +310,15 @@ def deepening_cells(
         )
         for cik_val, std, model_name, accession in rows:
             matched_iss = by_cik.get(int(cik_val)) if cik_val is not None else None
-            _add(matched_iss, str(std or "employees_total"), "v1_declined", f"model={model_name} accession={accession}")
+            _add(
+                matched_iss,
+                str(std or "employees_total"),
+                "v1_declined",
+                f"model={model_name} accession={accession}",
+                limit=max_cells,
+            )
 
-    if len(candidates) < max_cells and has_table(connection, "mart.cell_confidence"):
+    if has_table(connection, "mart.cell_confidence"):
         rows = safe_fetchall(
             connection,
             "select subject_id, metric, confidence "
@@ -292,23 +331,27 @@ def deepening_cells(
             raw_std = str(metric_name or "supply_chain")
             std = "employees_total" if raw_std in ("headcount", "employees_total") else raw_std
             conf_dec = Decimal(str(conf_val)) if conf_val is not None else None
-            _add(by_subject.get(str(subject_id)), std, "low_confidence", f"metric={raw_std}", conf_dec)
-
-    if len(candidates) < max_cells and has_table(connection, "staging.company_guidance_facts"):
-        ciks = sorted(by_cik)
-        present_ciks = {
-            int(row[0])
-            for row in safe_fetchall(
-                connection,
-                "select distinct cik from staging.company_guidance_facts where cik = any(%s) and knowable_at <= %s",
-                (ciks, cutoff),
+            _add(
+                by_subject.get(str(subject_id)),
+                std,
+                "low_confidence",
+                f"metric={raw_std}",
+                conf_dec,
+                limit=non_guidance_cap,
+                overflow=overflow_low_conf,
             )
-            if row and row[0] is not None
-        }
-        for cik_int in ciks:
-            if len(candidates) >= max_cells:
-                break
-            if cik_int not in present_ciks:
-                _add(by_cik.get(cik_int), "company_guidance", "missing_guidance", "no guidance fact at cutoff")
+
+    for iss in missing_guidance_issuers:
+        if len(candidates) >= max_cells:
+            break
+        _add(iss, "company_guidance", "missing_guidance", "no guidance fact at cutoff")
+
+    for cand in overflow_low_conf:
+        if len(candidates) >= max_cells:
+            break
+        key = (cand.issuer.issuer_id, cand.standard)
+        if key not in seen:
+            seen.add(key)
+            candidates.append(cand)
 
     return candidates[:max_cells]

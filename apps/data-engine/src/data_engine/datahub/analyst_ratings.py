@@ -257,6 +257,28 @@ def _valid_rating_point(r_item: object, cutoff_iso: str) -> tuple[str, int] | No
     return (rec_date[:10], rating_int) if _RATING_MIN <= rating_int <= _RATING_MAX else None
 
 
+def _extract_analyst_id(analyst_info: Mapping[str, Any]) -> str:
+    return str(
+        analyst_info.get("analyst_id") or analyst_info.get("analyst_uid") or analyst_info.get("analyst_name") or ""
+    ).strip()
+
+
+def _extract_institution(entry: Mapping[str, Any], analyst_info: Mapping[str, Any]) -> str | None:
+    """Return institution name from flat keys or nested ``institution_info`` without fabricating."""
+    flat_keys = ("institution_name", "institution", "broker_name", "org_name", "firm_name")
+    for source in (analyst_info, entry):
+        for key in flat_keys:
+            if raw := str(source.get(key) or "").strip():
+                return raw
+    for source in (analyst_info, entry):
+        nested = source.get("institution_info")
+        if isinstance(nested, Mapping):
+            for key in ("institution_name", "org_name", "name", "broker_name"):
+                if raw := str(nested.get(key) or "").strip():
+                    return raw
+    return None
+
+
 def parse_rating_summary(payload: object, *, as_of: datetime) -> list[AnalystRatingItem]:
     if (
         _is_empty(payload)
@@ -269,7 +291,7 @@ def parse_rating_summary(payload: object, *, as_of: datetime) -> list[AnalystRat
     for entry in summaries:
         if not isinstance(entry, Mapping) or not isinstance(analyst_info := entry.get("analyst_info"), Mapping):
             continue
-        analyst_id = str(analyst_info.get("analyst_id") or analyst_info.get("analyst_name") or "").strip()
+        analyst_id = _extract_analyst_id(analyst_info)
         if not analyst_id or not isinstance(items := entry.get("rating_item_list"), list):
             continue
         points = [pt for item in items if (pt := _valid_rating_point(item, cutoff_iso)) is not None]
@@ -416,7 +438,7 @@ def compute_matured_track_record(
     for entry in summaries:
         if not isinstance(entry, Mapping) or not isinstance(analyst_info := entry.get("analyst_info"), Mapping):
             continue
-        analyst_id = str(analyst_info.get("analyst_id") or analyst_info.get("analyst_name") or "").strip()
+        analyst_id = _extract_analyst_id(analyst_info)
         if not analyst_id or not isinstance(items := entry.get("rating_item_list"), list):
             continue
         conf = _analyst_confidence(analyst_id, analyst_info.get("success_rate"))
@@ -457,7 +479,7 @@ def compute_per_analyst_summaries(
     for entry in summaries:
         if not isinstance(entry, Mapping) or not isinstance(analyst_info := entry.get("analyst_info"), Mapping):
             continue
-        analyst_id = str(analyst_info.get("analyst_id") or analyst_info.get("analyst_name") or "").strip()
+        analyst_id = _extract_analyst_id(analyst_info)
         if not analyst_id or analyst_id in seen_ids or not isinstance(items := entry.get("rating_item_list"), list):
             continue
         points = [pt for item in items if (pt := _valid_rating_point(item, cutoff_iso)) is not None]
@@ -465,13 +487,7 @@ def compute_per_analyst_summaries(
             continue
         seen_ids.add(analyst_id)
         analyst_name = str(analyst_info.get("analyst_name") or analyst_id).strip() or analyst_id
-        raw_inst = (
-            analyst_info.get("institution_name")
-            or analyst_info.get("institution")
-            or analyst_info.get("broker_name")
-            or ""
-        )
-        institution = str(raw_inst).strip() or None
+        institution = _extract_institution(entry, analyst_info)
         latest_date, latest_rating = max(points, key=lambda pt: pt[0])
         latest_entry = next(
             (

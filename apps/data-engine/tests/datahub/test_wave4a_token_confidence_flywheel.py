@@ -430,3 +430,57 @@ def test_extract_headcount_fallback_end_to_end(monkeypatch: pytest.MonkeyPatch) 
     )
     assert outcome.status == "resolved"
     assert outcome.value == 23400
+
+
+def test_select_deepening_candidates_reserves_guidance_slots_and_backfills() -> None:
+    """Missing guidance must not be starved by low_confidence overflow (#2012)."""
+    issuers = [UniverseIssuer(f"issuer:cik:{i:010d}", f"T{i}", f"lst:{i}", 1000 + i) for i in range(12)]
+    low_conf_rows = [(f"lst:{i}", "supply_chain", Decimal("0.40")) for i in range(12)]
+
+    def _resolve_all_missing(sql: str, params: Any) -> _DummyCursor:
+        low = " ".join(sql.lower().split())
+        if "to_regclass" in low:
+            target = params[0] if params else sql.split("'")[1]
+            return _DummyCursor((target,))
+        if "from mart.cell_confidence" in low:
+            return _DummyCursor(rows=low_conf_rows)
+        return _DummyCursor(rows=[])
+
+    picked = deepening_cells(_FakeConn(_resolve_all_missing), issuers, cutoff=CUTOFF, max_cells=8)
+    assert len(picked) == 8
+    reasons = [c.reason for c in picked]
+    assert reasons.count("low_confidence") == 6
+    assert reasons.count("missing_guidance") == 2
+
+    def _resolve_one_missing(sql: str, params: Any) -> _DummyCursor:
+        low = " ".join(sql.lower().split())
+        if "to_regclass" in low:
+            target = params[0] if params else sql.split("'")[1]
+            return _DummyCursor((target,))
+        if "from mart.cell_confidence" in low:
+            return _DummyCursor(rows=low_conf_rows)
+        if "from staging.company_guidance_facts" in low:
+            return _DummyCursor(rows=[(1000 + i,) for i in range(1, 12)])
+        return _DummyCursor(rows=[])
+
+    backfilled = deepening_cells(_FakeConn(_resolve_one_missing), issuers, cutoff=CUTOFF, max_cells=8)
+    assert len(backfilled) == 8
+    backfill_reasons = [c.reason for c in backfilled]
+    assert backfill_reasons.count("missing_guidance") == 1
+    assert backfill_reasons.count("low_confidence") == 7
+
+    # Higher-priority oracle_disagree + v1_declined must never be displaced by missing_guidance.
+    def _resolve_high_priority(sql: str, params: Any) -> _DummyCursor:
+        low = " ".join(sql.lower().split())
+        if "to_regclass" in low:
+            target = params[0] if params else sql.split("'")[1]
+            return _DummyCursor((target,))
+        if "from mart.oracle_outcomes" in low:
+            return _DummyCursor(rows=[(f"lst:{i}", "headcount", "sec_10k") for i in range(5)])
+        if "from staging.model_invocations" in low:
+            return _DummyCursor(rows=[(1005 + i, "supply_chain", "glm", "acc") for i in range(3)])
+        return _DummyCursor(rows=[])
+
+    high_prio = deepening_cells(_FakeConn(_resolve_high_priority), issuers, cutoff=CUTOFF, max_cells=8)
+    assert len(high_prio) == 8
+    assert [c.reason for c in high_prio] == ["oracle_disagree"] * 5 + ["v1_declined"] * 3
