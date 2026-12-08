@@ -102,6 +102,7 @@ def test_only_a_connection_error_is_a_transient_fetch_error() -> None:
     """`fetch_error:ValueError` repeats on the same payload; an unlisted exception is our own gap."""
     assert str(registration("fetch_error:ValueError").reason_class) == "disputed"  # type: ignore[union-attr]
     assert str(registration("fetch_error:MoomooConnectionError").reason_class) == "transient"  # type: ignore[union-attr]
+    assert str(registration("fetch_error:MoomooSymbolNotFoundError").reason_class) == "world_absence"  # type: ignore[union-attr]
     assert str(registration("fetch_error:KeyError").reason_class) == "pipeline_gap"  # type: ignore[union-attr]
 
 

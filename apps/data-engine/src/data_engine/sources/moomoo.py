@@ -20,6 +20,18 @@ class MoomooConnectionError(Exception):
     pass
 
 
+class MoomooSymbolNotFoundError(Exception):
+    """Raised when Moomoo reports that the requested ticker symbol does not exist or is delisted."""
+
+
+_SYMBOL_NOT_FOUND_MARKERS = ("unknown stock", "invalid stock")
+
+
+def _is_symbol_not_found(detail: str) -> bool:
+    lowered = detail.lower()
+    return any(marker in lowered for marker in _SYMBOL_NOT_FOUND_MARKERS)
+
+
 def _preflight_check(host: str, port: int, timeout: float = 3.0) -> None:
     try:
         with socket.create_connection((host, port), timeout=timeout):
@@ -70,7 +82,10 @@ def _call(ctx, endpoint: str, caller: str, fn, *, identity: FetchKey, request_ur
         if not ok:
             call.fail(str(rest[0] if rest else "unknown error"))
     if not ok:
-        raise MoomooConnectionError(f"{endpoint} failed: {rest[0] if rest else 'unknown error'}")
+        detail = str(rest[0] if rest else "unknown error")
+        if _is_symbol_not_found(detail):
+            raise MoomooSymbolNotFoundError(f"{endpoint} failed: {detail}")
+        raise MoomooConnectionError(f"{endpoint} failed: {detail}")
     return rest[0] if len(rest) == 1 else rest
 
 

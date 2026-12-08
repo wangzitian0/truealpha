@@ -9,9 +9,19 @@ from typing import Any
 from psycopg import Connection
 from truealpha_contracts.environment_contract import load_environment_contract
 from truealpha_contracts.execution import AvailabilityStatus, InputEvidenceStatus
+from truealpha_contracts.reasons import ReasonClass, registration
 from truealpha_contracts.universes import universes_with_role
 
 LOW_CONFIDENCE_FLOOR = Decimal("0.50")
+
+
+def has_not_applicable_reason(reason_codes: Iterable[str]) -> bool:
+    """Return True when any outcome code in `reason_codes` has class `not_applicable`."""
+    for code in reason_codes:
+        entry = registration(str(code))
+        if entry is not None and entry.reason_class is ReasonClass.NOT_APPLICABLE:
+            return True
+    return False
 
 
 def contract_not_applicable_issuer_ids(
@@ -61,7 +71,7 @@ def availability_status_for(
 ) -> AvailabilityStatus:
     reasons = set(reason_codes)
     if availability == "unavailable":
-        if not_applicable and "missing_gross_profit" in reasons:
+        if has_not_applicable_reason(reasons) or (not_applicable and "missing_gross_profit" in reasons):
             return AvailabilityStatus.NOT_APPLICABLE
         return AvailabilityStatus.UNAVAILABLE
     if freshness == "stale" or "stale_input" in reasons:

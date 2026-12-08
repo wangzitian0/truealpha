@@ -351,6 +351,24 @@ def test_moomoo_failures_reach_the_same_ledger_with_their_error(call_ledger) -> 
     assert succeeded.ok is True and succeeded.status_code == mm.moomoo.RET_OK
 
 
+@pytest.mark.usefixtures("idle_moomoo_gate")
+def test_moomoo_unknown_stock_raises_symbol_not_found_instead_of_connection_error(call_ledger) -> None:
+    from data_engine.sources import moomoo as mm
+
+    with pytest.raises(mm.MoomooSymbolNotFoundError):
+        mm._call(
+            ctx=object(),
+            endpoint="get_research_analyst_consensus",
+            caller="test",
+            fn=lambda _c: (mm.moomoo.RET_ERROR, "Unknown stock. US.WBD"),
+            identity=FetchKey("moomoo", "get_research_analyst_consensus", "symbol:WBD", "2026-12-07"),
+        )
+    assert not issubclass(mm.MoomooSymbolNotFoundError, mm.MoomooConnectionError)
+    (row,) = call_ledger
+    assert (row.source, row.endpoint, row.ok) == ("moomoo", "get_research_analyst_consensus", False)
+    assert "Unknown stock" in str(row.error)
+
+
 # --- the standing check: no vendor call outside the gateway, and every gateway call names its key ----
 
 #: The source tree and the scripts: the two places that make vendor calls (`mypy` skips `scripts/`).

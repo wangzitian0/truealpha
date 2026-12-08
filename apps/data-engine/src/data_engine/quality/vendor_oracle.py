@@ -8,6 +8,8 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from factors.snapshot_inputs import OperatingBranch
+
 from data_engine.datahub.capture_core.concept_mapping import DEFAULT_RULESET
 from data_engine.sources import sec
 
@@ -37,7 +39,12 @@ _EXTRA_REVENUE = (
 _REVENUE_CONCEPTS = _ruleset_us_gaap_concepts(
     "revenue", "bank_revenue", "interest_income_expense_net", "noninterest_income", extra=_EXTRA_REVENUE
 )
-_COGS_CONCEPTS = _ruleset_us_gaap_concepts("cost_of_revenue", "insurance_claims")
+_COGS_CONCEPTS = _ruleset_us_gaap_concepts("cost_of_revenue")
+_TOTAL_INSURANCE_EXPENSE_CONCEPTS = frozenset({"BenefitsLossesAndExpenses"})
+_INSURANCE_CLAIMS_CONCEPTS = _ruleset_us_gaap_concepts("insurance_claims")
+_PURE_INSURANCE_CLAIMS_CONCEPTS = tuple(
+    c for c in _INSURANCE_CLAIMS_CONCEPTS if c not in _TOTAL_INSURANCE_EXPENSE_CONCEPTS
+)
 _ASSETS_CONCEPTS = _ruleset_us_gaap_concepts("total_assets")
 
 
@@ -102,11 +109,71 @@ def total_assets(facts: dict[str, Any], cutoff: date) -> VendorFact | None:
     return latest_across_variants(facts, _ASSETS_CONCEPTS, "USD", cutoff)
 
 
-def gross_profit(facts: dict[str, Any], cutoff: date) -> VendorFact | None:
+def _insurance_gross_profit(
+    facts: dict[str, Any],
+    cutoff: date,
+    *,
+    direct: VendorFact | None,
+    revenue_by_period: dict[date, tuple[Decimal, date]],
+    latest_rev_end: date | None,
+) -> VendorFact | None:
+    if direct is not None:
+        return direct
+    if latest_rev_end is None:
+        return None
+    rev_val, rev_filed = revenue_by_period[latest_rev_end]
+    pure_claims = _all_periods(facts, _PURE_INSURANCE_CLAIMS_CONCEPTS, cutoff)
+    if latest_rev_end in pure_claims:
+        claims_val, claims_filed = pure_claims[latest_rev_end]
+        cost_by_period = _all_periods(facts, _COGS_CONCEPTS, cutoff)
+        if latest_rev_end in cost_by_period:
+            cost_val, cost_filed = cost_by_period[latest_rev_end]
+            return VendorFact(
+                value=rev_val - claims_val - cost_val,
+                period_end=latest_rev_end,
+                concept="Revenues-InsuranceClaims-CostOfRevenue",
+                filed=max(rev_filed, claims_filed, cost_filed),
+            )
+        return VendorFact(
+            value=rev_val - claims_val,
+            period_end=latest_rev_end,
+            concept="Revenues-InsuranceClaims",
+            filed=max(rev_filed, claims_filed),
+        )
+    total_expenses = _all_periods(facts, tuple(_TOTAL_INSURANCE_EXPENSE_CONCEPTS), cutoff)
+    if latest_rev_end in total_expenses:
+        exp_val, exp_filed = total_expenses[latest_rev_end]
+        return VendorFact(
+            value=rev_val - exp_val,
+            period_end=latest_rev_end,
+            concept="Revenues-InsuranceExpenses",
+            filed=max(rev_filed, exp_filed),
+        )
+    return None
+
+
+def gross_profit(
+    facts: dict[str, Any],
+    cutoff: date,
+    *,
+    branch: OperatingBranch = OperatingBranch.NON_FINANCIAL,
+) -> VendorFact | None:
     direct = latest_across_variants(facts, ("GrossProfit",), "USD", cutoff)
     revenue_by_period = _all_periods(facts, _REVENUE_CONCEPTS, cutoff)
+    latest_rev_end = max(revenue_by_period) if revenue_by_period else None
+    if latest_rev_end is not None and direct is not None and direct.period_end != latest_rev_end:
+        direct = None
+    if branch is OperatingBranch.INSURANCE:
+        return _insurance_gross_profit(
+            facts,
+            cutoff,
+            direct=direct,
+            revenue_by_period=revenue_by_period,
+            latest_rev_end=latest_rev_end,
+        )
     cost_by_period = _all_periods(facts, _COGS_CONCEPTS, cutoff)
-    shared = set(revenue_by_period) & set(cost_by_period)
+    target_ends = {latest_rev_end} if latest_rev_end is not None else set(revenue_by_period)
+    shared = target_ends & set(cost_by_period)
     derived: VendorFact | None = None
     if shared:
         end = max(shared)
