@@ -41,10 +41,33 @@ LEDGER_COVERAGE_DAYS = 8
 _DB_HYGIENE_CACHE_TTL_SECONDS = 60.0
 _DB_HYGIENE_LOCK = threading.Lock()
 _DB_HYGIENE_CACHE: tuple[float, dict[str, Any]] | None = None
-_DATAHUB_STATS_CACHE_TTL_SECONDS = 30.0
+_DATAHUB_STATS_CACHE_TTL_SECONDS = 60.0
 _DATAHUB_STATS_LOCK = threading.Lock()
-_DATAHUB_STATS_CACHE: tuple[float, DatahubStatsResponse] | None = None
+_DATAHUB_STATS_CACHE: tuple[float, tuple[Any, ...], DatahubStatsResponse] | None = None
 _DEFAULT_WITH_OPS_READER = with_ops_reader
+_DATAHUB_WATERMARK_COLS = (
+    "raw_max",
+    "ledger_max",
+    "model_max",
+    "health_max",
+    "inv_max",
+    "oracle_max",
+    "capture_max",
+    "conf_max",
+    "qcov_max",
+)
+_DATAHUB_WATERMARK_SQL = """
+select
+  case when to_regclass('raw.fetches') is not null then (select max(id) from raw.fetches) end as raw_max,
+  case when to_regclass('staging.api_call_ledger') is not null then (select max(id) from staging.api_call_ledger) end as ledger_max,
+  case when to_regclass('staging.model_invocations') is not null then (select max(id) from staging.model_invocations) end as model_max,
+  case when to_regclass('staging.ingestion_health_log') is not null then (select max(id) from staging.ingestion_health_log) end as health_max,
+  case when to_regclass('ops.output_invariant_results') is not null then (select max(result_id) from ops.output_invariant_results) end as inv_max,
+  case when to_regclass('mart.oracle_outcomes') is not null then (select max(outcome_id) from mart.oracle_outcomes) end as oracle_max,
+  case when to_regclass('ops.capture_status') is not null then (select max(cutoff)::text from ops.capture_status) end as capture_max,
+  case when to_regclass('mart.datahub_confidence_report') is not null then (select max(created_at)::text from mart.datahub_confidence_report) end as conf_max,
+  case when to_regclass('mart.question_coverage_report') is not null then (select max(created_at)::text from mart.question_coverage_report) end as qcov_max
+"""
 
 
 def _clear_db_hygiene_cache() -> None:
@@ -1202,18 +1225,20 @@ def get_ops_overview(*, database_url: str | None = None) -> OpsOverviewResponse:
     return with_ops_reader(_q, database_url=database_url)
 
 
+def _datahub_watermark(cur: Any) -> tuple[Any, ...] | None:
+    try:
+        cur.execute(_DATAHUB_WATERMARK_SQL)
+        row = cur.fetchone()
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(row, dict) and all(col in row for col in _DATAHUB_WATERMARK_COLS):
+        return tuple(row[col] for col in _DATAHUB_WATERMARK_COLS)
+    return None
+
+
 def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsResponse:
     global _DATAHUB_STATS_CACHE
     use_cache = database_url is None and with_ops_reader is _DEFAULT_WITH_OPS_READER
-    if use_cache:
-        now_mono = time.monotonic()
-        with _DATAHUB_STATS_LOCK:
-            if (
-                _DATAHUB_STATS_CACHE is not None
-                and now_mono - _DATAHUB_STATS_CACHE[0] < _DATAHUB_STATS_CACHE_TTL_SECONDS
-            ):
-                return _DATAHUB_STATS_CACHE[1]
-
     contract = load_environment_contract()
     sentinel_likes = [id_prefix_like(k) for k, u in contract.universes.items() if u.is_sentinel]
 
@@ -1222,6 +1247,17 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
         return [dict(r) for r in cur.fetchall()]
 
     def _q(cur: Any) -> DatahubStatsResponse:
+        global _DATAHUB_STATS_CACHE
+        watermark = _datahub_watermark(cur) if use_cache else None
+        if watermark is not None:
+            now_mono = time.monotonic()
+            with _DATAHUB_STATS_LOCK:
+                if (
+                    _DATAHUB_STATS_CACHE is not None
+                    and _DATAHUB_STATS_CACHE[1] == watermark
+                    and now_mono - _DATAHUB_STATS_CACHE[0] < _DATAHUB_STATS_CACHE_TTL_SECONDS
+                ):
+                    return _DATAHUB_STATS_CACHE[2]
         env_rows = _optional_rows(cur, "select environment from mart.environment_identity limit 1")
         env_name = (
             str(env_rows[0]["environment"]) if env_rows and env_rows[0].get("environment") else settings.environment
@@ -1653,13 +1689,13 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             db_hygiene=db_hygiene,
             backup_status=backup_status,
         )
-        return stats.model_copy(update={"diff": build_datahub_fact_diff(stats)})
+        result = stats.model_copy(update={"diff": build_datahub_fact_diff(stats)})
+        if watermark is not None:
+            with _DATAHUB_STATS_LOCK:
+                _DATAHUB_STATS_CACHE = (time.monotonic(), watermark, result)
+        return result
 
-    result = with_ops_reader(_q, database_url=database_url)
-    if use_cache:
-        with _DATAHUB_STATS_LOCK:
-            _DATAHUB_STATS_CACHE = (time.monotonic(), result)
-    return result
+    return with_ops_reader(_q, database_url=database_url)
 
 
 def get_admin_settings(*, database_url: str | None = None) -> AdminSettingsResponse:

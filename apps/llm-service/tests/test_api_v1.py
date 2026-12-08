@@ -1314,25 +1314,41 @@ def test_get_datahub_stats_ttl_cache_and_raw_source_where_pushdown(monkeypatch: 
     from contextlib import nullcontext
     from types import SimpleNamespace
 
-    calls = 0
+    heavy_queries = 0
     executed: list[str] = []
+    wm_state = {
+        "raw_max": 10,
+        "ledger_max": 20,
+        "model_max": 30,
+        "health_max": 1,
+        "inv_max": 5,
+        "oracle_max": 6,
+        "capture_max": "2026-12-08",
+        "conf_max": "2026-12-08",
+        "qcov_max": "2026-12-08",
+    }
 
     class _FakeCur:
         def __init__(self) -> None:
             self.connection = SimpleNamespace(transaction=lambda: nullcontext())
+            self._sql = ""
 
         def execute(self, sql: str, _params: Any = None) -> None:
-            executed.append(" ".join(sql.split()))
+            nonlocal heavy_queries
+            self._sql = " ".join(sql.split())
+            executed.append(self._sql)
+            if "from raw.fetches where not" in self._sql.lower():
+                heavy_queries += 1
 
         def fetchall(self) -> list[dict[str, Any]]:
             return []
 
         def fetchone(self) -> dict[str, Any] | None:
+            if "as raw_max" in self._sql:
+                return dict(wm_state)
             return None
 
     def _fake_reader(fn: Any, **_kwargs: Any) -> Any:
-        nonlocal calls
-        calls += 1
         return fn(_FakeCur())
 
     admin_service._clear_datahub_stats_cache()
@@ -1344,14 +1360,20 @@ def test_get_datahub_stats_ttl_cache_and_raw_source_where_pushdown(monkeypatch: 
         first = admin_service.get_datahub_stats()
         second = admin_service.get_datahub_stats()
         assert first is second
-        assert calls == 1
+        assert heavy_queries == 1
         assert any(
             "from raw.fetches where not (source ~" in sql.lower() and "group by source" in sql.lower()
             for sql in executed
         )
 
+        # Simulated DB insert updates watermark -> immediate cache invalidation
+        wm_state["health_max"] = 2
+        third = admin_service.get_datahub_stats()
+        assert third is not first
+        assert heavy_queries == 2
+
         # Explicit database_url bypasses cache cleanly
         admin_service.get_datahub_stats(database_url="postgresql://explicit")
-        assert calls == 2
+        assert heavy_queries == 3
     finally:
         admin_service._clear_datahub_stats_cache()
