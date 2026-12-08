@@ -1407,22 +1407,34 @@ def extract_headcount_from_filing_text(
     )
 
 
-COMPANY_GUIDANCE_PROMPT_VERSION = "company-guidance-extract:v1"
+COMPANY_GUIDANCE_PROMPT_VERSION = "company-guidance-extract:v2"
 COMPANY_GUIDANCE_INSTRUCTIONS = (
-    "You extract management's stated full-year annual earnings, net income, EPS, or revenue growth guidance "
-    "rate (in percentage points, e.g., 18.5 for 18.5% YoY growth; use the midpoint if a range is stated) "
-    "verbatim from an issuer's SEC filing text. Rules: "
-    "1. Prefer eps_growth or net_income_growth; use revenue_growth only when earnings guidance is absent. "
-    "2. Provide the exact verbatim evidence_quote (<=240 chars) stating the percentage guidance. "
-    "3. If management states no quantitative growth percentage guidance, answer null. "
-    'Respond ONLY with a JSON object: {"growth_pct": <number|null>, '
-    '"metric_basis": <"eps_growth"|"net_income_growth"|"revenue_growth"|null>, '
-    '"fiscal_period": <"FY2026"|null>, "evidence_quote": <str>, "reason": <one short sentence>}'
+    "You extract management's forward guidance for EPS, net income, or revenue from SEC filings "
+    "(including Form 8-K Item 2.02 / EX-99.1 outlook releases and Form 10-K/20-F outlook sections). Rules: "
+    "1. Prefer eps_growth or net_income_growth; use revenue_growth when earnings growth guidance is absent. "
+    "2. If management states an explicit YoY growth percentage (e.g., 18.5 or range midpoint), set growth_pct. "
+    "3. Otherwise, if management states a dollar revenue/income or per-share EPS outlook (single figure or range), "
+    "leave growth_pct null and set guided_low, guided_high, guided_unit "
+    '("usd"|"usd_million"|"usd_billion"|"per_share"), and prior_base_value if a comparable prior base is stated '
+    "or provided in the prompt context. "
+    "4. Provide the verbatim evidence_quote (<=240 chars) containing those numbers and forward fiscal_period. "
+    "5. If no forward quantitative outlook exists, set both growth_pct and guided_low to null. "
+    'Respond ONLY with JSON: {"growth_pct": <number|null>, "guided_low": <number|null>, '
+    '"guided_high": <number|null>, "guided_unit": <"usd"|"usd_million"|"usd_billion"|"per_share"|"percent"|null>, '
+    '"prior_base_value": <number|null>, "metric_basis": <"eps_growth"|"net_income_growth"|"revenue_growth"|null>, '
+    '"fiscal_period": <str|null>, "evidence_quote": <str>, "reason": <one short sentence>}'
 )
 COMPANY_GUIDANCE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "growth_pct": {"type": ["number", "null"]},
+        "guided_low": {"type": ["number", "null"]},
+        "guided_high": {"type": ["number", "null"]},
+        "guided_unit": {
+            "type": ["string", "null"],
+            "enum": ["usd", "usd_million", "usd_billion", "per_share", "percent", None],
+        },
+        "prior_base_value": {"type": ["number", "null"]},
         "metric_basis": {
             "type": ["string", "null"],
             "enum": ["eps_growth", "net_income_growth", "revenue_growth", None],
@@ -1437,11 +1449,12 @@ COMPANY_GUIDANCE_TASK = ModelTask(
     prompt_version=COMPANY_GUIDANCE_PROMPT_VERSION,
     instructions=COMPANY_GUIDANCE_INSTRUCTIONS,
     response_schema=COMPANY_GUIDANCE_SCHEMA,
-    max_tokens=500,
+    max_tokens=550,
     timeout_seconds=120,
 )
 _GUIDANCE_EXCERPT_RE = re.compile(
-    r"guidance|outlook|expect(?:s|ed)?|forecast|anticipate|full[- ]year|fiscal\s+20\d{2}|growth",
+    r"outlook|guidance|expect(?:s|ed)?|forecast|anticipate|full[- ]year|fiscal\s+20\d{2}|"
+    r"revenue\s+is\s+expected|diluted\s+(?:eps|earnings)|billion|million|growth",
     re.IGNORECASE,
 )
 _PCT_RANGE_RE = re.compile(
@@ -1449,6 +1462,14 @@ _PCT_RANGE_RE = re.compile(
     re.IGNORECASE,
 )
 _PCT_SINGLE_RE = re.compile(r"([-+]?\d+(?:\.\d+)?)\s*(?:%|percent)", re.IGNORECASE)
+_GUIDED_NUM_RE = re.compile(r"[-+]?\d[\d,]*(?:\.\d+)?")
+_FISCAL_YEAR_RE = re.compile(r"(20\d{2})")
+_GUIDED_UNIT_MULTIPLIERS: dict[str, Decimal] = {
+    "usd": Decimal("1"),
+    "usd_million": Decimal("1000000"),
+    "usd_billion": Decimal("1000000000"),
+    "per_share": Decimal("1"),
+}
 _ALLOWED_GUIDANCE_BASES = frozenset({"eps_growth", "net_income_growth", "revenue_growth"})
 
 
@@ -1485,7 +1506,35 @@ def _quote_mentions_guidance_pct(quote: str, expected_pct: Decimal) -> bool:
     return False
 
 
-def _parse_company_guidance(content: str, filing_text: str) -> dict[str, Any]:
+def _quote_mentions_guidance_numbers(quote: str, lo: Decimal, hi: Decimal) -> bool:
+    nums: list[Decimal] = []
+    for m in _GUIDED_NUM_RE.finditer(quote):
+        try:
+            nums.append(Decimal(m.group(0).replace(",", "")))
+        except Exception:  # noqa: BLE001
+            continue
+    return any(abs(v - lo) <= Decimal("0.05") for v in nums) and any(abs(v - hi) <= Decimal("0.05") for v in nums)
+
+
+def _is_stale_fiscal_period(fiscal_period: str | None, reference_year: int | None) -> bool:
+    if not fiscal_period or reference_year is None:
+        return False
+    m = _FISCAL_YEAR_RE.search(fiscal_period)
+    if m:
+        return int(m.group(1)) < reference_year - 1
+    short = re.search(r"\bFY\s?(\d{2})\b", fiscal_period, re.IGNORECASE)
+    if short:
+        return (2000 + int(short.group(1))) < reference_year - 1
+    return False
+
+
+def _parse_company_guidance(
+    content: str,
+    filing_text: str,
+    *,
+    prior_baselines: dict[str, Decimal] | None = None,
+    reference_year: int | None = None,
+) -> dict[str, Any]:
     def _null(reason: str, quote: str = "", *, outcome: str) -> dict[str, Any]:
         return {
             "growth_pct": None,
@@ -1500,32 +1549,83 @@ def _parse_company_guidance(content: str, filing_text: str) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         return _null(f"unparseable model answer: {content[:120]!r}", outcome="invalid")
     raw_growth = parsed.get("growth_pct")
+    raw_low = parsed.get("guided_low")
+    raw_high = parsed.get("guided_high")
+    raw_unit = parsed.get("guided_unit")
+    raw_prior = parsed.get("prior_base_value")
     basis = parsed.get("metric_basis")
     quote = str(parsed.get("evidence_quote") or "").strip()[:240]
     reason = str(parsed.get("reason") or "")[:400]
     raw_fp = parsed.get("fiscal_period")
     fiscal_period = str(raw_fp).strip()[:24] if isinstance(raw_fp, str) and raw_fp.strip() else None
-    if raw_growth is None:
+    if raw_growth is None and raw_low is None:
         return _null(reason or "model answered null", quote, outcome="abstained")
-    if isinstance(raw_growth, bool):
-        return _null(f"invalid boolean growth_pct {raw_growth!r}", quote, outcome="invalid")
-    try:
-        growth_pct = Decimal(str(raw_growth))
-    except Exception:  # noqa: BLE001
-        return _null(f"non-numeric growth_pct {raw_growth!r}", quote, outcome="invalid")
-    if not growth_pct.is_finite() or growth_pct <= Decimal("-99") or growth_pct > Decimal("500"):
-        return _null(f"growth_pct {growth_pct} outside (-99, 500]", quote, outcome="invalid")
     clean_basis = str(basis).strip().lower() if isinstance(basis, str) else ""
     if clean_basis not in _ALLOWED_GUIDANCE_BASES:
         return _null(f"invalid metric_basis {basis!r}", quote, outcome="invalid")
+    if _is_stale_fiscal_period(fiscal_period, reference_year):
+        return _null(f"historical fiscal_period {fiscal_period!r} predates cutoff", quote, outcome="invalid")
     if not _quote_is_anchored(quote, filing_text):
         return _null("evidence_quote not anchored verbatim in filing text", quote, outcome="invalid")
-    if not _quote_mentions_guidance_pct(quote, growth_pct):
-        return _null(
-            f"growth_pct {growth_pct}% not supported by percentages in evidence_quote", quote, outcome="invalid"
-        )
+
+    if raw_growth is not None:
+        if isinstance(raw_growth, bool):
+            return _null(f"invalid boolean growth_pct {raw_growth!r}", quote, outcome="invalid")
+        try:
+            growth_pct = Decimal(str(raw_growth))
+        except Exception:  # noqa: BLE001
+            return _null(f"non-numeric growth_pct {raw_growth!r}", quote, outcome="invalid")
+        if not growth_pct.is_finite() or growth_pct <= Decimal("-99") or growth_pct > Decimal("500"):
+            return _null(f"growth_pct {growth_pct} outside (-99, 500]", quote, outcome="invalid")
+        if not _quote_mentions_guidance_pct(quote, growth_pct):
+            return _null(
+                f"growth_pct {growth_pct}% not supported by percentages in evidence_quote", quote, outcome="invalid"
+            )
+        return {
+            "growth_pct": str(growth_pct),
+            "metric_basis": clean_basis,
+            "fiscal_period": fiscal_period,
+            "evidence_quote": quote,
+            "reason": reason,
+            "outcome": "accepted",
+        }
+
+    # Range / dollar / EPS outlook path -> exact Decimal implied growth against prior base.
+    try:
+        lo_val = Decimal(str(raw_low))
+        hi_val = Decimal(str(raw_high)) if raw_high is not None else lo_val
+    except Exception:  # noqa: BLE001
+        return _null("non-numeric guided_low/guided_high", quote, outcome="invalid")
+    if not _quote_mentions_guidance_numbers(quote, lo_val, hi_val):
+        return _null("guided dollar/EPS values not verbatim in evidence_quote", quote, outcome="invalid")
+    unit_key = str(raw_unit or "usd").strip().lower()
+    if unit_key not in _GUIDED_UNIT_MULTIPLIERS:
+        return _null(f"unsupported guided_unit {raw_unit!r}", quote, outcome="invalid")
+    midpoint = ((lo_val + hi_val) / Decimal("2")) * _GUIDED_UNIT_MULTIPLIERS[unit_key]
+    base_val: Decimal | None = None
+    if raw_prior is not None and not isinstance(raw_prior, bool):
+        try:
+            prior_num = Decimal(str(raw_prior))
+            if prior_num != 0 and prior_num.is_finite():
+                scaled_prior = (
+                    prior_num * _GUIDED_UNIT_MULTIPLIERS[unit_key]
+                    if abs(prior_num) < Decimal("100000") and unit_key in ("usd_million", "usd_billion")
+                    else prior_num
+                )
+                base_val = scaled_prior
+        except Exception:  # noqa: BLE001
+            base_val = None
+    if base_val is None and prior_baselines:
+        db_base = prior_baselines.get(clean_basis)
+        if db_base is not None and db_base != 0:
+            base_val = db_base
+    if base_val is None or base_val <= 0:
+        return _null("missing positive prior_base_value to compute implied growth", quote, outcome="abstained")
+    implied = (((midpoint - base_val) / abs(base_val)) * Decimal("100")).quantize(Decimal("0.01"))
+    if not implied.is_finite() or implied <= Decimal("-99") or implied > Decimal("500"):
+        return _null(f"implied growth_pct {implied} outside (-99, 500]", quote, outcome="invalid")
     return {
-        "growth_pct": str(growth_pct),
+        "growth_pct": str(implied),
         "metric_basis": clean_basis,
         "fiscal_period": fiscal_period,
         "evidence_quote": quote,
@@ -1542,6 +1642,8 @@ def extract_company_guidance(
     form: str,
     issuer_label: str,
     filing_text: str,
+    prior_baselines: dict[str, Decimal] | None = None,
+    reference_year: int | None = None,
     caller: str = "company_guidance_extract",
     standard: str = "company_guidance",
     persist: bool = True,
@@ -1551,9 +1653,14 @@ def extract_company_guidance(
     decoding: DecodingSpec | None = None,
     exact_decoding_replay: bool = False,
 ) -> CompanyGuidanceExtraction:
-    """Extract verbatim-verified annual management growth guidance from filing text."""
+    """Extract verbatim-verified management growth or range guidance from filing text."""
     excerpt = _extract_anchor_windows(filing_text, _GUIDANCE_EXCERPT_RE)
-    user = f"Issuer: {issuer_label} (CIK {cik:010d}), form {form}, accession {accession}.\nExcerpts:\n{excerpt}"
+    baseline_note = ""
+    if prior_baselines:
+        parts = [f"{k}_base={v}" for k, v in sorted(prior_baselines.items()) if v is not None]
+        if parts:
+            baseline_note = f"\nPrior comparable baselines (USD or per-share): {', '.join(parts)}"
+    user = f"Issuer: {issuer_label} (CIK {cik:010d}), form {form}, accession {accession}.{baseline_note}\nExcerpts:\n{excerpt}"
     inv = invoke(
         connection,
         task=COMPANY_GUIDANCE_TASK,
@@ -1562,13 +1669,19 @@ def extract_company_guidance(
         user_content=user,
         caller=caller,
         standard=standard,
-        parse=lambda c: _parse_company_guidance(c, filing_text),
+        parse=lambda c: _parse_company_guidance(
+            c,
+            filing_text,
+            prior_baselines=prior_baselines,
+            reference_year=reference_year,
+        ),
         refusal=lambda d: {
             "growth_pct": None,
             "metric_basis": None,
             "fiscal_period": None,
             "evidence_quote": "",
             "reason": d,
+            "outcome": "abstained",
         },
         persist=persist,
         transport=transport,

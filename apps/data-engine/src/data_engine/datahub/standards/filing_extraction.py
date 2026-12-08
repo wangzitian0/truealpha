@@ -28,7 +28,14 @@ from data_engine.sources.gateway import CapacityExceeded, SourceGateway
 from data_engine.sources.sec import SUBMISSIONS_URL, submissions_key
 
 ANNUAL_FORMS = ("10-K", "20-F")
+CURRENT_EARNINGS_FORMS = ("8-K", "8-K/A")
 ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{document}"
+INDEX_JSON_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/index.json"
+_EX991_DOC_RE = re.compile(
+    r"(?:ex(?:hibit)?[-_.]?99(?:[._-]?1)?|r?99[-_.]?1)\.(?:htm|html|txt)$",
+    re.IGNORECASE,
+)
+_EX99_ANY_RE = re.compile(r"(?:ex(?:hibit)?[-_.]?99|99)\d*\.(?:htm|html|txt)$", re.IGNORECASE)
 ACCESSION_AS_OF = "accession"
 SUBMISSIONS_OVERFLOW_URL = "https://data.sec.gov/submissions/{name}"
 EXTRACTION_SOURCE = "10k-extraction"
@@ -313,6 +320,124 @@ def latest_periodic_filing(
         submissions_cache=submissions_cache,
         document_cache=document_cache,
     )
+
+
+def _pick_ex991_document(index_payload: dict[str, Any]) -> str | None:
+    """Return the EX-99.1 (else any EX-99) exhibit filename from EDGAR index.json."""
+    items = (index_payload.get("directory") or {}).get("item") or ()
+    names = [str(item.get("name") or "").strip() for item in items if isinstance(item, dict)]
+    for pattern in (_EX991_DOC_RE, _EX99_ANY_RE):
+        for name in names:
+            if name and "index" not in name.lower() and pattern.search(name):
+                return name
+    return None
+
+
+def latest_guidance_filings(
+    cik: int,
+    *,
+    http: Any,
+    gateway: SourceGateway | None = None,
+    cutoff: datetime,
+    limit_8k: int = 2,
+    max_age_days: int = 180,
+    submissions_cache: dict[tuple[int, str | None], dict[str, Any]] | None = None,
+    document_cache: dict[tuple[int, str], FilingDocument] | None = None,
+) -> list[FilingDocument]:
+    """Return Item 2.02 8-K EX-99.1 (else 8-K primary) docs within 180d, plus 10-K/20-F fallback."""
+    from datetime import timedelta
+
+    cutoff_date = cutoff.astimezone(UTC).date()
+    earliest_8k = cutoff_date - timedelta(days=max_age_days)
+    docs: list[FilingDocument] = []
+    seen_accessions: set[str] = set()
+
+    def fetch_json_cached(url: str, key: FetchKey, overflow: str | None = None) -> dict[str, Any]:
+        cache_key = (cik, overflow)
+        if submissions_cache is not None and cache_key in submissions_cache:
+            return submissions_cache[cache_key]
+        parsed = dict(json.loads(_fetch_bytes_via_gateway(http, gateway, "submissions", url, key=key).decode()))
+        if submissions_cache is not None:
+            submissions_cache[cache_key] = parsed
+        return parsed
+
+    filings = fetch_json_cached(SUBMISSIONS_URL.format(cik=cik), submissions_key(cik)).get("filings") or {}
+    recent = filings.get("recent") or {}
+    forms = recent.get("form") or ()
+    dates = recent.get("filingDate") or ()
+    accessions = recent.get("accessionNumber") or ()
+    primary_docs = recent.get("primaryDocument") or ()
+    items_col = recent.get("items") or ()
+
+    for idx, form in enumerate(forms):
+        if len(docs) >= limit_8k:
+            break
+        if form not in CURRENT_EARNINGS_FORMS or idx >= len(dates) or idx >= len(accessions):
+            continue
+        try:
+            fdate = date.fromisoformat(str(dates[idx]))
+        except ValueError:
+            continue
+        if fdate > cutoff_date or fdate < earliest_8k:
+            continue
+        if idx < len(items_col):
+            raw_items = items_col[idx]
+            item_tokens = (
+                [str(x).strip() for x in raw_items]
+                if isinstance(raw_items, (list, tuple))
+                else [x.strip() for x in str(raw_items or "").split(",") if x.strip()]
+            )
+            if item_tokens and "2.02" not in item_tokens:
+                continue
+        accession = str(accessions[idx]).replace("-", "")
+        if not accession or accession in seen_accessions:
+            continue
+        doc_key = (cik, accession)
+        if document_cache is not None and doc_key in document_cache:
+            docs.append(document_cache[doc_key])
+            seen_accessions.add(accession)
+            continue
+        chosen_doc = str(primary_docs[idx]) if idx < len(primary_docs) and primary_docs[idx] else ""
+        try:
+            idx_bytes = _fetch_bytes_via_gateway(
+                http,
+                gateway,
+                "archive",
+                INDEX_JSON_URL.format(cik=cik, accession=accession),
+                key=FetchKey("sec", "archive", f"index:{cik:010d}:{accession}", ACCESSION_AS_OF),
+            )
+            exhibit = _pick_ex991_document(json.loads(idx_bytes.decode()))
+            if exhibit:
+                chosen_doc = exhibit
+        except Exception:  # noqa: BLE001
+            pass
+        if not chosen_doc:
+            continue
+        url = ARCHIVE_URL.format(cik=cik, accession=accession, document=chosen_doc)
+        body = _fetch_bytes_via_gateway(
+            http,
+            gateway,
+            "archive",
+            url,
+            key=FetchKey("sec", "archive", f"filing:{cik:010d}:{accession}:{chosen_doc}", ACCESSION_AS_OF),
+        )
+        doc = FilingDocument(cik, accession, str(form), fdate, chosen_doc, url, body)
+        if document_cache is not None:
+            document_cache[doc_key] = doc
+        docs.append(doc)
+        seen_accessions.add(accession)
+
+    annual = latest_annual_filing(
+        cik,
+        http=http,
+        gateway=gateway,
+        cutoff=cutoff,
+        submissions_cache=submissions_cache,
+        document_cache=document_cache,
+    )
+    if annual is not None and annual.accession not in seen_accessions:
+        docs.append(annual)
+    return docs
 
 
 def format_accession(accession: str) -> str:
