@@ -873,3 +873,83 @@ def test_moomoo_gross_profit_failover_guardrails_and_single_origin_honesty() -> 
     assert _run_fetch(sic="7372", mm_rev="50000000000", mm_gp="44336000000").record.payload["gross_profit"] is None
     assert _run_fetch(sic="7372", mm_rev="67357000000", mm_gp="70000000000").record.payload["gross_profit"] is None
     assert _run_fetch(sic="7372", mm_rev="65000000000", mm_gp="66000000000").record.payload["gross_profit"] is None
+
+
+def test_bank_tce_handles_core_deposit_indefinite_combined_shared_date_and_no_separate_intangibles() -> None:
+    """Verify bank TCE date alignment, indefinite-only, CoreDeposit, GoodwillAndIntangible subtraction, and zero-intangible fallback (#2025, #2012)."""
+    from data_engine.datahub.capture_core.sec_financial_adapter import tangible_common_equity_components
+    from factors.snapshot_inputs import OperatingBranch
+
+    cutoff = date(2026, 8, 1)
+
+    # 1. CoreDepositIntangibleAssetsNet + shared recent date <= 400d when newer Q2 equity omits intangibles
+    facts_shared_core: dict[str, Any] = {
+        "facts": {
+            "us-gaap": {
+                "StockholdersEquity": {
+                    "units": {
+                        "USD": [
+                            *_fy_fact(55_000_000_000, end="2026-06-30", filed="2026-07-25")["units"]["USD"],
+                            *_fy_fact(54_000_000_000, end="2025-12-31", filed="2026-02-20")["units"]["USD"],
+                        ]
+                    }
+                },
+                "Goodwill": {
+                    "units": {
+                        "USD": [
+                            *_fy_fact(10_000_000_000, end="2026-06-30", filed="2026-07-25")["units"]["USD"],
+                            *_fy_fact(10_000_000_000, end="2025-12-31", filed="2026-02-20")["units"]["USD"],
+                        ]
+                    }
+                },
+                "CoreDepositIntangibleAssetsNet": _fy_fact(420_000_000, end="2025-12-31", filed="2026-02-20"),
+            }
+        }
+    }
+    res_core = tangible_common_equity_components(facts_shared_core, cutoff, OperatingBranch.FINANCIAL)
+    assert res_core.period_end == date(2025, 12, 31)
+    assert res_core.intangible_basis == "CoreDepositIntangibleAssetsNet"
+    assert res_core.intangible_assets is not None and res_core.intangible_assets.value == Decimal("420000000")
+
+    # 2. Indefinite-lived intangibles only (without FiniteLivedIntangibleAssetsNet)
+    facts_indef: dict[str, Any] = {
+        "facts": {
+            "us-gaap": {
+                "StockholdersEquity": _fy_fact(40_000_000_000, end="2025-12-31", filed="2026-02-20"),
+                "Goodwill": _fy_fact(8_000_000_000, end="2025-12-31", filed="2026-02-20"),
+                "IndefiniteLivedIntangibleAssetsExcludingGoodwill": _fy_fact(
+                    300_000_000, end="2025-12-31", filed="2026-02-20"
+                ),
+            }
+        }
+    }
+    res_indef = tangible_common_equity_components(facts_indef, cutoff, OperatingBranch.FINANCIAL)
+    assert res_indef.intangible_basis == "IndefiniteLivedIntangibleAssetsExcludingGoodwill"
+    assert res_indef.intangible_assets is not None and res_indef.intangible_assets.value == Decimal("300000000")
+
+    # 3. GoodwillAndIntangibleAssetsNet - Goodwill
+    facts_combined: dict[str, Any] = {
+        "facts": {
+            "us-gaap": {
+                "StockholdersEquity": _fy_fact(50_000_000_000, end="2025-12-31", filed="2026-02-20"),
+                "Goodwill": _fy_fact(9_000_000_000, end="2025-12-31", filed="2026-02-20"),
+                "GoodwillAndIntangibleAssetsNet": _fy_fact(9_650_000_000, end="2025-12-31", filed="2026-02-20"),
+            }
+        }
+    }
+    res_comb = tangible_common_equity_components(facts_combined, cutoff, OperatingBranch.FINANCIAL)
+    assert res_comb.intangible_basis == "GoodwillAndIntangibleAssetsNet-Goodwill"
+    assert res_comb.intangible_assets is not None and res_comb.intangible_assets.value == Decimal("650000000")
+
+    # 4. Zero separate intangible tags reported anywhere -> equity_minus_goodwill_no_separate_intangibles
+    facts_no_sep: dict[str, Any] = {
+        "facts": {
+            "us-gaap": {
+                "StockholdersEquity": _fy_fact(30_000_000_000, end="2025-12-31", filed="2026-02-20"),
+                "Goodwill": _fy_fact(5_000_000_000, end="2025-12-31", filed="2026-02-20"),
+            }
+        }
+    }
+    res_none = tangible_common_equity_components(facts_no_sep, cutoff, OperatingBranch.FINANCIAL)
+    assert res_none.intangible_basis == "equity_minus_goodwill_no_separate_intangibles"
+    assert res_none.intangible_assets is not None and res_none.intangible_assets.value == Decimal("0")

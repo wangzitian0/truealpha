@@ -251,11 +251,26 @@ class EntityDetailResponse(BaseModel):
 
 _TRACE_INPUT_KEYS = (
     ("gross_profit", "financial-fact", True),
+    ("pre_provision_profit", "financial-fact", True),
+    ("stockholders_equity", "financial-fact", True),
+    ("preferred_stock_value", "financial-fact", True),
+    ("goodwill", "financial-fact", True),
+    ("intangible_assets_net_excluding_goodwill", "financial-fact", True),
     ("total_assets", "financial-fact", True),
     ("headcount", "financial-fact", False),
     ("revenue", "financial-fact", True),
     ("shares_outstanding", "financial-fact", False),
     ("close", "market-price", True),
+)
+_OPTIONAL_BRANCH_INPUT_KEYS = frozenset(
+    {
+        "gross_profit",
+        "pre_provision_profit",
+        "stockholders_equity",
+        "preferred_stock_value",
+        "goodwill",
+        "intangible_assets_net_excluding_goodwill",
+    }
 )
 
 
@@ -275,12 +290,18 @@ def _extract_lineage_inputs(lineage: Any, listing_id: str | None) -> list[dict[s
         inputs = (item or {}).get("inputs") or {}
         filing = (((item or {}).get("vintage")) or {}).get(key) or {}
         raw_val = inputs.get(key)
+        if raw_val is None and key in _OPTIONAL_BRANCH_INPUT_KEYS:
+            continue
         curr = inputs.get("currency") if monetary and raw_val is not None else None
         know = (
             filing.get("filed")
             or (filing.get("knowable_at") if key == "headcount" else None)
             or (item or {}).get("knowable_at")
         )
+        period_val = filing.get("period_end")
+        if period_val is None and key == "close":
+            valid_from = (item or {}).get("valid_from")
+            period_val = str(valid_from)[:10] if valid_from else (str(know)[:10] if know else None)
         src = (
             (filing.get("raw") or filing.get("evidence_ref"))
             if key == "headcount"
@@ -292,7 +313,7 @@ def _extract_lineage_inputs(lineage: Any, listing_id: str | None) -> list[dict[s
                 "value": f"{raw_val} {curr}"
                 if raw_val is not None and curr
                 else (str(raw_val) if raw_val is not None else None),
-                "period": filing.get("period_end"),
+                "period": period_val,
                 "knowable_at": know,
                 "accession": filing.get("accession"),
                 "source": src,
