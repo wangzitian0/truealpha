@@ -658,15 +658,19 @@ def reconcile_financial_fact_entries(
                 entry.raw_object,
             )
 
-        assertions = [_make_assertion(primary, value)]
+        corroborations_for_field = []
         for entry in entries:
             if (
                 not entry.is_primary
                 and financial_fact_unit(entry.payload) == unit
                 and (other := corroborating_financial_value(entry.payload, field_name, period_end)) is not None
             ):
-                assertions.append(_make_assertion(entry, other))
+                corroborations_for_field.append(_make_assertion(entry, other))
                 participating.add(entry.origin_group)
+        if field_name == "gross_profit" and primary.payload.get("gross_profit_origin") and corroborations_for_field:
+            assertions = corroborations_for_field
+        else:
+            assertions = [_make_assertion(primary, value), *corroborations_for_field]
         result = reconcile_source_assertions(
             cell=cell, assertions=tuple(assertions), policy=FINANCIAL_FACT_RECONCILIATION_POLICY, cutoff=cutoff
         )

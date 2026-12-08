@@ -726,6 +726,8 @@ def financial_origins(observations: Sequence[FinancialObservation]) -> dict[str,
     for observation in selected:
         payload = observation.payload
         for name in FINANCIAL_FIELDS:
+            if name == "gross_profit" and observation.primary and payload.get("gross_profit_origin"):
+                continue
             if name == "headcount":
                 if not observation.primary:
                     continue

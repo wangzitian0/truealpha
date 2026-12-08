@@ -452,16 +452,19 @@ def test_known_answer_outcomes_evaluates_operating_branch_and_negative_themes() 
 
 
 def _fy_fact(val: int | Decimal, *, end: str = "2025-12-31", filed: str = "2026-02-20") -> dict[str, Any]:
-    year = int(end[:4])
+    from datetime import timedelta
+
+    end_date = date.fromisoformat(end)
+    start_date = end_date - timedelta(days=364)
     return {
         "units": {
             "USD": [
                 {
                     "val": float(val) if isinstance(val, Decimal) else val,
-                    "start": f"{year}-01-01",
+                    "start": start_date.isoformat(),
                     "end": end,
                     "filed": filed,
-                    "accn": f"0001111111{str(year)[2:]}000001",
+                    "accn": f"0001111111{str(end_date.year)[2:]}000001",
                     "form": "10-K",
                     "fp": "FY",
                 }
@@ -611,3 +614,249 @@ def test_gross_profit_rejects_stale_prior_year_when_revenue_is_newer() -> None:
     }
     assert gross_profit(facts, cutoff) is None
     assert vendor_oracle.gross_profit(facts, cutoff) is None
+
+
+def test_bank_tce_preferred_intangibles_ppp_and_stale_guardrails() -> None:
+    """Banks resolve NII+NoninterestIncome PPP, finite/other intangibles, APIC preferred, and fresh TCE (#2012)."""
+    from data_engine.datahub.capture_core.executor import FetchSuccess
+    from data_engine.datahub.capture_core.sec_financial_adapter import (
+        SecFinancialFactAdapter,
+        SecTarget,
+        build_bundle,
+        pre_provision_profit,
+        tangible_common_equity_components,
+    )
+    from factors.snapshot_inputs import OperatingBranch
+
+    cutoff = date(2026, 4, 1)
+    # 1. FITB/RF-style PPP via InterestIncomeExpenseNet + NoninterestIncome - NoninterestExpense
+    #    and FiniteLivedIntangibleAssetsNet without IndefiniteLivedIntangibleAssetsExcludingGoodwill
+    #    plus PreferredStockValueOutstanding and PreferredStockIncludingAdditionalPaidInCapital.
+    facts_regional: dict[str, Any] = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": _fy_fact(50_000_000_000, end="2019-12-31", filed="2020-02-20"),
+                "RevenuesNetOfInterestExpense": _fy_fact(83_699_000_000, end="2025-12-31", filed="2026-02-20"),
+                "NoninterestExpense": _fy_fact(54_842_000_000, end="2025-12-31", filed="2026-02-20"),
+                "Assets": _fy_fact(2_148_631_000_000, end="2025-12-31", filed="2026-02-20"),
+                "StockholdersEquity": _fy_fact(181_117_000_000, end="2025-12-31", filed="2026-02-20"),
+                "Goodwill": _fy_fact(24_967_000_000, end="2025-12-31", filed="2026-02-20"),
+                "FiniteLivedIntangibleAssetsNet": _fy_fact(935_000_000, end="2025-12-31", filed="2026-02-20"),
+                "PreferredStockIncludingAdditionalPaidInCapital": _fy_fact(
+                    25_992_000_000, end="2025-12-31", filed="2026-02-20"
+                ),
+            }
+        }
+    }
+    bundle = build_bundle(facts_regional, cutoff, OperatingBranch.FINANCIAL)
+    assert bundle.pre_provision_profit == Decimal("28857000000")
+    assert bundle.preferred_stock_value == Decimal("25992000000")
+    assert bundle.intangible_assets_net_excluding_goodwill == Decimal("935000000")
+
+    # Even though non-bank `Revenues` ended in 2019, `bank_net_revenue` is 2025-12-31 -> NOT stale!
+    target = SecTarget(
+        cik=72971,
+        cutoff=cutoff,
+        issuer_id="issuer:wfc",
+        instrument_id="inst:wfc",
+        listing_id="listing:xnys:wfc",
+        operating_branch=OperatingBranch.FINANCIAL,
+        ticker="WFC",
+        sic="6021",
+    )
+    from data_engine.contracts.datahub import CaptureWorkItem
+
+    work_item = CaptureWorkItem(
+        campaign_id="capture-campaign:" + ("1" * 64),
+        source_request_id="source-request:" + ("2" * 64),
+        schedule_policy_id="schedule-policy:" + ("3" * 64),
+    )
+    adapter = SecFinancialFactAdapter(
+        {work_item.work_item_id: target},
+        lambda _cik, _cut, _br: bundle,
+    )
+    outcome = adapter.fetch(work_item)
+    assert isinstance(outcome, FetchSuccess)
+    assert outcome.record.payload["pre_provision_profit"] == "28857000000"
+    assert outcome.record.payload.get("operating_period_stale") is None
+
+    # 2. NII + NoninterestIncome without RevenuesNetOfInterestExpense + PreferredStockValueOutstanding + OtherIntangibleAssetsNet
+    facts_nii: dict[str, Any] = {
+        "facts": {
+            "us-gaap": {
+                "InterestIncomeExpenseNet": _fy_fact(5_991_000_000, end="2025-12-31", filed="2026-02-20"),
+                "NoninterestIncome": _fy_fact(2_175_000_000, end="2025-12-31", filed="2026-02-20"),
+                "NoninterestExpense": _fy_fact(5_015_000_000, end="2025-12-31", filed="2026-02-20"),
+                "StockholdersEquity": _fy_fact(19_043_000_000, end="2025-12-31", filed="2026-02-20"),
+                "Goodwill": _fy_fact(5_733_000_000, end="2025-12-31", filed="2026-02-20"),
+                "OtherIntangibleAssetsNet": _fy_fact(752_000_000, end="2025-12-31", filed="2026-02-20"),
+                "PreferredStockValueOutstanding": _fy_fact(2_731_000_000, end="2025-12-31", filed="2026-02-20"),
+            }
+        }
+    }
+    ppp = pre_provision_profit(facts_nii, cutoff)
+    assert ppp is not None and ppp.value == Decimal("3151000000")
+    tce = tangible_common_equity_components(facts_nii, cutoff, OperatingBranch.FINANCIAL)
+    assert tce.preferred_stock_value is not None and tce.preferred_stock_value.value == Decimal("2731000000")
+    assert tce.intangible_assets is not None and tce.intangible_assets.value == Decimal("752000000")
+
+    # 3. TCE must NOT fall back to 2014 when latest StockholdersEquity is 2025 and 2025 intangibles are missing.
+    facts_stale_tce: dict[str, Any] = {
+        "facts": {
+            "us-gaap": {
+                "StockholdersEquity": {
+                    "units": {
+                        "USD": [
+                            *_fy_fact(29_000_000_000, end="2025-12-31", filed="2026-02-20")["units"]["USD"],
+                            *_fy_fact(12_000_000_000, end="2014-12-31", filed="2015-02-20")["units"]["USD"],
+                        ]
+                    }
+                },
+                "Goodwill": {
+                    "units": {
+                        "USD": [
+                            *_fy_fact(8_000_000_000, end="2025-12-31", filed="2026-02-20")["units"]["USD"],
+                            *_fy_fact(3_500_000_000, end="2014-12-31", filed="2015-02-20")["units"]["USD"],
+                        ]
+                    }
+                },
+                "IntangibleAssetsNetExcludingGoodwill": _fy_fact(42_000_000, end="2014-12-31", filed="2015-02-20"),
+            }
+        }
+    }
+    assert tangible_common_equity_components(facts_stale_tce, cutoff, OperatingBranch.FINANCIAL).period_end is None
+
+
+def test_resolve_ruleset_upgrades_older_default_series_version() -> None:
+    """DB head pinned at production-topt-concepts:v6 automatically upgrades to DEFAULT_RULESET (v7) (#2012)."""
+    from data_engine.contracts.concept_mapping import ConceptMappingRuleset
+    from data_engine.datahub.capture_core.concept_mapping import DEFAULT_RULESET, resolve_ruleset
+
+    mappings_payload = DEFAULT_RULESET.model_dump(mode="json")["mappings"]
+    old_payload = ConceptMappingRuleset.model_validate(
+        {"version": "production-topt-concepts:v6", "mappings": mappings_payload}
+    ).model_dump(mode="json")
+
+    class _Conn:
+        def __init__(self, payload: dict[str, Any]) -> None:
+            self._payload = payload
+
+        def execute(self, _sql: str, _params: Any = None) -> Any:
+            class _R:
+                def __init__(self, payload: dict[str, Any]) -> None:
+                    self._payload = payload
+
+                def fetchone(self) -> tuple[dict[str, Any]]:
+                    return (self._payload,)
+
+            return _R(self._payload)
+
+    assert resolve_ruleset(_Conn(old_payload)).version == DEFAULT_RULESET.version  # type: ignore[arg-type]
+    custom_payload = ConceptMappingRuleset.model_validate(
+        {"version": "production-topt-concepts:v99", "mappings": mappings_payload}
+    ).model_dump(mode="json")
+    assert resolve_ruleset(_Conn(custom_payload)).version == "production-topt-concepts:v99"  # type: ignore[arg-type]
+
+
+def test_moomoo_gross_profit_failover_guardrails_and_single_origin_honesty() -> None:
+    """Governed GP failover populates operating companies cleanly while blocking REITs/utilities/mismatches and preserving single-origin confidence (#2012)."""
+    from data_engine.contracts.datahub import CaptureWorkItem
+    from data_engine.datahub.capture_core.executor import FetchSuccess
+    from data_engine.datahub.capture_core.sec_financial_adapter import (
+        FinancialFactAssertion,
+        FinancialFactCorroboratingOrigin,
+        SecFinancialFactAdapter,
+        SecTarget,
+        build_bundle,
+    )
+    from data_engine.datahub.confidence_report import FinancialObservation, financial_origins
+    from factors.snapshot_inputs import OperatingBranch
+    from truealpha_contracts.models import DataSource
+
+    cutoff = date(2026, 7, 1)
+    sec_facts: dict[str, Any] = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": _fy_fact(67_357_000_000, end="2026-05-31", filed="2026-06-20"),
+                "Assets": _fy_fact(150_000_000_000, end="2026-05-31", filed="2026-06-20"),
+            }
+        }
+    }
+    bundle = build_bundle(sec_facts, cutoff, OperatingBranch.NON_FINANCIAL)
+    assert bundle.gross_profit is None
+
+    def _run_fetch(*, sic: str | None, mm_rev: str, mm_gp: str, known_day: date = date(2026, 6, 25)) -> FetchSuccess:
+        assertion = FinancialFactAssertion(
+            raw_bytes=b"{}",
+            period_end=date(2026, 5, 31),
+            values={"revenue": Decimal(mm_rev), "gross_profit": Decimal(mm_gp)},
+            by_period_end={date(2026, 5, 31): {"revenue": Decimal(mm_rev), "gross_profit": Decimal(mm_gp)}},
+            knowable_at=datetime.combine(known_day, datetime.min.time(), tzinfo=UTC),
+            currency="USD",
+        )
+        origin = FinancialFactCorroboratingOrigin(
+            origin="moomoo-financials",
+            parser_version="moomoo-financials:v1",
+            mapping_version="moomoo-financials:v1",
+            fetch=lambda _tk, _c: assertion,
+            raw_source=DataSource.MOOMOO,
+        )
+        target = SecTarget(
+            cik=1341439,
+            cutoff=cutoff,
+            issuer_id="issuer:orcl",
+            instrument_id="inst:orcl",
+            listing_id="listing:xnys:orcl",
+            operating_branch=OperatingBranch.NON_FINANCIAL,
+            ticker="ORCL",
+            sic=sic,
+        )
+        work_item = CaptureWorkItem(
+            campaign_id="capture-campaign:" + ("1" * 64),
+            source_request_id="source-request:" + ("2" * 64),
+            schedule_policy_id="schedule-policy:" + ("3" * 64),
+        )
+        adapter = SecFinancialFactAdapter(
+            {work_item.work_item_id: target},
+            lambda _cik, _cut, _br: bundle,
+            corroborating_origins=(origin,),
+        )
+        out = adapter.fetch(work_item)
+        assert isinstance(out, FetchSuccess)
+        return out
+
+    # Allowed: operating software company (SIC 7372) with matching revenue
+    ok = _run_fetch(sic="7372", mm_rev="67357000000", mm_gp="44336000000")
+    assert ok.record.payload["gross_profit"] == "44336000000"
+    assert ok.record.payload["gross_profit_origin"] == "moomoo-financials"
+    assert ok.record.payload["operating_period_end"] == "2026-05-31"
+    assert "operating_period_stale" not in ok.record.payload
+    # Confidence report must see strictly 1 origin (moomoo-financials), never two_origins_agree!
+    origins = financial_origins(
+        [
+            FinancialObservation(
+                primary=True,
+                origin_source="sec",
+                origin_id="origin:sec-company-facts:v1",
+                payload=ok.record.payload,
+                knowable_at=ok.transaction_time,
+                observation_id="obs:sec",
+            ),
+            FinancialObservation(
+                primary=False,
+                origin_source="moomoo",
+                origin_id="moomoo-financials",
+                payload=ok.corroborations[0].record.payload,
+                knowable_at=ok.corroborations[0].transaction_time,
+                observation_id="obs:mm",
+            ),
+        ]
+    )
+    assert [(o.origin_id, o.value) for o in origins["gross_profit"]] == [("moomoo-financials", "44336000000")]
+    assert len(origins["revenue"]) == 2
+
+    # Blocked: GAAP non-GP industries (utility, REIT) and revenue mismatch / GP > revenue
+    assert _run_fetch(sic="4931", mm_rev="67357000000", mm_gp="44336000000").record.payload["gross_profit"] is None
+    assert _run_fetch(sic="6798", mm_rev="67357000000", mm_gp="44336000000").record.payload["gross_profit"] is None
+    assert _run_fetch(sic="7372", mm_rev="50000000000", mm_gp="44336000000").record.payload["gross_profit"] is None
+    assert _run_fetch(sic="7372", mm_rev="67357000000", mm_gp="70000000000").record.payload["gross_profit"] is None

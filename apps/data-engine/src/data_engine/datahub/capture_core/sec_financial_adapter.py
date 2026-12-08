@@ -36,6 +36,7 @@ from data_engine.datahub.capture_core.issuer_registry import (
     STATEMENT_FORMS,
     UNAVAILABLE_PAYLOAD_KEY,
     StatementFiling,
+    is_no_gaap_gross_profit_sic,
 )
 from data_engine.datahub.capture_core.parser_identity import MAPPING_VERSION, PARSER_VERSION
 from data_engine.datahub.capture_core.source_registrations import AsOfAxis, knowable_instant
@@ -144,6 +145,7 @@ class SecTarget:
     statement_filings: tuple[StatementFiling, ...] = ()
     registry_unavailable: bool = False
     ticker: str = ""
+    sic: str | None = None
 
 
 FinancialFactsFetcher = Callable[[int, date, OperatingBranch], FinancialFactsBundle | None]
@@ -761,12 +763,29 @@ def insurance_pre_claims_profit(
     return None if datum is None or datum.period_end != latest_end else datum
 
 
+def _bank_net_revenue_series(
+    facts: dict[str, Any], cutoff: date, ruleset: ConceptMappingRuleset = DEFAULT_RULESET
+) -> dict[date, _Datum]:
+    """Per-period bank net revenue series: `RevenuesNetOfInterestExpense`, NII + NoninterestIncome, or fallback."""
+    direct = resolve_field(facts, ruleset, "bank_net_revenue", cutoff)
+    nii = resolve_field(facts, ruleset, "interest_income_expense_net", cutoff)
+    nonii = resolve_field(facts, ruleset, "noninterest_income", cutoff)
+    derived = {end: _sum_at(end, [nii[end], nonii[end]]) for end in set(nii) & set(nonii)}
+    fallback = resolve_field(facts, ruleset, "bank_revenue", cutoff)
+    merged: dict[date, _Datum] = {}
+    for end in set(direct) | set(derived) | set(fallback):
+        best = _best_candidate(direct.get(end), derived.get(end), fallback.get(end))
+        if best is not None:
+            merged[end] = best
+    return merged
+
+
 def pre_provision_profit(
     facts: dict[str, Any], cutoff: date, ruleset: ConceptMappingRuleset = DEFAULT_RULESET
 ) -> _Datum | None:
     """Bank pre-provision net revenue: net revenue minus noninterest expense."""
     return _difference_at_shared_period(
-        resolve_field(facts, ruleset, "bank_revenue", cutoff),
+        _bank_net_revenue_series(facts, cutoff, ruleset),
         resolve_field(facts, ruleset, "noninterest_expense", cutoff),
     )
 
@@ -775,12 +794,7 @@ def bank_net_revenue(
     facts: dict[str, Any], cutoff: date, ruleset: ConceptMappingRuleset = DEFAULT_RULESET
 ) -> _Datum | None:
     """Bank net revenue (`RevenuesNetOfInterestExpense` or `InterestIncomeExpenseNet + NoninterestIncome`)."""
-    direct = _latest(resolve_field(facts, ruleset, "bank_net_revenue", cutoff))
-    nii = resolve_field(facts, ruleset, "interest_income_expense_net", cutoff)
-    nonii = resolve_field(facts, ruleset, "noninterest_income", cutoff)
-    shared = sorted(set(nii) & set(nonii))
-    derived = _sum_at(shared[-1], [nii[shared[-1]], nonii[shared[-1]]]) if shared else None
-    return _best_candidate(direct, derived) or _latest(resolve_field(facts, ruleset, "bank_revenue", cutoff))
+    return _latest(_bank_net_revenue_series(facts, cutoff, ruleset))
 
 
 def _sum_at(end: date, datums: Sequence[_Datum]) -> _Datum:
@@ -1104,35 +1118,41 @@ def _intangibles_at(series: Callable[[str], dict[date, _Datum]], end: date) -> t
         return total, "IntangibleAssetsNetExcludingGoodwill"
     finite = series("finite_lived_intangibles_net").get(end)
     indefinite = series("indefinite_lived_intangibles").get(end)
-    if finite is None or indefinite is None:
-        return None, None
-    return (
-        _sum_at(end, [finite, indefinite]),
-        "FiniteLivedIntangibleAssetsNet+IndefiniteLivedIntangibleAssetsExcludingGoodwill",
-    )
+    if finite is not None and indefinite is not None:
+        return (
+            _sum_at(end, [finite, indefinite]),
+            "FiniteLivedIntangibleAssetsNet+IndefiniteLivedIntangibleAssetsExcludingGoodwill",
+        )
+    if finite is not None:
+        return finite, "FiniteLivedIntangibleAssetsNet"
+    return None, None
 
 
 def tangible_common_equity_components(
     facts: dict[str, Any], cutoff: date, branch: OperatingBranch, ruleset: ConceptMappingRuleset = DEFAULT_RULESET
 ) -> TangibleCommonEquityComponents:
-    """Resolve banking tangible-common-equity components at the latest period carrying all three."""
+    """Resolve banking tangible-common-equity components aligned to the latest stockholders' equity period."""
     if branch is not OperatingBranch.FINANCIAL:
         return TangibleCommonEquityComponents()
     series = _field_series_memo(facts, ruleset, cutoff)
     equity = series("stockholders_equity")
     goodwill = series("goodwill")
-    for end in sorted(set(equity) & set(goodwill), reverse=True):
-        intangibles, basis = _intangibles_at(series, end)
-        if intangibles is not None:
-            return TangibleCommonEquityComponents(
-                stockholders_equity=equity[end],
-                preferred_stock_value=series("preferred_stock_value").get(end),
-                goodwill=goodwill[end],
-                intangible_assets=intangibles,
-                intangible_basis=basis,
-                period_end=end,
-            )
-    return TangibleCommonEquityComponents()
+    if not equity:
+        return TangibleCommonEquityComponents()
+    latest_equity = max(equity)
+    if latest_equity not in goodwill:
+        return TangibleCommonEquityComponents()
+    intangibles, basis = _intangibles_at(series, latest_equity)
+    if intangibles is None:
+        return TangibleCommonEquityComponents()
+    return TangibleCommonEquityComponents(
+        stockholders_equity=equity[latest_equity],
+        preferred_stock_value=series("preferred_stock_value").get(latest_equity),
+        goodwill=goodwill[latest_equity],
+        intangible_assets=intangibles,
+        intangible_basis=basis,
+        period_end=latest_equity,
+    )
 
 
 def _vintage(datum: _Datum) -> dict[str, Any]:
@@ -1171,6 +1191,62 @@ def _payload_vintage(
     if headcount_evidence is not None:
         vintage["headcount"] = headcount_evidence
     return {key: vintage[key] for key in sorted(vintage)}
+
+
+_FAILOVER_REVENUE_TOLERANCE = Decimal("0.05")
+
+
+def _finite_decimal_or_none(value: object) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        dec = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    return dec if dec.is_finite() else None
+
+
+def _failover_gross_profit_from_corroborations(
+    target: SecTarget,
+    bundle: FinancialFactsBundle,
+    corroborations: Sequence[Corroboration],
+    *,
+    expected_currency: str | None = None,
+) -> tuple[Decimal, str] | None:
+    """Resolve current-period GP from a revenue-matched corroboration when SEC omits GAAP GP (#2012)."""
+    if (
+        target.operating_branch is not OperatingBranch.NON_FINANCIAL
+        or target.registry_unavailable
+        or is_no_gaap_gross_profit_sic(target.sic)
+        or bundle.revenue is None
+        or bundle.revenue <= 0
+        or bundle.revenue_period_end is None
+    ):
+        return None
+    period_str = bundle.revenue_period_end.isoformat()
+    for corr in corroborations:
+        if corr.transaction_time.date() > target.cutoff:
+            continue
+        payload = corr.record.payload
+        corr_currency = payload.get("currency")
+        if expected_currency is not None and isinstance(corr_currency, str) and corr_currency != expected_currency:
+            continue
+        by_period = payload.get("by_period_end")
+        period_values = by_period.get(period_str) if isinstance(by_period, Mapping) else None
+        if not isinstance(period_values, Mapping):
+            if payload.get("period_end") != period_str:
+                continue
+            period_values = payload
+        mm_rev = _finite_decimal_or_none(period_values.get("revenue"))
+        mm_gp = _finite_decimal_or_none(period_values.get("gross_profit"))
+        if mm_rev is None or mm_rev <= 0 or mm_gp is None:
+            continue
+        if abs(mm_rev - bundle.revenue) / abs(bundle.revenue) > _FAILOVER_REVENUE_TOLERANCE:
+            continue
+        if not Decimal("0") < mm_gp <= bundle.revenue:
+            continue
+        return mm_gp, corr.origin
+    return None
 
 
 class SecFinancialFactAdapter:
@@ -1278,7 +1354,15 @@ class SecFinancialFactAdapter:
         if bundle.knowable_at is not None and bundle.knowable_at.date() > target.cutoff:
             return FetchFailure(ObligationReasonCode.LOOK_AHEAD_VIOLATION)
 
-        operating_period_stale = _periods_differ(bundle.operating_period_end, bundle.revenue_period_end)
+        reference_period_end = bundle.revenue_period_end
+        if target.operating_branch is OperatingBranch.FINANCIAL:
+            bnr_end_raw = (bundle.vintages.get("bank_net_revenue") or {}).get("period_end")
+            if isinstance(bnr_end_raw, str) and bnr_end_raw:
+                try:
+                    reference_period_end = date.fromisoformat(bnr_end_raw)
+                except ValueError:
+                    pass
+        operating_period_stale = _periods_differ(bundle.operating_period_end, reference_period_end)
         withheld = operating_period_stale or target.registry_unavailable
         gross_profit_value = None if withheld else bundle.gross_profit
         pre_provision_value = None if withheld else bundle.pre_provision_profit
@@ -1360,6 +1444,26 @@ class SecFinancialFactAdapter:
         if isinstance(resolved, FetchFailure):
             return resolved
         payload, knowable_at, bundle = resolved
+        corroborations = self._corroborate(target)
+        if payload.get("gross_profit") is None:
+            failover = _failover_gross_profit_from_corroborations(
+                target,
+                bundle,
+                corroborations,
+                expected_currency=payload.get("currency"),
+            )
+            if failover is not None:
+                mm_gp, gp_origin = failover
+                assert bundle.revenue_period_end is not None
+                period_str = _d(bundle.revenue_period_end)
+                payload["gross_profit"] = _s(mm_gp)
+                payload["gross_profit_origin"] = gp_origin
+                payload["operating_period_end"] = period_str
+                payload.pop("operating_period_stale", None)
+                payload.pop("stale_operating_period_end", None)
+                vintage = dict(payload.get("vintage") or {})
+                vintage["gross_profit"] = {"origin": gp_origin, "period_end": period_str, "failover": True}
+                payload["vintage"] = {key: vintage[key] for key in sorted(vintage)}
         valid_from = (
             bundle.period_start or bundle.revenue_period_end or bundle.operating_period_end or knowable_at.date()
         )
@@ -1375,7 +1479,7 @@ class SecFinancialFactAdapter:
             record=NormalizedRecord(
                 payload=payload, parser_version=PARSER_VERSION, mapping_version=self._mapping_version
             ),
-            corroborations=self._corroborate(target),
+            corroborations=corroborations,
         )
 
     def _listing_ratio_fields(self, target: SecTarget, bundle: FinancialFactsBundle) -> dict[str, Any]:
@@ -1648,6 +1752,7 @@ def build_route(context: RouteContext, cells: Sequence[RouteCell]) -> SecFinanci
             predecessor_signed=getattr(pred, "signed", False) if pred is not None and has_pred else False,
             statement_filings=classifications[cik].statement_filings if cik in classifications else (),
             ticker=cell.ticker,
+            sic=classifications[cik].sic if cik in classifications else None,
         )
     ruleset = resolve_ruleset(connection)
     second_origin = moomoo_financials_origin()
