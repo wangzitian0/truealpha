@@ -1255,7 +1255,7 @@ def generate_xhs_card_html(
         violations = invocation.decision.get("validation_errors") or [
             invocation.decision.get("reason") or "invalid_html"
         ]
-        raise ValueError(f"xhs_card_html failed verification for {card.card_id}: {violations}")
+        raise ValueError(f"xhs_card_html failed fact-preservation verifier for {card.card_id}: {violations}")
     ok, violations = verify_card_html(card, candidate_html)
     if not ok:
         raise ValueError(f"xhs_card_html failed fact-preservation verifier for {card.card_id}: {violations}")
