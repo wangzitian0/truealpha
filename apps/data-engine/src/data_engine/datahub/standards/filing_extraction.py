@@ -142,7 +142,7 @@ def _parse_headcount_value(raw_number: str | None, raw_scale: str | None) -> int
         return None
     cleaned = raw_number.replace(",", "")
     scale = _SCALE_MULTIPLIERS.get(raw_scale.lower()) if raw_scale else None
-    if scale is None and ("." in cleaned or len(cleaned) < 3 or len(cleaned) > 13):
+    if scale is None and ("." in cleaned or len(cleaned) < 2 or len(cleaned) > 13):
         return None
     try:
         scaled = Decimal(cleaned) * (scale if scale is not None else Decimal(1))
@@ -193,11 +193,13 @@ def select_total(found: list[FilingCandidate]) -> tuple[ExtractionStatus, Filing
 
 
 def parse_as_of(text: str | None) -> date | None:
-    if text is None:
+    if not text:
         return None
-    for pattern in ("%B %d, %Y", "%B %d %Y", "%Y-%m-%d"):
+    cleaned = re.sub(r"\s+", " ", text.strip()).replace(".,", ",").replace(".", "")
+    cleaned = re.sub(r",(\d{4})$", r", \1", cleaned)
+    for pattern in ("%B %d, %Y", "%B %d %Y", "%b %d, %Y", "%b %d %Y", "%Y-%m-%d", "%m/%d/%Y"):
         try:
-            return datetime.strptime(text, pattern).date()
+            return datetime.strptime(cleaned, pattern).date()
         except ValueError:
             continue
     return None
@@ -671,7 +673,34 @@ def extract_headcount(
                 decoding=decoding,
                 exact_decoding_replay=exact_decoding_replay,
             )
-        if not totals and select_with_model and allow_full_filing_fallback and llm.is_configured():
+        chosen = None
+        extractor = RULE_SINGLE_CANDIDATE
+        status = "no_candidate"
+        model_detail, model_replayed = "", None
+        if totals:
+            try:
+                selection = extraction_primitive.extract_metric(_shared_candidates(totals), selector).selection
+            except llm.ModelHTTPError as error:
+                # One filing's model error is that filing's outcome; it never ends the backfill of a
+                # universe and the lanes after it (#1851). A missing answer is asked again next run.
+                status_of_error: ExtractionStatus = "deferred_capacity" if error.no_answer else "error"
+                return ExtractionOutcome(cik, status_of_error, detail=f"model selection: {error}")
+            if selection is not None:
+                status = "resolved"
+                chosen = _chosen_total(totals, selection)
+                extractor = selection.extractor
+            else:
+                status = "model_declined" if selector is not None else "needs_model_selection"
+            if model_runs:
+                (model_run,) = model_runs
+                model_replayed = model_run.replayed
+                model_detail = f" model={model_run.model} invocation={model_run.invocation_id}" + (
+                    " (replayed)" if model_run.replayed else ""
+                )
+                if status == "model_declined":
+                    model_detail += f" reason={model_run.reason!r}"
+
+        if chosen is None and select_with_model and allow_full_filing_fallback and llm.is_configured():
             try:
                 fb = llm.extract_headcount_from_filing_text(
                     connection if write else None,
@@ -689,7 +718,7 @@ def extract_headcount(
                     exact_decoding_replay=exact_decoding_replay,
                 )
             except llm.ModelHTTPError as error:
-                status_of_error: ExtractionStatus = "deferred_capacity" if error.no_answer else "error"
+                status_of_error = "deferred_capacity" if error.no_answer else "error"
                 return ExtractionOutcome(cik, status_of_error, detail=f"model selection: {error}")
             inv = fb.invocation
             model_replayed = inv.replayed
@@ -703,43 +732,14 @@ def extract_headcount(
                     sentence=fb.evidence_quote,
                     partial=False,
                 )
-                found = [chosen]
-                totals = [chosen]
+                found = [*found, chosen] if found else [chosen]
+                totals = [*totals, chosen] if totals else [chosen]
                 status = "resolved"
                 extractor = fb.extractor
             else:
-                chosen = None
                 status = "model_declined"
                 extractor = RULE_SINGLE_CANDIDATE
                 model_detail += f" reason={fb.reason!r}"
-        else:
-            try:
-                selection = extraction_primitive.extract_metric(_shared_candidates(totals), selector).selection
-            except llm.ModelHTTPError as error:
-                # One filing's model error is that filing's outcome; it never ends the backfill of a
-                # universe and the lanes after it (#1851). A missing answer is asked again next run.
-                status_of_error = "deferred_capacity" if error.no_answer else "error"
-                return ExtractionOutcome(cik, status_of_error, detail=f"model selection: {error}")
-            status = (
-                "resolved"
-                if selection is not None
-                else (
-                    "no_candidate"
-                    if not totals
-                    else ("model_declined" if selector is not None else "needs_model_selection")
-                )
-            )
-            chosen = _chosen_total(totals, selection) if selection is not None else None
-            extractor = selection.extractor if selection is not None else RULE_SINGLE_CANDIDATE
-            model_detail, model_replayed = "", None
-            if model_runs:
-                (model_run,) = model_runs
-                model_replayed = model_run.replayed
-                model_detail = f" model={model_run.model} invocation={model_run.invocation_id}" + (
-                    " (replayed)" if model_run.replayed else ""
-                )
-                if status == "model_declined":
-                    model_detail += f" reason={model_run.reason!r}"
     outcome = ExtractionOutcome(
         cik,
         status,

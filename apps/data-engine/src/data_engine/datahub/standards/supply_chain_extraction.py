@@ -134,11 +134,78 @@ class _SupplyChainExtractionResult:
 
 
 _WS_RE = re.compile(r"\s+")
+_PUNCT_RE = re.compile(r"[^a-z0-9\s%]+")
+_QUOTE_TRANSLATE = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-"})
+_CORP_SUFFIX_TOKENS = frozenset(
+    {
+        "inc",
+        "incorporated",
+        "corp",
+        "corporation",
+        "ltd",
+        "limited",
+        "llc",
+        "lp",
+        "llp",
+        "plc",
+        "co",
+        "company",
+        "holdings",
+        "holding",
+        "group",
+        "nv",
+        "sa",
+        "ag",
+        "se",
+        "the",
+        "and",
+        "of",
+    }
+)
+
+
+def _normalize_quote_text(text: str) -> str:
+    lowered = text.translate(_QUOTE_TRANSLATE).lower()
+    return _WS_RE.sub(" ", _PUNCT_RE.sub(" ", lowered)).strip()
 
 
 def _quote_is_anchored(quote: str, filing_text: str) -> bool:
-    norm_quote = _WS_RE.sub(" ", quote).strip().lower()
-    return bool(norm_quote) and norm_quote in _WS_RE.sub(" ", filing_text).strip().lower()
+    if not quote or not filing_text:
+        return False
+    norm_filing = _normalize_quote_text(filing_text)
+    if not norm_filing:
+        return False
+    segments = [seg.strip() for seg in re.split(r"\.\.\.|…", quote) if seg.strip()]
+    if not segments:
+        return False
+    norm_segments = [_normalize_quote_text(seg) for seg in segments]
+    non_empty = [seg for seg in norm_segments if seg]
+    if not non_empty:
+        return False
+    if len(non_empty) == 1:
+        return non_empty[0] in norm_filing
+    significant = [seg for seg in non_empty if len(seg) >= 20] or non_empty
+    return all(seg in norm_filing for seg in significant)
+
+
+def _significant_name_tokens(name: str) -> set[str]:
+    tokens = [tok for tok in _normalize_quote_text(name).split() if len(tok) >= 2 and tok not in _CORP_SUFFIX_TOKENS]
+    return set(tokens)
+
+
+def _entity_name_matches(partner_name: str, candidate_aliases: Sequence[str]) -> bool:
+    partner_tokens = _significant_name_tokens(partner_name)
+    norm_partner = _normalize_quote_text(partner_name)
+    for alias in candidate_aliases:
+        alias_norm = _normalize_quote_text(alias)
+        if not alias_norm:
+            continue
+        if norm_partner and (norm_partner in alias_norm or alias_norm in norm_partner):
+            return True
+        alias_tokens = _significant_name_tokens(alias)
+        if partner_tokens and alias_tokens and (partner_tokens & alias_tokens):
+            return True
+    return False
 
 
 def _filing_freshness(filing_date: date, cutoff: date | datetime | None) -> Decimal:
@@ -370,7 +437,15 @@ def _resolve_or_mint_partner_entity(
                 (tx_time, partner_ticker.strip(), tx_time),
             ).fetchone()
             if ticker_row and ticker_row[0]:
-                return str(ticker_row[0])
+                candidate_uuid = str(ticker_row[0])
+                alias_rows = connection.execute(
+                    "select value from staging.entity_aliases where entity_id = %s::uuid "
+                    "and scheme in ('name', 'legal-name') and transaction_time <= %s",
+                    (candidate_uuid, tx_time),
+                ).fetchall()
+                candidate_aliases = [str(r[0]) for r in alias_rows if r and r[0]]
+                if not candidate_aliases or _entity_name_matches(clean_name, candidate_aliases):
+                    return candidate_uuid
         minted = connection.execute(
             "select staging.entity_mint('issuer', 'legacy-id', %s, 'datahub.supply_chain')::text", (legacy_id,)
         ).fetchone()
@@ -531,6 +606,7 @@ def persist_extracted_supply_chain_edges(
         "select distinct on (split_part(source_record_id, ':', 2)) "
         "id, source_record_id, object_uri, source_published_at, metadata "
         "from raw.fetches where source = 'sec' and source_record_id like 'filing-document:CIK%%' "
+        "and coalesce(metadata->>'form', '10-K') in ('10-K', '10-K/A', '20-F', '20-F/A') "
         "and source_published_at <= %s "
         "order by split_part(source_record_id, ':', 2), source_published_at desc, id desc",
         (cutoff,),

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -15,7 +17,7 @@ from truealpha_contracts.execution import AvailabilityStatus, InputEvidenceStatu
 
 from data_engine.contracts.standards import STANDARDS
 from data_engine.contracts.theme_purity import THEMES, ThemeDefinition
-from data_engine.datahub._helpers import calibrated_confidence_for, safe_case_id_part
+from data_engine.datahub._helpers import calibrated_confidence_for, has_table, safe_case_id_part
 from data_engine.datahub.canonical_issuer import expand_issuer_alias_ids, is_canonical_issuer_id
 from data_engine.datahub.capture_core.status_dimensions import coverage_status_dimensions
 from data_engine.datahub.primary_listing import choose_primary_listings
@@ -133,7 +135,7 @@ def load_partitions(
             key, (str(partition_id), period_end, total, residual, confidence, str(evidence), str(extractor))
         )
         grouped.setdefault(key, []).append((str(name), Decimal(str(revenue))))
-    return tuple(
+    raw_partitions = tuple(
         IssuerPartition(
             cik=cik,
             partition_id=partition_id,
@@ -149,6 +151,7 @@ def load_partitions(
         for cik, parts in grouped.items()
         for partition_id, period_end, total, residual, confidence, evidence, extractor in (meta[cik],)
     )
+    return _enrich_partition_descriptions(connection, raw_partitions)
 
 
 def governed_members(connection: Connection[Any], *, run_id: str) -> dict[int, str]:
@@ -166,13 +169,90 @@ def _snapshot_member_ids(connection: Connection[Any], *, run_id: str) -> tuple[s
     return tuple(str(row[0]) for row in rows if row and row[0])
 
 
+_SEGMENT_DESCRIPTIONS_MARKER = "segment_descriptions="
+
+
 def _descriptions_for(parts: list[tuple[str, Decimal]], evidence_ref: str) -> tuple[str, ...]:
     marker = evidence_ref.find(_SINGLE_SEGMENT_MARKER)
     if len(parts) == 1 and marker != -1:
         statement = evidence_ref[marker + len(_SINGLE_SEGMENT_MARKER) :].strip()
         if statement:
             return (statement,)
+    desc_idx = evidence_ref.find(_SEGMENT_DESCRIPTIONS_MARKER)
+    if desc_idx != -1:
+        raw_json = evidence_ref[desc_idx + len(_SEGMENT_DESCRIPTIONS_MARKER) :].strip()
+        try:
+            parsed, _ = json.JSONDecoder().raw_decode(raw_json)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            return tuple(f"{name}: {str(parsed[name]).strip()}" if parsed.get(name) else name for name, _ in parts)
     return tuple(name for name, _ in parts)
+
+
+def _segment_excerpt(filing_text: str, segment_name: str) -> str | None:
+    needle = re.sub(r"[^a-z0-9]+", " ", segment_name.lower()).strip()
+    if not needle or len(needle) < 3:
+        return None
+    pattern = re.compile(rf"(?i)\b{re.escape(segment_name)}\b[^.]{{15,240}}\.")
+    for match in pattern.finditer(filing_text):
+        snippet = " ".join(match.group(0).split())
+        if len(snippet) > len(segment_name) + 18:
+            return f"{segment_name}: {snippet[:220]}"
+    return None
+
+
+def _enrich_partition_descriptions(
+    connection: Connection[Any], partitions: tuple[IssuerPartition, ...]
+) -> tuple[IssuerPartition, ...]:
+    needs_enrichment = [
+        p for p in partitions if len(p.parts) > 1 and p.descriptions == tuple(name for name, _ in p.parts)
+    ]
+    if not needs_enrichment or not has_table(connection, "raw.fetches"):
+        return partitions
+    try:
+        from data_engine.datahub.standards.filing_extraction import filing_plain_text
+        from data_engine.raw_store import get_payload
+    except Exception:  # noqa: BLE001
+        return partitions
+
+    accessions = sorted({p.accession for p in needs_enrichment if p.accession})
+    if not accessions:
+        return partitions
+    rows = connection.execute(
+        "select id, metadata, object_uri from raw.fetches "
+        "where source = 'sec' and metadata->>'accession' = any(%s) "
+        "and coalesce(metadata->>'form', '10-K') in ('10-K', '10-K/A', '20-F', '20-F/A') "
+        "order by id desc",
+        (accessions,),
+    ).fetchall()
+    text_by_accession: dict[str, str] = {}
+    for fetch_id, metadata, object_uri in rows:
+        meta = metadata if isinstance(metadata, dict) else {}
+        acc = str(meta.get("accession") or "")
+        if not acc or acc in text_by_accession:
+            continue
+        if isinstance(plain := meta.get("plain_text"), str) and plain:
+            text_by_accession[acc] = plain
+        elif isinstance(object_uri, str) and object_uri and isinstance(fetch_id, int):
+            try:
+                text_by_accession[acc] = str(filing_plain_text(get_payload(connection, fetch_id)))
+            except Exception:  # noqa: BLE001
+                continue
+
+    enriched: list[IssuerPartition] = []
+    for p in partitions:
+        if (
+            len(p.parts) > 1
+            and p.descriptions == tuple(name for name, _ in p.parts)
+            and p.accession in text_by_accession
+        ):
+            filing_text = text_by_accession[p.accession]
+            new_descs = tuple(_segment_excerpt(filing_text, name) or name for name, _ in p.parts)
+            enriched.append(replace(p, descriptions=new_descs))
+        else:
+            enriched.append(p)
+    return tuple(enriched)
 
 
 def undescribed(partition: IssuerPartition) -> bool:

@@ -12,6 +12,7 @@
   "apps/data-engine/tests/datahub/test_backtest_universe_scope.py": 0.1,
   "apps/data-engine/tests/datahub/test_company_guidance_8k.py": 0.1,
   "apps/data-engine/tests/datahub/test_evidence_graph_repository.py": 0.1,
+  "apps/data-engine/tests/datahub/test_extraction_boundaries.py": 0.1,
   "apps/data-engine/tests/datahub/test_market_prices.py": 0.0,
   "apps/data-engine/tests/datahub/test_oracle_headcount_attribution.py": 0.1,
   "apps/data-engine/tests/datahub/test_resolve_coordinates.py": 0.07,
