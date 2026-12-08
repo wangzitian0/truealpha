@@ -1337,7 +1337,7 @@ def test_get_datahub_stats_ttl_cache_and_raw_source_where_pushdown(monkeypatch: 
             nonlocal heavy_queries
             self._sql = " ".join(sql.split())
             executed.append(self._sql)
-            if "from raw.fetches where not" in self._sql.lower():
+            if "with recursive distinct_sources as" in self._sql.lower():
                 heavy_queries += 1
 
         def fetchall(self) -> list[dict[str, Any]]:
@@ -1362,7 +1362,7 @@ def test_get_datahub_stats_ttl_cache_and_raw_source_where_pushdown(monkeypatch: 
         assert first is second
         assert heavy_queries == 1
         assert any(
-            "from raw.fetches where not (source ~" in sql.lower() and "group by source" in sql.lower()
+            "with recursive distinct_sources as" in sql.lower() and "filtered_sources" in sql.lower()
             for sql in executed
         )
 

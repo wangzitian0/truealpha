@@ -1227,8 +1227,9 @@ def get_ops_overview(*, database_url: str | None = None) -> OpsOverviewResponse:
 
 def _datahub_watermark(cur: Any) -> tuple[Any, ...] | None:
     try:
-        cur.execute(_DATAHUB_WATERMARK_SQL)
-        row = cur.fetchone()
+        with cur.connection.transaction():
+            cur.execute(_DATAHUB_WATERMARK_SQL)
+            row = cur.fetchone()
     except Exception:  # noqa: BLE001
         return None
     if isinstance(row, dict) and all(col in row for col in _DATAHUB_WATERMARK_COLS):
@@ -1266,12 +1267,37 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
 
         sources = _rows(
             cur,
-            f"select source, count(*)::int as fetches_total, "
-            f"(count(*) filter (where recorded_at > now() - interval '24 hours'))::int as fetches_24h, "
-            f"max(recorded_at)::text as last_fetch from raw.fetches "
-            f"where {REGISTERED_RAW_SOURCE_FILTER} "
-            f"group by source "
-            "order by max(recorded_at) desc, count(*) desc limit 12",
+            f"""
+            with recursive distinct_sources as (
+              (select source from raw.fetches order by source asc limit 1)
+              union all
+              select (
+                select f.source from raw.fetches f
+                where f.source > d.source
+                order by f.source asc limit 1
+              )
+              from distinct_sources d
+              where d.source is not null
+            ),
+            filtered_sources as (
+              select source from distinct_sources
+              where source is not null and {REGISTERED_RAW_SOURCE_FILTER}
+            )
+            select s.source,
+                   agg.fetches_total,
+                   agg.fetches_24h,
+                   agg.last_fetch_ts::text as last_fetch
+            from filtered_sources s
+            cross join lateral (
+              select count(*)::int as fetches_total,
+                     (count(*) filter (where f.recorded_at > now() - interval '24 hours'))::int as fetches_24h,
+                     max(f.recorded_at) as last_fetch_ts
+              from raw.fetches f
+              where f.source = s.source
+            ) agg
+            order by agg.last_fetch_ts desc nulls last, agg.fetches_total desc
+            limit 12
+            """,
         )
         recent_status = _rows(
             cur,
