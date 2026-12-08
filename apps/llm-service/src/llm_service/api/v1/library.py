@@ -7,6 +7,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from truealpha_runtime.access import AccessContext
+from truealpha_runtime.research_cards import CardKind
 from truealpha_runtime.research_report import ReportSectionKind, ResearchReportKind
 
 from llm_service.api.v1._deps import require_access_context, require_principal
@@ -19,12 +20,14 @@ from llm_service.services.library_service import (
     DocumentDetailResponse,
     DocumentListResponse,
     LibraryReportResponse,
+    ResearchCardListResponse,
     build_library_report,
     create_document,
     delete_document,
     export_or_render_card,
     get_document_detail,
     list_documents,
+    list_research_cards,
 )
 
 router = APIRouter(prefix="/api/v1/library", tags=["library"], dependencies=[Depends(require_principal)])
@@ -54,6 +57,23 @@ def reports(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from None
+
+
+@router.get("/cards", response_model=ResearchCardListResponse, operation_id="library_cards_list")
+def cards_list(
+    card_kind: CardKind | None = Query(default=None),
+    universe: str | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    context: AccessContext = Depends(require_access_context),
+) -> ResearchCardListResponse:
+    return list_research_cards(
+        context,
+        card_kind=card_kind,
+        universe=universe,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.post("/cards/export", response_model=CardExportResponse, operation_id="library_card_export")

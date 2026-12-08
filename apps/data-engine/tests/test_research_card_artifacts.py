@@ -447,3 +447,79 @@ def test_materialize_single_research_card_default_coverage_and_sensor_dispatch(m
     assert len(reqs) == 1
     assert reqs[0].job_name == CARD_MATERIALIZATION_JOB_NAME
     assert updates == [(f"manual:{dedupe}", 88)]
+
+
+def test_real_verifier_allows_inline_svg_xmlns_and_blocks_xss_inside_materialize(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from data_engine.config import settings
+    from truealpha_runtime.research_report import ResultValue
+
+    monkeypatch.setattr(settings, "llm_api_key", "test-key")
+    cutoff = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+    card = mod.ResearchCard(
+        card_kind=CardKind.COMPANY,
+        title="NVDA Card",
+        cutoff_at=cutoff,
+        generated_from_report_id="report:test:svg",
+        research_risk_note="Research hypothesis.",
+        source_attribution="TrueAlpha",
+        subjects=(
+            CardSubject(
+                subject_id="NVDA",
+                display_name="NVDA · NVIDIA",
+                availability=AvailabilityStatus.AVAILABLE,
+                claim_class=ClaimClass.RESEARCH_HYPOTHESIS,
+                metrics=(
+                    ResultValue(
+                        label="p_gp",
+                        value="33.341234",
+                        cutoff_at=cutoff,
+                        availability=AvailabilityStatus.AVAILABLE,
+                    ),
+                ),
+            ),
+        ),
+    )
+    svg_html = (
+        "<!DOCTYPE html><html><body style='width:1080px;height:1440px'>"
+        "<h1>NVDA · NVIDIA 深度估值</h1><p>截至 2026-12-01，当前 P/GP 约 33.3x。</p>"
+        "<svg xmlns='http://www.w3.org/2000/svg' width='400' height='120'>"
+        "<rect x='0' y='0' width='200' height='24' fill='#00C2B8'/></svg>"
+        "</body></html>"
+    )
+    persisted: list[str] = []
+
+    class _NoopConn:
+        autocommit = False
+
+        def execute(self, *_a: Any, **_kw: Any) -> Any:
+            return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [])
+
+    monkeypatch.setattr(
+        mod,
+        "persist_card_artifact",
+        lambda _conn, **kw: persisted.append(str(kw["html"])),
+    )
+    res = mod._materialize_card_list(
+        _NoopConn(),  # type: ignore[arg-type]
+        [("run:1", "NVDA", card)],
+        convention="historical_cagr",
+        universe="all",
+        now=cutoff,
+        transport=lambda _u, _h, _b: (
+            200,
+            json.dumps(
+                {
+                    "model": "glm-5",
+                    "choices": [{"finish_reason": "stop", "message": {"content": svg_html}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+                }
+            ).encode("utf-8"),
+        ),
+    )
+    assert res == {"written": 1, "model_glm": 1, "failed": 0, "skipped_existing": 0}
+    assert len(persisted) == 1
+    assert "http://www.w3.org/2000/svg" in persisted[0]

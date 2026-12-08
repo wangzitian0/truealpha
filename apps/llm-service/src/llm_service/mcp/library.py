@@ -24,11 +24,13 @@ from llm_service.services.library_service import (
     DocumentDetailResponse,
     DocumentListResponse,
     LibraryReportResponse,
+    ResearchCardListResponse,
     build_library_report,
     create_document,
     export_or_render_card,
     get_document_detail,
     list_documents,
+    list_research_cards,
 )
 
 
@@ -40,6 +42,13 @@ class LibraryReportToolRequest(_ToolModel):
     strategy_id: str | None = None
     title: str | None = None
     format: Literal["json", "markdown"] = "json"
+
+
+class LibraryCardsListToolRequest(_ToolModel):
+    card_kind: CardKind | None = None
+    universe: str | None = None
+    limit: int | None = None
+    offset: int = 0
 
 
 class LibraryCardExportToolRequest(_ToolModel):
@@ -115,6 +124,22 @@ def register_library_tools(
             title=request.title,
             output_format=request.format,
             research_repo=active_research,
+        )
+
+    @server.tool(
+        name="library_cards_list",
+        description="List governed 1080x1440 Xiaohongshu HTML cards from mart.research_card_artifacts.",
+        annotations=_TOOL_POLICIES["library_cards_list"].annotations(),
+    )
+    def library_cards_list(request: LibraryCardsListToolRequest | None = None) -> ResearchCardListResponse:
+        req = request or LibraryCardsListToolRequest()
+        return list_research_cards(
+            resolve_mcp_access_context(),
+            card_kind=req.card_kind,
+            universe=req.universe,
+            limit=req.limit,
+            offset=req.offset,
+            database_url=database_url,
         )
 
     @server.tool(

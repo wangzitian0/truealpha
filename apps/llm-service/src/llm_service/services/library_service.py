@@ -152,6 +152,27 @@ class CardExportResponse(BaseModel):
     card: dict[str, Any]
 
 
+class ResearchCardSummaryDto(BaseModel):
+    card_id: str
+    card_kind: str
+    subject_key: str
+    subject_label: str
+    title: str
+    convention: str
+    universe: str
+    cutoff_at: str
+    render_mode: str
+    model: str | None = None
+    recorded_at: str
+
+
+class ResearchCardListResponse(BaseModel):
+    cards: list[ResearchCardSummaryDto] = Field(default_factory=list)
+    total: int = 0
+    limit: int = 50
+    offset: int = 0
+
+
 class LibraryReportResponse(BaseModel):
     report_id: str
     schema_version: str
@@ -602,6 +623,144 @@ def _route_card_report_spec(
     )
 
 
+def _resolve_company_card_aliases(
+    subject_key: str,
+    card: ResearchCard,
+    *,
+    database_url: str | None,
+) -> tuple[str, ...]:
+    aliases: list[str] = []
+    seeds = [subject_key.strip()]
+    if card.subjects:
+        first = card.subjects[0]
+        if first.subject_id:
+            seeds.append(first.subject_id.strip())
+        if first.ticker:
+            seeds.append(first.ticker.strip())
+    clean_seeds = [s for s in dict.fromkeys(seeds) if s]
+    aliases.extend(clean_seeds)
+    if database_url:
+        ticker_seed = (
+            card.subjects[0].ticker.strip() if card.subjects and card.subjects[0].ticker else subject_key.strip()
+        )
+
+        def _q(cur: Any) -> list[dict[str, Any]]:
+            cur.execute(
+                """
+                select entity_id::text as entity_id, legacy_id, current_ticker, cik
+                from mart.entity_identity
+                where kind = 'issuer'
+                  and (
+                    entity_id::text = any(%s::text[])
+                    or legacy_id = any(%s::text[])
+                    or upper(coalesce(current_ticker, '')) = upper(%s)
+                  )
+                limit 5
+                """,
+                (clean_seeds, clean_seeds, ticker_seed),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+        try:
+            rows = with_mart_readonly(_q, database_url=database_url)
+        except Exception:  # noqa: BLE001
+            rows = []
+        for row in rows:
+            for val in (row.get("entity_id"), row.get("legacy_id"), row.get("current_ticker")):
+                if isinstance(val, str) and val.strip():
+                    aliases.append(val.strip())
+            cik = str(row.get("cik") or "").strip()
+            if cik:
+                padded = cik.zfill(10)
+                unpadded = padded.lstrip("0") or "0"
+                aliases.extend(
+                    (
+                        f"issuer:cik:{padded}",
+                        f"company:cik:{padded}",
+                        f"issuer:cik:{unpadded}",
+                        f"company:cik:{unpadded}",
+                    )
+                )
+    return tuple(dict.fromkeys(a for a in aliases if a and a != subject_key))
+
+
+def list_research_cards(
+    context: AccessContext,
+    *,
+    card_kind: CardKind | None = None,
+    universe: str | None = None,
+    limit: int | None = None,
+    offset: int | None = None,
+    database_url: str | None = None,
+) -> ResearchCardListResponse:
+    """List materialized XHS research cards under non-canary governed heads."""
+    del context
+    clamped = clamp_list_limit(limit)
+    safe_offset = max(0, int(offset or 0))
+    db_url = database_url or settings.database_url
+    norm_kind = card_kind.value if card_kind is not None else None
+    clean_univ = (universe or "").strip()
+    wildcard_univ = clean_univ in ("", "all")
+    univ_candidates = [clean_univ, f"universe-list:{clean_univ}"] if not wildcard_univ else []
+    univ_prefix = f"universe:{clean_univ}-%" if not wildcard_univ else ""
+
+    def _q(cur: Any) -> ResearchCardListResponse:
+        cur.execute(
+            """
+            with latest_cards as (
+              select distinct on (a.card_kind, a.subject_key, a.convention)
+                a.card_id,
+                a.card_kind,
+                a.subject_key,
+                coalesce(nullif(a.card_json->'subjects'->0->>'display_name', ''), a.subject_key) as subject_label,
+                coalesce(nullif(a.card_json->>'title', ''), a.subject_key) as title,
+                a.convention,
+                a.universe,
+                to_char(a.cutoff_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as cutoff_at,
+                a.render_mode,
+                a.model,
+                to_char(a.recorded_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as recorded_at,
+                a.recorded_at as recorded_ts
+              from mart.research_card_artifacts a
+              join mart.served_head h on h.run_id = a.run_id
+              where h.run_id is not null
+                and not starts_with(h.universe_id, 'universe:canary-')
+                and (%s::text is null or a.card_kind = %s)
+                and (%s::boolean or a.universe = any(%s::text[]) or a.universe like %s)
+              order by a.card_kind, a.subject_key, a.convention,
+                       h.advanced_at desc, h.sequence desc, a.recorded_at desc, a.run_id desc
+            )
+            select card_id, card_kind, subject_key, subject_label, title, convention, universe,
+                   cutoff_at, render_mode, model, recorded_at, count(*) over()::int as total_count
+            from latest_cards
+            order by recorded_ts desc, card_id asc
+            limit %s offset %s
+            """,
+            (norm_kind, norm_kind, wildcard_univ, univ_candidates, univ_prefix, clamped, safe_offset),
+        )
+        rows = cur.fetchall()
+        total = int(rows[0]["total_count"]) if rows else 0
+        cards = [
+            ResearchCardSummaryDto(
+                card_id=str(r["card_id"]),
+                card_kind=str(r["card_kind"]),
+                subject_key=str(r["subject_key"]),
+                subject_label=str(r["subject_label"]),
+                title=str(r["title"]),
+                convention=str(r["convention"]),
+                universe=str(r["universe"]),
+                cutoff_at=str(r["cutoff_at"]),
+                render_mode=str(r["render_mode"]),
+                model=str(r["model"]) if r.get("model") else None,
+                recorded_at=str(r["recorded_at"]),
+            )
+            for r in rows
+        ]
+        return ResearchCardListResponse(cards=cards, total=total, limit=clamped, offset=safe_offset)
+
+    return with_mart_readonly(_q, database_url=db_url)
+
+
 def export_or_render_card(
     context: AccessContext,
     req: CardExportRequest,
@@ -688,14 +847,16 @@ def export_or_render_card(
             card=json.loads(render_card_json(card)),
         )
 
-    etf_aliases: tuple[str, ...] = ()
+    aliases: tuple[str, ...] = ()
     if req.card_kind == CardKind.ETF and card.subjects:
         for m in card.subjects[0].metrics:
             if m.trace and m.trace.reference_id.startswith("mart.fund_virtual_company:"):
                 parts = m.trace.reference_id.split(":", 2)
                 if len(parts) == 3 and parts[2]:
-                    etf_aliases = (parts[2],)
+                    aliases = (parts[2],)
                     break
+    elif req.card_kind in (CardKind.COMPANY, CardKind.SUPPLY_CHAIN):
+        aliases = _resolve_company_card_aliases(subject_key, card, database_url=postgres_db_url)
 
     lookup_kwargs: dict[str, Any] = {
         "card_kind": req.card_kind.value,
@@ -705,8 +866,8 @@ def export_or_render_card(
         "cutoff_at": target_cutoff_dt,
         "database_url": postgres_db_url,
     }
-    if etf_aliases:
-        lookup_kwargs["subject_aliases"] = etf_aliases
+    if aliases:
+        lookup_kwargs["subject_aliases"] = aliases
 
     pre = _lookup_governed_card_artifact(**lookup_kwargs) if req.page is None and postgres_db_url is not None else None
     if pre is None:

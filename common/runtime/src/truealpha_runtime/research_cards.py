@@ -6,8 +6,8 @@ import html as html_lib
 import json
 import re
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
 from enum import StrEnum
+from html.parser import HTMLParser
 from typing import Any, Final, Literal
 
 from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
@@ -26,7 +26,7 @@ CARD_SCHEMA_VERSION: Literal["research_card.v1"] = "research_card.v1"
 MAX_SUBJECTS_PER_CARD: Final[int] = 4
 XHS_CARD_WIDTH_PX, XHS_CARD_HEIGHT_PX = 1080, 1440
 TEMPLATE_VERSION: Literal["card_template.v1"] = "card_template.v1"
-XHS_CARD_PROMPT_VERSION: Literal["xhs-card-html:v1"] = "xhs-card-html:v1"
+XHS_CARD_PROMPT_VERSION: Literal["xhs-card-html:v2"] = "xhs-card-html:v2"
 _DATA = load_data_json("research_cards.v1.json")
 XHS_CARD_INSTRUCTIONS: str = _DATA["instructions"]
 _NE = Field(min_length=1)
@@ -337,11 +337,10 @@ def build_card_prompt(card: ResearchCard) -> str:
         f"{XHS_CARD_INSTRUCTIONS}\n\n"
         f"PROMPT_VERSION: {XHS_CARD_PROMPT_VERSION}\n"
         f"REQUIRED_DIMENSIONS: {XHS_CARD_WIDTH_PX}x{XHS_CARD_HEIGHT_PX}\n"
-        "VERIFICATION_CHECKLIST: Include verbatim card_id_required_prefix, cutoff_date, "
-        "research_risk_note, source_attribution, each subject's exact display_name (or subject_id), "
-        "availability & claim_class (and scenario_only if present), and for EVERY metric include its exact "
-        "raw `label` OR exact `label_zh` string verbatim (never shorten to bare P/GP or P/S), "
-        "exact unrounded `value` digits (no M/K suffix or decimal rounding), period, confidence, and trace_prefix.\n"
+        "CARD_REQUIREMENTS: Render a visually compelling 1080x1440 Xiaohongshu card in crisp buy-side Chinese. "
+        "Include the title, cutoff date, each subject display_name/ticker, natural Chinese risk note & source "
+        "attribution, and key metrics with readable editorial formatting (inline SVG charts with "
+        'xmlns="http://www.w3.org/2000/svg" encouraged; no scripts or external http/https resources).\n'
         f"INPUT_RESEARCH_CARD_JSON:\n{json.dumps(payload, indent=2, ensure_ascii=False)}"
     )
 
@@ -356,7 +355,140 @@ def extract_html_document(raw_text: str) -> str:
     return cleaned[start : end + 7] if start != -1 and end >= start else cleaned
 
 
-_TAG_RE, _WS_RE, _EVENT_RE = re.compile(r"<[^>]+>"), re.compile(r"\s+"), re.compile(r"\bon[a-z]+\s*=", re.IGNORECASE)
+_TAG_RE, _WS_RE = re.compile(r"<[^>]+>"), re.compile(r"\s+")
+_CTRL_WS_RE = re.compile(r"[\x00-\x20]+")
+_CSS_HEX_ESCAPE_RE = re.compile(r"\\([0-9a-fA-F]{1,6})\s?")
+_CSS_URL_RE = re.compile(r"url\(([^)]+)\)", re.IGNORECASE)
+_FORBIDDEN_TAGS = frozenset({"script", "iframe", "object", "embed", "applet", "base", "form"})
+_URL_ATTRS = frozenset({"src", "href", "xlink:href", "poster", "action", "formaction", "data", "srcset"})
+_ALLOWED_XMLNS = frozenset(
+    {
+        "http://www.w3.org/2000/svg",
+        "https://www.w3.org/2000/svg",
+        "http://www.w3.org/1999/xlink",
+        "https://www.w3.org/1999/xlink",
+    }
+)
+
+
+def _unescape_multi(value: str) -> str:
+    cur = value
+    for _ in range(3):
+        nxt = html_lib.unescape(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
+def _collapse_scheme(value: str) -> str:
+    return _CTRL_WS_RE.sub("", _unescape_multi(value)).lower()
+
+
+def _normalize_css(value: str) -> str:
+    unescaped = _unescape_multi(value)
+
+    def _sub_hex(match: re.Match[str]) -> str:
+        code = int(match.group(1), 16)
+        return chr(code) if 0 < code <= 0x10FFFF else ""
+
+    decoded = _CSS_HEX_ESCAPE_RE.sub(_sub_hex, unescaped)
+    return decoded.replace("\\", "")
+
+
+def _check_css_fragment(css_text: str, violations: list[str]) -> None:
+    norm_css = _normalize_css(css_text)
+    collapsed = _CTRL_WS_RE.sub("", norm_css).lower()
+    if "@import" in collapsed:
+        violations.append("forbidden_external_url")
+    if (
+        "expression(" in collapsed
+        or "-moz-binding" in collapsed
+        or "javascript:" in collapsed
+        or "vbscript:" in collapsed
+    ):
+        violations.append("forbidden_script_or_event_handler")
+    for match in _CSS_URL_RE.finditer(norm_css):
+        arg = _CTRL_WS_RE.sub("", match.group(1).strip().strip("\"'")).lower()
+        if any(p in arg for p in ("http://", "https://")) or arg.startswith("//"):
+            violations.append("forbidden_external_url")
+        if any(p in arg for p in ("javascript:", "vbscript:", "data:text/html", "data:image/svg+xml")):
+            violations.append("forbidden_script_or_event_handler")
+
+
+class _CardHtmlSecurityParser(HTMLParser):
+    """Fail-closed HTML parser allowlisting inline SVG xmlns while blocking scripts/XSS/external loads."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.violations: list[str] = []
+        self._skip_text_depth = 0
+        self._in_style = False
+        self._style_chunks: list[str] = []
+        self.visible_chunks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        low_tag = tag.lower()
+        if low_tag in _FORBIDDEN_TAGS:
+            self.violations.append("forbidden_script_or_event_handler")
+        if low_tag in ("style", "title", "script"):
+            self._skip_text_depth += 1
+        if low_tag == "style":
+            self._in_style = True
+            self._style_chunks = []
+
+        attr_map: dict[str, str] = {}
+        for raw_name, raw_val in attrs:
+            name = raw_name.lower()
+            val = raw_val or ""
+            attr_map[name] = val
+            if name.startswith("on"):
+                self.violations.append("forbidden_script_or_event_handler")
+                continue
+            if name in ("xmlns", "xmlns:xlink"):
+                if val.strip().lower() not in _ALLOWED_XMLNS:
+                    self.violations.append("forbidden_external_url")
+                continue
+            collapsed = _collapse_scheme(val)
+            if any(bad in collapsed for bad in ("javascript:", "vbscript:", "data:text/html", "data:image/svg+xml")):
+                self.violations.append("forbidden_script_or_event_handler")
+            if name in _URL_ATTRS:
+                if (
+                    "http://" in collapsed
+                    or "https://" in collapsed
+                    or collapsed.startswith("//")
+                    or ",//" in collapsed
+                ):
+                    self.violations.append("forbidden_external_url")
+            if name == "style" and val:
+                _check_css_fragment(val, self.violations)
+
+        if low_tag == "link" and "href" in attr_map:
+            self.violations.append("forbidden_external_url")
+        if low_tag == "meta" and attr_map.get("http-equiv", "").strip().lower() == "refresh":
+            self.violations.append("forbidden_script_or_event_handler")
+
+    def handle_endtag(self, tag: str) -> None:
+        low_tag = tag.lower()
+        if low_tag == "style":
+            self._in_style = False
+            if self._style_chunks:
+                _check_css_fragment("".join(self._style_chunks), self.violations)
+                self._style_chunks = []
+        if low_tag in ("style", "title", "script") and self._skip_text_depth > 0:
+            self._skip_text_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._in_style:
+            self._style_chunks.append(data)
+        elif self._skip_text_depth == 0:
+            self.visible_chunks.append(data)
+
+    def handle_entityref(self, name: str) -> None:
+        self.handle_data(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        self.handle_data(f"&#{name};")
 
 
 def _esc(v: str) -> str:
@@ -364,34 +496,7 @@ def _esc(v: str) -> str:
 
 
 def _has(doc: str, raw: str, norm: str) -> bool:
-    return raw in doc or _esc(raw) in doc or _WS_RE.sub(" ", html_lib.unescape(raw)).strip() in norm
-
-
-def _format_grouped_decimal(raw: str) -> str | None:
-    stripped = raw.strip()
-    if not stripped:
-        return None
-    try:
-        dec = Decimal(stripped)
-    except InvalidOperation:
-        return None
-    if not dec.is_finite():
-        return None
-    sign, unsigned = (stripped[0], stripped[1:]) if stripped[0] in "+-" else ("", stripped)
-    if not unsigned.replace(".", "", 1).isdigit():
-        return None
-    int_part, dot, frac_part = unsigned.partition(".")
-    if not int_part:
-        return None
-    chunks = [int_part[max(0, i - 3) : i] for i in range(len(int_part), 0, -3)]
-    return f"{sign}{','.join(reversed(chunks))}{dot}{frac_part}"
-
-
-def _has_numeric_value(doc: str, raw: str, norm: str) -> bool:
-    if _has(doc, raw, norm):
-        return True
-    grouped = _format_grouped_decimal(raw)
-    return grouped is not None and _has(doc, grouped, norm)
+    return raw in doc or _esc(raw) in doc or _WS_RE.sub(" ", _unescape_multi(raw)).strip() in norm
 
 
 def _has_subject_name(doc: str, display_name: str, subject_id: str, norm: str) -> bool:
@@ -402,63 +507,29 @@ def _has_subject_name(doc: str, display_name: str, subject_id: str, norm: str) -
 
 
 def verify_card_html(card: ResearchCard, html: str) -> tuple[bool, tuple[str, ...]]:
-    u = _TAG_RE.sub(" ", html)
-    for _ in range(3):
-        if (n := html_lib.unescape(u)) == u:
-            break
-        u = n
-    norm, v, low, cutoff = _WS_RE.sub(" ", _TAG_RE.sub(" ", u)), [], html.lower(), card.cutoff_at.date().isoformat()
+    parser = _CardHtmlSecurityParser()
+    parser.feed(html)
+    parser.close()
+
+    visible_text = _WS_RE.sub(" ", _unescape_multi(" ".join(parser.visible_chunks))).strip()
+    u = _unescape_multi(_TAG_RE.sub(" ", html))
+    norm = _WS_RE.sub(" ", _TAG_RE.sub(" ", u)).strip()
+    low = html.lower()
+    cutoff = card.cutoff_at.date().isoformat()
+
+    violations: list[str] = list(dict.fromkeys(parser.violations))
     for bad, code in (
         (("<!doctype html" not in low and "<html" not in low) or "</html>" not in low, "missing_html_envelope"),
         (str(XHS_CARD_WIDTH_PX) not in html or str(XHS_CARD_HEIGHT_PX) not in html, "missing_1080x1440_dimensions"),
-        ("<script" in low or "javascript:" in low or bool(_EVENT_RE.search(html)), "forbidden_script_or_event_handler"),
-        ("http://" in low or "https://" in low, "forbidden_external_url"),
+        (len(visible_text) < 20, "empty_rendered_body"),
         (cutoff not in html and card.cutoff_at.isoformat() not in html, f"missing_cutoff:{cutoff}"),
-        (
-            card.card_id[:12] not in html and card.card_id[:12] not in norm,
-            f"missing_card_id_prefix:{card.card_id[:12]}",
-        ),
-        (not _has(html, card.research_risk_note, norm), "missing_research_risk_note"),
-        (not _has(html, card.source_attribution, norm), "missing_source_attribution"),
     ):
-        if bad:
-            v.append(code)
+        if bad and code not in violations:
+            violations.append(code)
     for s in card.subjects:
-        if not _has_subject_name(html, s.display_name, s.subject_id, norm):
-            v.append(f"missing_subject:{s.subject_id}")
-        if s.availability.value not in html and s.availability.value not in norm:
-            v.append(f"missing_subject_availability:{s.subject_id}:{s.availability.value}")
-        if s.claim_class.value not in html and s.claim_class.value not in norm:
-            v.append(f"missing_subject_claim_class:{s.subject_id}:{s.claim_class.value}")
-        if s.causal_claim == "scenario_only" and "scenario_only" not in html:
-            v.append(f"missing_scenario_only:{s.subject_id}")
-        for m in s.metrics:
-            zh_label = _DATA["metric_labels_zh"].get(m.label)
-            label_ok = _has(html, m.label, norm) or (zh_label is not None and _has(html, zh_label, norm))
-            if not label_ok:
-                v.append(f"missing_metric_label:{s.subject_id}:{m.label}")
-            zh_val = (
-                _DATA["tier_labels_zh"].get(m.value, m.value)
-                if m.label == "tier" and m.value is not None
-                else (
-                    _DATA["outcome_labels_zh"].get(m.value, m.value)
-                    if m.label == "outcome" and m.value is not None
-                    else None
-                )
-            )
-            if (
-                m.value is not None
-                and not _has_numeric_value(html, m.value, norm)
-                and not (zh_val and _has(html, zh_val, norm))
-            ):
-                v.append(f"missing_metric_value:{s.subject_id}:{m.label}:{m.value}")
-            for t, k in (
-                (m.currency if m.value is not None else None, "currency"),
-                (m.unit if m.value is not None else None, "unit"),
-                (m.period, "period"),
-                (str(m.confidence) if m.confidence is not None else None, "confidence"),
-                (m.trace.reference_id[:16] if m.trace else None, "trace"),
-            ):
-                if t is not None and not _has(html, t, norm):
-                    v.append(f"missing_metric_{k}:{s.subject_id}:{m.label}:{t}")
-    return (not v, tuple(v))
+        has_subj = _has_subject_name(html, s.display_name, s.subject_id, norm) or (
+            bool(s.ticker) and _has(html, str(s.ticker), norm)
+        )
+        if not has_subj:
+            violations.append(f"missing_subject:{s.subject_id}")
+    return (not violations, tuple(violations))

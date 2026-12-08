@@ -1450,6 +1450,7 @@ def test_xhs_card_html_uses_subject_key_and_fails_closed_without_fallback(call_l
         "</body></html>"
     )
     monkeypatch.setattr(llm.settings, "llm_api_key", "test-key")
+    assert llm.XHS_CARD_TASK.wire_format == "text"
     with gateway.run_scope("dagster:run-xhs"):
         res = llm.generate_xhs_card_html(
             None,
@@ -1460,7 +1461,7 @@ def test_xhs_card_html_uses_subject_key_and_fails_closed_without_fallback(call_l
                 json.dumps(
                     {
                         "model": "glm-5.3-flash",
-                        "choices": [{"message": {"content": json.dumps({"html": valid_html})}}],
+                        "choices": [{"message": {"content": valid_html}}],
                         "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
                     }
                 ).encode(),
@@ -1483,7 +1484,7 @@ def test_xhs_card_html_uses_subject_key_and_fails_closed_without_fallback(call_l
                         {
                             "model": "glm-5.3-flash",
                             "choices": [
-                                {"message": {"content": json.dumps({"html": valid_html.replace("18.25", "99.99")})}}
+                                {"message": {"content": valid_html.replace("NVDA · NVIDIA", "Wrong Ticker Corp")}}
                             ],
                             "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
                         }
