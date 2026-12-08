@@ -68,8 +68,25 @@ export default async function AdminDatahubPage() {
   const totalCompared = rawOutcomes.reduce((s, r) => s + Number(r.compared ?? 0), 0);
   const totalAgree = rawOutcomes.reduce((s, r) => s + Number(r.agree ?? 0), 0);
   const agreePct = totalCompared > 0 ? formatRatio((totalAgree * 100) / totalCompared) : "—";
-  const invViolations = outputInvariants.reduce((s, r) => s + Number(r.violation_count ?? 0), 0);
-  const invHeld = outputInvariants.filter((r) => Number(r.violation_count ?? 0) === 0).length;
+  const invSummary = (stats?.output_invariant_summary ?? null) as Record<string, number> | null;
+  const criticalRows = outputInvariants.filter((r) => r.kind === "critical" || r.kind === "hard");
+  const factRows = outputInvariants.filter((r) => r.kind !== "critical" && r.kind !== "hard");
+  const criticalViolations =
+    invSummary && typeof invSummary.critical_violations === "number"
+      ? invSummary.critical_violations
+      : criticalRows.reduce((s, r) => s + Number(r.violation_count ?? 0), 0);
+  const factViolations =
+    invSummary && typeof invSummary.fact_violations === "number"
+      ? invSummary.fact_violations
+      : factRows.reduce((s, r) => s + Number(r.violation_count ?? 0), 0);
+  const criticalHeld =
+    invSummary && typeof invSummary.critical_held === "number"
+      ? invSummary.critical_held
+      : criticalRows.filter((r) => Number(r.violation_count ?? 0) === 0).length;
+  const criticalTotal =
+    invSummary && typeof invSummary.critical_total === "number"
+      ? invSummary.critical_total
+      : criticalRows.length;
   const maxQuotaPct = capacity.reduce((mx, c) => {
     const val = Number(c.utilization_pct);
     return Number.isFinite(val) && val > mx ? val : mx;
@@ -132,14 +149,22 @@ export default async function AdminDatahubPage() {
             </div>
           </div>
           <div className={card}>
-            <div className="flex items-center justify-between text-xs text-gray-500">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0 text-xs text-gray-500">
               <span>Output Invariants</span>
-              <span className={badgeTone(invViolations > 0 ? "red" : "emerald")}>
-                {invViolations} violations
+              <span
+                className={badgeTone(
+                  criticalViolations > 0 ? "red" : factViolations > 0 ? "amber" : "emerald",
+                )}
+              >
+                {criticalViolations > 0
+                  ? `${criticalViolations} critical`
+                  : factViolations > 0
+                    ? `${factViolations} fact notes`
+                    : "0 violations"}
               </span>
             </div>
             <div className="mt-2 font-mono text-lg font-semibold">
-              {invHeld}/{outputInvariants.length} held
+              {criticalHeld}/{criticalTotal} critical held
             </div>
           </div>
           <div className={card}>
@@ -163,7 +188,7 @@ export default async function AdminDatahubPage() {
             <div className="mt-2 font-mono text-lg font-semibold">{llmCalls} calls</div>
           </div>
           <div className={card}>
-            <div className="flex items-center justify-between text-xs text-gray-500">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0 text-xs text-gray-500">
               <span>DB &amp; Backup</span>
               <span
                 className={badgeTone(
