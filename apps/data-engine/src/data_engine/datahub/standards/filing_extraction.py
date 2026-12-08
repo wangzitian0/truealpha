@@ -675,7 +675,7 @@ def extract_headcount(
             )
         chosen = None
         extractor = RULE_SINGLE_CANDIDATE
-        status: ExtractionStatus = "no_candidate"
+        status = "no_candidate"
         model_detail, model_replayed = "", None
         if totals:
             try:
