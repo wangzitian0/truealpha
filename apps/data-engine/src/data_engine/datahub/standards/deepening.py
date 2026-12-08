@@ -9,17 +9,18 @@ from decimal import Decimal
 from typing import Any
 
 from truealpha_contracts.confidence_bands import confidence_band_thresholds
+from truealpha_contracts.models import DataSource
 from truealpha_contracts.ports import RawObjectStore
 
 from data_engine.contracts.standards import STANDARDS
-from data_engine.datahub._helpers import safe_fetchone, single_origin_confidence
+from data_engine.datahub._helpers import has_table, safe_fetchall, safe_fetchone, single_origin_confidence
 from data_engine.datahub.canonical_issuer import CanonicalIssuer
 from data_engine.datahub.capture_core.source_registrations import AsOfAxis, knowable_instant
 from data_engine.datahub.standards.backfill import resolve_issuers
 from data_engine.datahub.standards.filing_extraction import (
     extract_headcount,
     filing_plain_text,
-    latest_annual_filing,
+    latest_guidance_filings,
 )
 from data_engine.datahub.standards.planner import (
     DeepeningCandidate,
@@ -27,6 +28,7 @@ from data_engine.datahub.standards.planner import (
     deepening_cells,
 )
 from data_engine.datahub.standards.supply_chain_extraction import persist_extracted_supply_chain_edges
+from data_engine.raw_store import insert_fetch
 from data_engine.sources import llm, model_decoding, sec
 from data_engine.sources.gateway import SourceGateway
 
@@ -97,6 +99,66 @@ def _tokens_spent_since(connection: Any, since_id: int) -> int:
     return int(row[0]) if row and row[0] is not None else 0
 
 
+def _guidance_prior_baselines(connection: Any, issuer_id: str, cutoff: datetime) -> dict[str, Decimal]:
+    if not has_table(connection, "mart.metric_node_values"):
+        return {}
+    rows = safe_fetchall(
+        connection,
+        "select distinct on (node_key) node_key, value "
+        "from mart.metric_node_values "
+        "where issuer_id = %s and node_key in ('revenue', 'net_income') "
+        "  and value is not null and value > 0 and recorded_at <= %s "
+        "order by node_key, period desc, recorded_at desc",
+        (issuer_id, cutoff),
+    )
+    key_map = {"revenue": "revenue_growth", "net_income": "net_income_growth"}
+    baselines: dict[str, Decimal] = {}
+    for row in rows:
+        if len(row) >= 2 and row[0] in key_map and row[1] is not None:
+            baselines[key_map[str(row[0])]] = Decimal(str(row[1]))
+    return baselines
+
+
+def _guidance_doc_recorded(connection: Any, cik: int, accession: str) -> bool:
+    if not has_table(connection, "staging.company_guidance_facts"):
+        return False
+    return (
+        safe_fetchone(
+            connection,
+            "select 1 from staging.company_guidance_facts where cik = %s and evidence_ref like %s limit 1",
+            (cik, f"%accession={accession}%"),
+        )
+        is not None
+    )
+
+
+def _persist_guidance_raw_fetch(
+    connection: Any,
+    *,
+    cik: int,
+    doc: Any,
+    cutoff: datetime,
+    store: RawObjectStore | None,
+) -> str | None:
+    if store is None or not has_table(connection, "raw.fetches"):
+        return None
+    try:
+        fetch_id = insert_fetch(
+            connection,
+            source=DataSource.SEC,
+            source_record_id=f"sec:{cik:010d}:{doc.accession}:{doc.primary_document}",
+            body=doc.body,
+            content_type="text/html",
+            fetched_at=cutoff,
+            source_published_at=knowable_instant(AsOfAxis.ACCESSION, doc.filing_date),
+            metadata={"cik": cik, "accession": doc.accession, "form": doc.form, "document": doc.primary_document},
+            store=store,
+        )
+        return f"raw.fetches:{fetch_id}" if fetch_id is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _deepen_one_candidate(
     connection: Any,
     candidate: DeepeningCandidate,
@@ -153,49 +215,71 @@ def _deepen_one_candidate(
         return ("resolved" if edges > 0 else "deferred"), spent
 
     if candidate.standard == "company_guidance":
-        doc = latest_annual_filing(issuer.cik, http=http, gateway=gateway, cutoff=cutoff)
-        if doc is None:
+        docs = latest_guidance_filings(issuer.cik, http=http, gateway=gateway, cutoff=cutoff)
+        if not docs:
             return "deferred", 0
-        plain_text = filing_plain_text(doc.body)
-        extraction = llm.extract_company_guidance(
-            connection,
-            cik=issuer.cik,
-            accession=doc.accession,
-            form=doc.form,
-            issuer_label=f"{issuer.ticker} ({issuer.issuer_id})",
-            filing_text=plain_text,
-            caller="uncertainty-deepening:company_guidance",
-            standard="company_guidance",
-            persist=True,
-            transport=transport,
-            model=model,
-            decoding=decoding,
-            exact_decoding_replay=True,
-        )
-        spent = _tokens_spent_since(connection, before_id) or _tokens_for_delta(extraction.invocation)
-        if extraction.growth_pct is None or not extraction.metric_basis:
-            return "deferred", spent
-        conf = single_origin_confidence(
-            case_id=f"company-guidance:{issuer.cik}:{doc.accession}",
-            provider_id="origin:llm-extractor:v1",
-            lineage="sec-10k",
-            evidence_id=f"accession:{doc.accession}",
-            fallback_prior_id="origin:sec-10k:v1",
-            semantic_mapping_quality=Decimal("0.90"),
-        )
-        record_company_guidance(
-            connection,
-            cik=issuer.cik,
-            metric_basis=extraction.metric_basis,
-            growth_pct=extraction.growth_pct,
-            fiscal_period=extraction.fiscal_period,
-            knowable_at=knowable_instant(AsOfAxis.ACCESSION, doc.filing_date),
-            evidence_ref=f"accession={doc.accession} form={doc.form} invocation={extraction.invocation.invocation_id}",
-            evidence_quote=extraction.evidence_quote,
-            extractor=extraction.extractor,
-            confidence=conf,
-        )
-        return "resolved", spent
+        prior_baselines = _guidance_prior_baselines(connection, issuer.issuer_id, cutoff)
+        total_spent = 0
+        for doc in docs:
+            if _guidance_doc_recorded(connection, issuer.cik, doc.accession):
+                return "resolved", total_spent
+            raw_ref = _persist_guidance_raw_fetch(
+                connection,
+                cik=issuer.cik,
+                doc=doc,
+                cutoff=cutoff,
+                store=store,
+            )
+            plain_text = filing_plain_text(doc.body)
+            extraction = llm.extract_company_guidance(
+                connection,
+                cik=issuer.cik,
+                accession=doc.accession,
+                form=doc.form,
+                issuer_label=f"{issuer.ticker} ({issuer.issuer_id})",
+                filing_text=plain_text,
+                prior_baselines=prior_baselines or None,
+                reference_year=cutoff.year,
+                caller="uncertainty-deepening:company_guidance",
+                standard="company_guidance",
+                persist=True,
+                transport=transport,
+                model=model,
+                decoding=decoding,
+                exact_decoding_replay=True,
+            )
+            total_spent = _tokens_spent_since(connection, before_id) or (
+                total_spent + _tokens_for_delta(extraction.invocation)
+            )
+            if extraction.growth_pct is None or not extraction.metric_basis:
+                continue
+            lineage = f"sec-{doc.form.lower().replace('/', '')}"
+            conf = single_origin_confidence(
+                case_id=f"company-guidance:{issuer.cik}:{doc.accession}",
+                provider_id="origin:llm-extractor:v1",
+                lineage=lineage,
+                evidence_id=f"accession:{doc.accession}",
+                fallback_prior_id="origin:sec-filing:v1",
+                semantic_mapping_quality=Decimal("0.90"),
+            )
+            ref_parts = [f"accession={doc.accession}", f"form={doc.form}"]
+            if raw_ref:
+                ref_parts.append(f"raw_ref={raw_ref}")
+            ref_parts.append(f"invocation={extraction.invocation.invocation_id}")
+            record_company_guidance(
+                connection,
+                cik=issuer.cik,
+                metric_basis=extraction.metric_basis,
+                growth_pct=extraction.growth_pct,
+                fiscal_period=extraction.fiscal_period,
+                knowable_at=knowable_instant(AsOfAxis.ACCESSION, doc.filing_date),
+                evidence_ref=" ".join(ref_parts),
+                evidence_quote=extraction.evidence_quote,
+                extractor=extraction.extractor,
+                confidence=conf,
+            )
+            return "resolved", total_spent
+        return "deferred", total_spent
 
     return "deferred", 0
 

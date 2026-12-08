@@ -233,6 +233,20 @@ def deepening_cells(
             )
             if row and row[0] is not None
         }
+        if has_table(connection, "staging.model_invocations"):
+            from data_engine.sources.llm import COMPANY_GUIDANCE_TASK
+
+            decided_rows = safe_fetchall(
+                connection,
+                "select distinct subject_cik from staging.model_invocations "
+                "where standard = 'company_guidance' and prompt_sha256 = %s "
+                "and subject_cik = any(%s) and started_at >= %s "
+                "and coalesce(decision->>'outcome', '') in ('accepted', 'abstained')",
+                (COMPANY_GUIDANCE_TASK.prompt_sha256, ciks, cutoff - timedelta(days=30)),
+            )
+            for row in decided_rows:
+                if row and len(row) == 1 and row[0] is not None:
+                    present_ciks.add(int(row[0]))
         missing_guidance_issuers = [by_cik[cik_int] for cik_int in ciks if cik_int not in present_ciks]
 
     guidance_quota = (

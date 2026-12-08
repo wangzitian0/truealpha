@@ -353,6 +353,9 @@ def run_strategy_replay_for_cutoff(
     return run_id, len(decision_ids), snapshot_id
 
 
+COMPANY_GUIDANCE_MAX_AGE_DAYS = 180
+
+
 def _with_company_guidance(
     connection: psycopg.Connection[Any],
     issuer_inputs: Sequence[IssuerInput],
@@ -361,13 +364,14 @@ def _with_company_guidance(
 ) -> list[IssuerInput]:
     if not issuer_inputs or not has_table(connection, "staging.company_guidance_facts"):
         return list(issuer_inputs)
+    min_knowable = cutoff - timedelta(days=COMPANY_GUIDANCE_MAX_AGE_DAYS)
     guidance_rows = safe_fetchall(
         connection,
         "select distinct on (cik) cik, growth_pct, confidence, knowable_at "
         "from staging.company_guidance_facts "
-        "where knowable_at <= %s "
+        "where knowable_at <= %s and knowable_at >= %s "
         "order by cik, knowable_at desc, id desc",
-        (cutoff,),
+        (cutoff, min_knowable),
     )
     if not guidance_rows:
         return list(issuer_inputs)
