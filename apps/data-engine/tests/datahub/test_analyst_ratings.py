@@ -237,3 +237,30 @@ def test_compute_per_analyst_summaries_and_materialize_analysts_json() -> None:
     )
     assert "analysts_json" in insert_sql
     assert insert_params[-1].obj == summaries
+
+
+def test_unknown_stock_logs_warning_and_records_world_absence_without_failure(caplog: Any, monkeypatch: Any) -> None:
+    """Delisted/unknown Moomoo symbols must log WARNING (not ERROR) and record MoomooSymbolNotFoundError (#2012)."""
+    import logging
+
+    from data_engine.datahub import analyst_ratings
+    from data_engine.datahub.analyst_ratings import _ticker_row
+
+    def _raise_unknown(*_args: Any, **_kwargs: Any) -> Any:
+        raise mm.MoomooSymbolNotFoundError("get_research_analyst_consensus failed: Unknown stock. US.WBD")
+
+    monkeypatch.setattr(analyst_ratings, "_research_payload", _raise_unknown)
+    with caplog.at_level(logging.WARNING, logger="data_engine.datahub.analyst_ratings"):
+        row, failure = _ticker_row(
+            object(),
+            ticker="WBD",
+            company_id="issuer:wbd",
+            as_of=datetime(2026, 12, 7, tzinfo=UTC),
+            open_error=None,
+            log_traceback=True,
+        )
+    assert failure is None
+    assert isinstance(row, dict)
+    assert row["reason_codes"] == ["fetch_error:MoomooSymbolNotFoundError"]
+    assert any(r.levelno == logging.WARNING and "WBD" in r.message for r in caplog.records)
+    assert not any(r.levelno >= logging.ERROR for r in caplog.records)

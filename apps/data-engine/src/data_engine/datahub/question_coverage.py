@@ -23,6 +23,7 @@ from truealpha_contracts.reasons import REGISTRY_SHA256, ReasonClass, ReasonKind
 from truealpha_contracts.universes import key_of_lane, record
 
 from data_engine.datahub._helpers import gppe_branch_predicate
+from data_engine.datahub.capture_core.status_dimensions import has_not_applicable_reason
 from data_engine.datahub.repository import persist_run_report
 
 GOVERNING_FACTOR = "gross_profit_per_employee"
@@ -176,11 +177,15 @@ def peg_cells(connection: Connection[Any], *, run_id: str) -> tuple[Cell, ...]:
             cells.append(Cell(str(subject_id), True))
             continue
         # #1804: PEG is computed for an excluded decision too, so its own reason wins; the exclusion
-        # explains the cell only when PEG gives none.
-        reason = _reason_of(list(peg_reason_codes or []))
+        # explains the cell only when PEG gives none. Only PEG's own not_applicable reason codes
+        # mark PEG not_applicable so an inherited GPPE exclusion never hides a PEG gap (#2012).
+        raw_codes = list(peg_reason_codes or [])
+        not_applicable = has_not_applicable_reason(raw_codes)
+        reason = _reason_of(raw_codes, not_applicable=not_applicable)
         if reason == UNRECORDED_REASON and availability_status == "excluded" and exclusion_reason:
             reason = _reason_of([f"excluded:{exclusion_reason}"])
-        cells.append(Cell(str(subject_id), False, reason))
+            not_applicable = False
+        cells.append(Cell(str(subject_id), False, reason, not_applicable=not_applicable))
     return tuple(cells)
 
 

@@ -36,6 +36,7 @@ from data_engine.datahub._helpers import (
 from data_engine.datahub.capture_core.concept_mapping import resolve_ruleset
 from data_engine.datahub.capture_core.executor import SERVED_BY_FAILOVER
 from data_engine.datahub.capture_core.parser_identity import PARSER_VERSION as PRIMARY_PARSER_VERSION
+from data_engine.datahub.capture_core.status_dimensions import availability_status_for
 from data_engine.datahub.input_cells import InputCell, financial_input_rows, last_close_cell, live_knowable_at
 from data_engine.datahub.primary_listing import choose_primary_listings
 from data_engine.datahub.risk_free import RiskFreeRate
@@ -438,7 +439,16 @@ def _persist_peg_consensus_nodes(
             conf_val = getattr(item, f"{val_attr}_confidence", None)
             reasons = list(getattr(item, f"{val_attr}_reason_codes", ()))
             has_val = val_metric is not None
-            avail = "available" if has_val else "unavailable"
+            avail = (
+                "available"
+                if has_val
+                else availability_status_for(
+                    availability="unavailable",
+                    freshness="fresh",
+                    confidence=Decimal("1"),
+                    reason_codes=reasons,
+                ).value
+            )
             src_status = "verified" if has_val else "degraded"
             tree_id = tree_id_for(tree_name, "v1")
             for node_key, val, unit in (

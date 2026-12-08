@@ -162,7 +162,25 @@ def test_peg_cells_name_the_exclusion_or_admit_the_reason_is_unrecorded() -> Non
     assert cells[0].answered and cells[1].reason == "excluded:financial_branch" and cells[2].reason == UNRECORDED_REASON
     # #837: an evaluated issuer without a PEG says why, in the factor's own words — the three
     # `unrecorded_reason` cells on the 2026-09-15 staging topt report were exactly this row.
-    assert cells[3].reason == "non_positive_growth"
+    assert cells[3].reason == "non_positive_growth" and cells[3].not_applicable is True
+
+    # Classified into Q2, non_positive_earnings / non_positive_growth clear status_class_conflict (#2012).
+    q2_rows = [
+        ("issuer:ok", "1.4", "available", None, []),
+        ("issuer:neg-earn", None, "available", None, ["non_positive_earnings"]),
+        ("issuer:neg-grow", None, "excluded", "missing_gross_profit_fact", ["non_positive_growth"]),
+    ]
+    q2_cells = peg_cells(_Rows(q2_rows), run_id="capture-run:" + "0" * 64)
+    entry = classify_question(
+        REQ[Question.Q2_VALUATION_VS_GROWTH],
+        universe_id=SP500,
+        issuers=["issuer:ok", "issuer:neg-earn", "issuer:neg-grow"],
+        cells_by_column={"mart.strategy_decisions.peg": q2_cells},
+    )
+    assert entry["violations"] == {}
+    assert entry["not_applicable"] == 2
+    assert entry["by_class"] == {"not_applicable": 2}
+    assert entry["denominator"] == 1 and entry["answered"] == 1
 
 
 def _connection():

@@ -637,12 +637,15 @@ def _ticker_row(
             ticker, f"{type(open_error).__name__}: {open_error}"
         )
     code = ticker if ticker.startswith("US.") else f"US.{ticker}"
-    try:
-        from data_engine.sources.moomoo import get_analyst_consensus
+    from data_engine.sources.moomoo import MoomooSymbolNotFoundError, get_analyst_consensus
 
+    try:
         payload = _research_payload(ctx, code, "get_research_analyst_consensus", get_analyst_consensus)
         consensus_row = _consensus_row(payload, company_id)
         summary_items, summary_payload = _fetch_rating_enrichment_with_payload(ctx, code, as_of=as_of)
+    except MoomooSymbolNotFoundError as exc:
+        log.warning("analyst consensus symbol not found for %s (%s): %s", ticker, company_id, exc)
+        return _fetch_error_row(company_id, exc), None
     except Exception as exc:
         failure = FetchFailure(ticker=ticker, error=f"{type(exc).__name__}: {exc}")
         log.error(

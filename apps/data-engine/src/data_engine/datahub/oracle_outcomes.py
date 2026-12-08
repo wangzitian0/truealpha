@@ -138,7 +138,12 @@ def compare_independent_parse(
     metric = getattr(factor_input, field)
     served: Decimal | None = None if metric is None else metric.value
     observation_id: str | None = None if metric is None else metric.input_id
-    witness = None if facts is None else INDEPENDENT_PARSERS[field](facts, cutoff)
+    if facts is None:
+        witness = None
+    elif field == "gross_profit":
+        witness = vendor_oracle.gross_profit(facts, cutoff, branch=factor_input.operating_branch)
+    else:
+        witness = INDEPENDENT_PARSERS[field](facts, cutoff)
     oracle_val: Decimal | None = None
     knowable: datetime | None = None
     ratio: Decimal | None = None

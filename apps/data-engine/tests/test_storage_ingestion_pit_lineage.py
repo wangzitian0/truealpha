@@ -211,6 +211,18 @@ def test_status_dimensions_availability_prioritizes_unavailable_over_stale() -> 
         is AvailabilityStatus.LOW_CONFIDENCE
     )
 
+    # Contract not_applicable reason classes map to NOT_APPLICABLE without special-casing
+    for code in ("non_positive_earnings", "non_positive_growth", "negative_tangible_common_equity"):
+        assert (
+            availability_status_for(
+                availability="unavailable",
+                freshness="fresh",
+                confidence=Decimal("1"),
+                reason_codes=(code,),
+            )
+            is AvailabilityStatus.NOT_APPLICABLE
+        )
+
 
 def test_status_dimensions_source_evidence_requires_dereferenced_pointers() -> None:
     """Missing or unresolved raw pointers must return degraded or rejected, never verified."""

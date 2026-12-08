@@ -449,3 +449,165 @@ def test_known_answer_outcomes_evaluates_operating_branch_and_negative_themes() 
     assert hban_branch.result == "agree"
     assert by_field[("issuer:cik:0000829224", "negative_theme:semiconductors")].result == "agree"
     assert by_field[("issuer:cik:0000829224", "negative_theme:cloud-software")].result == "disagree"
+
+
+def _fy_fact(val: int | Decimal, *, end: str = "2025-12-31", filed: str = "2026-02-20") -> dict[str, Any]:
+    year = int(end[:4])
+    return {
+        "units": {
+            "USD": [
+                {
+                    "val": float(val) if isinstance(val, Decimal) else val,
+                    "start": f"{year}-01-01",
+                    "end": end,
+                    "filed": filed,
+                    "accn": f"0001111111{str(year)[2:]}000001",
+                    "form": "10-K",
+                    "fp": "FY",
+                }
+            ]
+        }
+    }
+
+
+def test_hybrid_insurer_gross_profit_and_vendor_oracle_agree() -> None:
+    """Hybrid health insurers align SEC extraction and independent oracle (#2012)."""
+    from types import SimpleNamespace
+
+    from data_engine.datahub.capture_core.sec_financial_adapter import build_bundle, insurance_pre_claims_profit
+    from data_engine.datahub.oracle_outcomes import AGREE, compare_independent_parse
+    from data_engine.quality import vendor_oracle
+    from factors.snapshot_inputs import OperatingBranch
+
+    cutoff = date(2026, 4, 1)
+    cases = [
+        # (name, tags, expected_gp)
+        (
+            "ci_hybrid",
+            {
+                "Revenues": _fy_fact(274_900_000_000),
+                "PolicyholderBenefitsAndClaimsIncurredNet": _fy_fact(34_349_000_000),
+                "CostOfGoodsAndServicesSold": _fy_fact(214_991_000_000),
+                "BenefitsLossesAndExpenses": _fy_fact(265_700_000_000),
+            },
+            Decimal("25560000000"),
+        ),
+        (
+            "cnc_direct_gp",
+            {
+                "Revenues": _fy_fact(194_777_000_000),
+                "PolicyholderBenefitsAndClaimsIncurredNet": _fy_fact(157_702_000_000),
+                "GrossProfit": _fy_fact(14_209_000_000),
+            },
+            Decimal("14209000000"),
+        ),
+        (
+            "unh_hybrid",
+            {
+                "Revenues": _fy_fact(447_567_000_000),
+                "PolicyholderBenefitsAndClaimsIncurredNet": _fy_fact(313_995_000_000),
+                "CostOfGoodsAndServicesSold": _fy_fact(50_655_000_000),
+            },
+            Decimal("82917000000"),
+        ),
+        (
+            "elv_hybrid",
+            {
+                "Revenues": _fy_fact(199_125_000_000),
+                "PolicyholderBenefitsAndClaimsIncurredNet": _fy_fact(148_223_000_000),
+                "CostOfGoodsAndServicesSold": _fy_fact(21_178_000_000),
+                "BenefitsLossesAndExpenses": _fy_fact(192_415_000_000),
+            },
+            Decimal("29724000000"),
+        ),
+        (
+            "pnc_total_expenses_only_no_double_subtract",
+            {
+                "Revenues": _fy_fact(50_000_000_000),
+                "BenefitsLossesAndExpenses": _fy_fact(42_000_000_000),
+                "CostOfGoodsAndServicesSold": _fy_fact(5_000_000_000),
+            },
+            Decimal("8000000000"),
+        ),
+    ]
+    for name, us_gaap, expected in cases:
+        facts = {"facts": {"us-gaap": us_gaap}}
+        ins = insurance_pre_claims_profit(facts, cutoff)
+        assert ins is not None and ins.value == expected, name
+        bundle = build_bundle(facts, cutoff, OperatingBranch.INSURANCE)
+        assert bundle.gross_profit == expected, name
+        witness = vendor_oracle.gross_profit(facts, cutoff, branch=OperatingBranch.INSURANCE)
+        assert witness is not None and witness.value == expected, name
+        snapshot = SimpleNamespace(
+            issuer_id=f"issuer:{name}",
+            operating_branch=OperatingBranch.INSURANCE,
+            gross_profit=SimpleNamespace(
+                value=bundle.gross_profit,
+                confidence=Decimal("0.9"),
+                input_id="obs:1",
+                unit="USD",
+            ),
+        )
+        outcome = compare_independent_parse(
+            snapshot,  # type: ignore[arg-type]
+            "gross_profit",
+            facts,
+            cutoff=cutoff,
+            tolerance=Decimal("0.1"),
+        )
+        assert outcome.result == AGREE, name
+
+
+def test_persist_peg_consensus_nodes_marks_not_applicable_from_reason_registry(monkeypatch: Any) -> None:
+    """PEG node persistence uses registries.v1.json NOT_APPLICABLE instead of hardcoding unavailable (#2012)."""
+    from types import SimpleNamespace
+
+    from data_engine.datahub import strategy_bridge
+
+    captured: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(strategy_bridge, "execute_many", lambda _c, _sql, rows: captured.extend(rows))
+    evaluated = [
+        SimpleNamespace(
+            issuer_id="issuer:neg-earn",
+            peg_consensus=None,
+            peg_consensus_rank=None,
+            peg_consensus_confidence=None,
+            peg_consensus_reason_codes=("growth_convention_unsourced:analyst_consensus",),
+            peg_geometric_cagr=None,
+            peg_geometric_cagr_rank=None,
+            peg_geometric_cagr_confidence=None,
+            peg_geometric_cagr_reason_codes=("non_positive_earnings",),
+            peg_guidance=None,
+            peg_guidance_rank=None,
+            peg_guidance_confidence=None,
+            peg_guidance_reason_codes=("non_positive_growth",),
+        )
+    ]
+    strategy_bridge._persist_peg_consensus_nodes(
+        object(),  # type: ignore[arg-type]
+        capture_run_id="capture-run:" + ("0" * 64),
+        cutoff=datetime(2026, 12, 7, tzinfo=UTC),
+        evaluated=evaluated,  # type: ignore[arg-type]
+    )
+    by_node = {row[3]: row[8] for row in captured}
+    assert by_node["peg_consensus"] == "unavailable"
+    assert by_node["peg_geometric_cagr"] == "not_applicable"
+    assert by_node["peg_guidance"] == "not_applicable"
+
+
+def test_gross_profit_rejects_stale_prior_year_when_revenue_is_newer() -> None:
+    """Historical GrossProfit or COGS must never pair with newer revenue (#2012)."""
+    from data_engine.quality import vendor_oracle
+
+    cutoff = date(2026, 4, 1)
+    facts: dict[str, Any] = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": _fy_fact(67_357_000_000, end="2025-12-31", filed="2026-02-20"),
+                "GrossProfit": _fy_fact(24_287_000_000, end="2018-12-31", filed="2019-02-20"),
+                "CostOfRevenue": _fy_fact(12_000_000_000, end="2018-12-31", filed="2019-02-20"),
+            }
+        }
+    }
+    assert gross_profit(facts, cutoff) is None
+    assert vendor_oracle.gross_profit(facts, cutoff) is None

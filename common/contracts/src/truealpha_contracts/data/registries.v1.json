@@ -574,6 +574,10 @@
         "kind": "outcome",
         "class": "transient"
       },
+      "fetch_error:MoomooSymbolNotFoundError": {
+        "kind": "outcome",
+        "class": "world_absence"
+      },
       "fetch_error:RuntimeError": {
         "kind": "outcome",
         "class": "pipeline_gap",

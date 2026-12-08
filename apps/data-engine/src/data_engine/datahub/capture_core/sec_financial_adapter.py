@@ -699,10 +699,21 @@ def _companyfacts_headcount(facts: dict[str, Any], cutoff: date) -> tuple[Decima
     return val_dec, vintage, knowable
 
 
+_TOTAL_INSURANCE_EXPENSE_CONCEPTS = frozenset({"BenefitsLossesAndExpenses"})
+
+
+def _pure_insurance_claims_concepts(ruleset: ConceptMappingRuleset) -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (item.taxonomy, item.concept)
+        for item in _declared_concepts(ruleset, "insurance_claims")
+        if item.concept not in _TOTAL_INSURANCE_EXPENSE_CONCEPTS
+    )
+
+
 def gross_profit(
     facts: dict[str, Any], cutoff: date, ruleset: ConceptMappingRuleset = DEFAULT_RULESET
 ) -> _Datum | None:
-    """Reported `GrossProfit` or `revenue - cost_of_revenue`, whichever covers the later period."""
+    """Reported `GrossProfit` or `revenue - cost_of_revenue`, aligned to latest revenue period."""
     direct = _latest(resolve_field(facts, ruleset, "gross_profit", cutoff))
     revenue = resolve_field(facts, ruleset, "revenue", cutoff)
     derived = _difference_at_shared_period(
@@ -710,7 +721,11 @@ def gross_profit(
         resolve_field(facts, ruleset, "cost_of_revenue", cutoff),
     )
     hybrid = _difference_at_shared_period(revenue, _combined_cogs_and_services(facts, cutoff))
-    return _best_candidate(direct, hybrid, derived)
+    candidates: list[_Datum | None] = [direct, hybrid, derived]
+    if revenue:
+        latest_rev = max(revenue)
+        candidates = [c for c in candidates if c is not None and c.period_end == latest_rev]
+    return _best_candidate(*candidates)
 
 
 def _declared_concepts(ruleset: ConceptMappingRuleset, field_name: str) -> tuple[ConceptRef, ...]:
@@ -721,11 +736,29 @@ def _declared_concepts(ruleset: ConceptMappingRuleset, field_name: str) -> tuple
 def insurance_pre_claims_profit(
     facts: dict[str, Any], cutoff: date, ruleset: ConceptMappingRuleset = DEFAULT_RULESET
 ) -> _Datum | None:
-    """Insurance operating numerator: revenue minus policyholder benefits/claims at the latest revenue period."""
+    """Insurance operating numerator aligned to latest revenue: direct `GrossProfit`, else `revenue - claims (- cost_of_revenue)`."""
     revenue = resolve_field(facts, ruleset, "revenue", cutoff)
+    if not revenue:
+        return None
+    latest_end = max(revenue)
+    direct = resolve_field(facts, ruleset, "gross_profit", cutoff).get(latest_end)
+    if direct is not None:
+        return direct
+    pure_concepts = _pure_insurance_claims_concepts(ruleset)
+    pure_claims = _preferred_variant(facts, pure_concepts, "USD", cutoff) if pure_concepts else {}
+    if latest_end in pure_claims:
+        cogs = resolve_field(facts, ruleset, "cost_of_revenue", cutoff)
+        combined_cogs = _combined_cogs_and_services(facts, cutoff)
+        cost_datum = _best_candidate(combined_cogs.get(latest_end), cogs.get(latest_end))
+        subtracted = (
+            _sum_at(latest_end, [pure_claims[latest_end], cost_datum])
+            if cost_datum is not None
+            else pure_claims[latest_end]
+        )
+        return _difference_at_shared_period({latest_end: revenue[latest_end]}, {latest_end: subtracted})
     claims = resolve_field(facts, ruleset, "insurance_claims", cutoff)
     datum = _difference_at_shared_period(revenue, claims)
-    return None if datum is None or datum.period_end != max(revenue) else datum
+    return None if datum is None or datum.period_end != latest_end else datum
 
 
 def pre_provision_profit(
