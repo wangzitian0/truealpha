@@ -36,6 +36,7 @@ from data_engine.datahub.standards.filing_extraction import (
     require_annual_filing,
 )
 from data_engine.datahub.standards.inline_xbrl import InlineXbrl, TaggedFact
+from data_engine.sources import llm
 
 _SEGMENT_COUNT_CONCEPTS = ("us-gaap:NumberOfReportableSegments", "us-gaap:NumberOfOperatingSegments")
 _SINGLE_SEGMENT_SPAN = 240
@@ -640,6 +641,72 @@ def _land_partition(
     )
 
 
+def _llm_segment_table_fallback(
+    connection: Any,
+    *,
+    cik: int,
+    record_cik: int,
+    document: Any,
+    oracle: ConsolidatedRevenue,
+    standard: MetricStandard,
+    write: bool,
+    issuer_label: str | None = None,
+    transport: Any | None = None,
+) -> ExtractionOutcome | None:
+    """Fallback LLM segment-table extraction under the sum-to-revenue balance check."""
+    if not llm.is_configured():
+        return None
+    try:
+        extraction = llm.extract_segment_revenue_from_filing(
+            connection if write else None,
+            cik=cik,
+            accession=document.accession,
+            issuer_label=issuer_label or f"CIK {cik}",
+            consolidated_revenue=oracle.value,
+            period_end=oracle.period_end.isoformat(),
+            filing_text=filing_plain_text(document.body),
+            caller=f"standard-backfill:{standard.metric}",
+            standard=standard.metric,
+            persist=write,
+            transport=transport,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    if len(extraction.parts) < 2:
+        return None
+    candidates = [Candidate(float(val), name) for name, val in extraction.parts]
+    tolerance = max(SEGMENT_TOLERANCE, oracle.value * Decimal("0.01"))
+    verdict = select_exhaustive_partition(candidates, total=oracle.value, tolerance=tolerance)
+    if not isinstance(verdict, Partition):
+        return None
+    extractor = f"model:{extraction.invocation.model}"
+    desc_payload = {
+        name: extraction.descriptions[name]
+        for name, _ in extraction.parts
+        if name in extraction.descriptions and extraction.descriptions[name]
+    }
+    desc_ref = (
+        f" segment_descriptions={json.dumps(desc_payload, sort_keys=True, separators=(',', ':'))}"
+        if desc_payload
+        else ""
+    )
+    base_ref = f"accession={document.accession} form={document.form} recall=llm-table{desc_ref}"
+    named = ", ".join(f"{name}={val}" for name, val in extraction.parts)
+    return _land_partition(
+        connection,
+        record_cik=record_cik,
+        document=document,
+        oracle=oracle,
+        parts=extraction.parts,
+        residual=verdict.residual,
+        extractor=extractor,
+        evidence_ref=base_ref,
+        standard=standard,
+        write=write,
+        summary=f"{len(extraction.parts)} parts (LLM table) accounting for {verdict.total} (residual {verdict.residual}): {named}",
+    )
+
+
 def extract_segment_revenue(
     cik: int,
     *,
@@ -652,10 +719,11 @@ def extract_segment_revenue(
     store: Any = None,
     record_cik: int | None = None,
     issuer_label: str | None = None,
+    model_transport: Any | None = None,
     **_unused: Any,
 ) -> ExtractionOutcome:
     """Extract and balance iXBRL segment revenues and persist."""
-    del issuer_label, store
+    del store
     record_cik = cik if record_cik is None else record_cik
     document = require_annual_filing(
         cik,
@@ -744,6 +812,22 @@ def extract_segment_revenue(
                 f"for {oracle.period_end}: {named}"
             ),
         )
+
+    if oracle is not None:
+        if (
+            fallback := _llm_segment_table_fallback(
+                connection,
+                cik=cik,
+                record_cik=record_cik,
+                document=document,
+                oracle=oracle,
+                standard=standard,
+                write=write,
+                issuer_label=issuer_label,
+                transport=model_transport,
+            )
+        ) is not None:
+            return fallback
 
     if declared is not None and declared.value == 1:
         detail = (

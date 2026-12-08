@@ -1094,9 +1094,10 @@ def _parse_supply_chain_partners(content: str) -> dict[str, Any]:
     return {"partners": partners, "reason": "ok", "outcome": "accepted" if partners else "abstained"}
 
 
-_SUPPLY_CHAIN_MAX_FILING_CHARS = (MAX_CONTEXT_TOKENS - 8_000) // 8 - 4_000
+_SUPPLY_CHAIN_MAX_FILING_CHARS = 360_000
 _SUPPLY_CHAIN_ANCHOR_RE = re.compile(
-    r"supply[\s-]*chain|customer|supplier|concentration|segment|10%|item\s+1a?\b",
+    r"supply[\s-]*chain|customer|supplier|vendor|concentration|segment|reliance|"
+    r"significant\s+customer|sole\s+supplier|contract\s+manufacturer|10%|note\s+\d+|item\s+1a?\b",
     re.IGNORECASE,
 )
 
@@ -1105,8 +1106,8 @@ def _merge_anchor_spans(text: str, start_bound: int, end_bound: int, budget: int
     spans: list[tuple[int, int]] = []
     used = 0
     for match in _SUPPLY_CHAIN_ANCHOR_RE.finditer(text, start_bound, end_bound):
-        win_start = max(start_bound, match.start() - 1_500)
-        win_end = min(end_bound, match.end() + 2_500)
+        win_start = max(start_bound, match.start() - 3_000)
+        win_end = min(end_bound, match.end() + 5_000)
         if spans and win_start <= spans[-1][1]:
             prev_s, prev_e = spans[-1]
             added = max(0, win_end - prev_e)
@@ -1705,3 +1706,247 @@ def extract_company_guidance(
         reason=str(inv.decision.get("reason") or ""),
         invocation=inv,
     )
+
+
+SEGMENT_TABLE_PROMPT_VERSION = "segment-table-extract:v1"
+SEGMENT_TABLE_INSTRUCTIONS = (
+    "You extract reportable operating segment revenues (for the latest annual fiscal year matching consolidated revenue) "
+    "from filing excerpts and segment note tables. Convert figures to full USD using the table scale (e.g. $ in millions "
+    "-> multiply by 1000000). Include a concise 1-sentence business description per segment if stated. "
+    "Respond ONLY with JSON: "
+    '{"segments": [{"name": "<segment>", "revenue_usd": "<exact numeric string>", '
+    '"description": "<short segment business summary>"}], "reason": "<short note>"}.'
+)
+SEGMENT_TABLE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "segments": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "revenue_usd": {"type": ["string", "number"]},
+                    "description": {"type": ["string", "null"]},
+                },
+                "required": ["name", "revenue_usd"],
+            },
+        },
+        "reason": {"type": "string"},
+    },
+    "required": ["segments", "reason"],
+}
+SEGMENT_TABLE_TASK = ModelTask(
+    prompt_version=SEGMENT_TABLE_PROMPT_VERSION,
+    instructions=SEGMENT_TABLE_INSTRUCTIONS,
+    response_schema=SEGMENT_TABLE_SCHEMA,
+    max_tokens=1_200,
+    timeout_seconds=60,
+    wire_format="json_object",
+)
+
+
+@dataclass(frozen=True)
+class SegmentTableExtraction:
+    parts: tuple[tuple[str, Decimal], ...]
+    descriptions: dict[str, str]
+    reason: str
+    invocation: ModelInvocation
+
+
+def _bound_segment_text(filing_text: str, budget: int = 120_000) -> str:
+    if len(filing_text) <= budget:
+        return filing_text
+    pattern = re.compile(r"segment|disaggregat|reportable|operating\s+segments|reconcil", re.IGNORECASE)
+    spans: list[tuple[int, int]] = []
+    used = 0
+    for match in pattern.finditer(filing_text):
+        ws, we = max(0, match.start() - 2_000), min(len(filing_text), match.end() + 4_000)
+        if spans and ws <= spans[-1][1]:
+            prev_s, prev_e = spans[-1]
+            added = max(0, we - prev_e)
+            if used + added <= budget:
+                spans[-1] = (prev_s, max(prev_e, we))
+                used += added
+            continue
+        if used + (we - ws) > budget:
+            break
+        spans.append((ws, we))
+        used += we - ws
+    if not spans:
+        return filing_text[:budget]
+    return "\n...\n".join(filing_text[s:e] for s, e in spans)
+
+
+def _parse_segment_table(content: str) -> dict[str, Any]:
+    parsed = _parse_json_payload(content)
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("segments"), list):
+        return {"segments": [], "reason": "unparseable", "outcome": "invalid"}
+    cleaned: list[dict[str, str]] = []
+    for item in parsed["segments"]:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        raw_rev = item.get("revenue_usd")
+        if not name or raw_rev is None:
+            continue
+        try:
+            dec = Decimal(str(raw_rev).replace(",", "").strip())
+        except Exception:  # noqa: BLE001
+            continue
+        if dec <= 0:
+            continue
+        cleaned.append(
+            {
+                "name": name[:120],
+                "revenue_usd": str(dec),
+                "description": str(item.get("description") or "").strip()[:240],
+            }
+        )
+    return {
+        "segments": cleaned,
+        "reason": str(parsed.get("reason") or "ok")[:200],
+        "outcome": "accepted" if cleaned else "abstained",
+    }
+
+
+def extract_segment_revenue_from_filing(
+    connection: Any | None,
+    *,
+    cik: int,
+    accession: str,
+    issuer_label: str,
+    consolidated_revenue: Decimal,
+    period_end: str,
+    filing_text: str,
+    caller: str = "segment_extraction",
+    standard: str = "segment_revenue",
+    persist: bool = True,
+    transport: Transport | None = None,
+    now: Callable[[], datetime] = _utcnow,
+    model: str | None = None,
+    decoding: DecodingSpec | None = None,
+    exact_decoding_replay: bool = False,
+) -> SegmentTableExtraction:
+    """Fallback LLM extraction of segment revenue partition when iXBRL tags are absent."""
+    bounded = _bound_segment_text(filing_text)
+    user = (
+        f"Issuer: {issuer_label} (CIK {cik:010d}), accession {accession}.\n"
+        f"Target period_end={period_end}, consolidated_revenue_usd={consolidated_revenue}.\n"
+        f"Excerpts:\n{bounded}"
+    )
+    inv = invoke(
+        connection,
+        task=SEGMENT_TABLE_TASK,
+        cik=cik,
+        accession=accession,
+        user_content=user,
+        caller=caller,
+        standard=standard,
+        parse=_parse_segment_table,
+        refusal=lambda d: {"segments": [], "reason": d, "outcome": "abstained"},
+        persist=persist,
+        transport=transport,
+        now=now,
+        model=model,
+        decoding=decoding,
+        exact_decoding_replay=exact_decoding_replay,
+    )
+    parts: list[tuple[str, Decimal]] = []
+    descriptions: dict[str, str] = {}
+    for row in inv.decision.get("segments") or []:
+        name = str(row.get("name") or "").strip()
+        if not name:
+            continue
+        try:
+            val = Decimal(str(row["revenue_usd"]))
+        except Exception:  # noqa: BLE001
+            continue
+        parts.append((name, val))
+        if desc := str(row.get("description") or "").strip():
+            descriptions[name] = desc
+    return SegmentTableExtraction(
+        parts=tuple(parts),
+        descriptions=descriptions,
+        reason=str(inv.decision.get("reason") or ""),
+        invocation=inv,
+    )
+
+
+LISTING_UNIT_RATIO_TASK = ModelTask(
+    prompt_version="listing-unit-ratio:v1",
+    instructions=(
+        "Determine listing_units_per_share (number of listed depositary/ADR shares or common shares needed for "
+        "one underlying ordinary share, as a positive decimal, e.g. '1' ADS representing '5' ordinary shares -> 0.2; "
+        "'10' ADS representing '1' ordinary share -> 10; plain common stock -> 1). Respond null if ambiguous. "
+        'Respond ONLY with JSON: {"listing_units_per_share": "<positive decimal string or null>", "reason": "<short note>"}.'
+    ),
+    response_schema={
+        "type": "object",
+        "properties": {
+            "listing_units_per_share": {"type": ["string", "number", "null"]},
+            "reason": {"type": "string"},
+        },
+        "required": ["listing_units_per_share", "reason"],
+    },
+    max_tokens=200,
+    timeout_seconds=30,
+    wire_format="json_object",
+)
+
+
+def _parse_listing_unit_ratio(content: str) -> dict[str, Any]:
+    parsed = _parse_json_payload(content)
+    if not isinstance(parsed, dict):
+        return {"listing_units_per_share": None, "reason": "unparseable", "outcome": "invalid"}
+    raw = parsed.get("listing_units_per_share")
+    if raw is None:
+        return {"listing_units_per_share": None, "reason": str(parsed.get("reason") or "null"), "outcome": "abstained"}
+    try:
+        dec = Decimal(str(raw).strip())
+    except Exception:  # noqa: BLE001
+        return {"listing_units_per_share": None, "reason": "non_decimal", "outcome": "invalid"}
+    if dec <= 0 or dec < Decimal("0.0001") or dec > Decimal("10000"):
+        return {"listing_units_per_share": None, "reason": "out_of_bounds", "outcome": "invalid"}
+    return {
+        "listing_units_per_share": str(dec),
+        "reason": str(parsed.get("reason") or "ok")[:160],
+        "outcome": "accepted",
+    }
+
+
+def extract_listing_unit_ratio_from_title(
+    connection: Any | None,
+    *,
+    title: str,
+    accession: str,
+    ticker: str,
+    registrants: Sequence[str] = (),
+    caller: str = "listing_unit_ratio",
+    persist: bool = False,
+    transport: Transport | None = None,
+) -> Decimal | None:
+    """Constrained LLM fallback returning positive listing_units_per_share for unparsed cover titles."""
+    user = f"Ticker: {ticker}\nRegistrants: {', '.join(registrants)}\nCover title: {title}"
+    inv = invoke(
+        connection,
+        task=LISTING_UNIT_RATIO_TASK,
+        cik=None,
+        subject_key=f"cover:{accession}:{ticker}",
+        accession=accession or "cover",
+        user_content=user,
+        caller=caller,
+        standard="listing_unit_ratio",
+        parse=_parse_listing_unit_ratio,
+        refusal=lambda d: {"listing_units_per_share": None, "reason": d, "outcome": "abstained"},
+        persist=persist,
+        transport=transport,
+    )
+    raw = inv.decision.get("listing_units_per_share")
+    if raw is None:
+        return None
+    try:
+        dec = Decimal(str(raw))
+    except Exception:  # noqa: BLE001
+        return None
+    return dec if dec > 0 else None

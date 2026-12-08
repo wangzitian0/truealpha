@@ -25,6 +25,7 @@ PATTERN_PLAIN_SHARE = "plain_share_title"
 #: A 10-K filer whose cover names no depositary security: its listed unit is one share, whatever the
 #: cover pairs with the ticker (#1606).
 PATTERN_DOMESTIC_FILER = "domestic_filer_without_depositary"
+PATTERN_LLM_TITLE = "llm_cover_title"
 PATTERN_UNPARSED = "unparsed"
 
 OUTCOME_PARSED = "parsed"
@@ -36,6 +37,7 @@ _OUTCOME_BY_PATTERN = {
     PATTERN_DEPOSITARY: OUTCOME_PARSED,
     PATTERN_PLAIN_SHARE: OUTCOME_ORDINARY,
     PATTERN_DOMESTIC_FILER: OUTCOME_ORDINARY,
+    PATTERN_LLM_TITLE: OUTCOME_PARSED,
     PATTERN_UNPARSED: OUTCOME_UNPARSED,
 }
 #: The annual form of a domestic filer. `latest_annual_filing` reads 10-K and 20-F only.
@@ -333,6 +335,7 @@ def ratio_for_ticker(
     filed: date,
     titles: Sequence[str] = (),
     registrants: Sequence[str] = (),
+    llm_fallback: Callable[[str, str, Sequence[str]], Decimal | None] | None = None,
 ) -> ListingUnitRatio:
     """`titles` are every security title that the cover tags, paired with a ticker or not.
     `registrants` are the filer names of the cover (`dei:EntityRegistrantName`)."""
@@ -348,12 +351,25 @@ def ratio_for_ticker(
     if not lines:
         return unparsed(REASON_DEBT_SECURITY_ON_EQUITY_TICKER, title=matches[0].title, **filing)
     readings = [(line, read_title(line.title, registrants)) for line in lines]
+    resolved_readings: list[tuple[CoverSecurity, TitleReading]] = []
     for line, reading in readings:
         if reading.listing_units_per_share is None:
+            fallback_ratio: Decimal | None = None
+            if llm_fallback is not None:
+                try:
+                    candidate = llm_fallback(line.title, ticker, registrants)
+                except Exception:  # noqa: BLE001
+                    candidate = None
+                if candidate is not None and Decimal(candidate) > 0:
+                    fallback_ratio = Decimal(candidate)
+            if fallback_ratio is not None:
+                resolved_readings.append((line, TitleReading(fallback_ratio, PATTERN_LLM_TITLE, None)))
+                continue
             return unparsed(reading.reason or REASON_UNFAMILIAR_TITLE, title=line.title, **filing)
-    first_line, first = readings[0]
-    if any(reading.listing_units_per_share != first.listing_units_per_share for _, reading in readings):
-        return unparsed(REASON_TITLES_DISAGREE, title=" | ".join(line.title for line, _ in readings), **filing)
+        resolved_readings.append((line, reading))
+    first_line, first = resolved_readings[0]
+    if any(reading.listing_units_per_share != first.listing_units_per_share for _, reading in resolved_readings):
+        return unparsed(REASON_TITLES_DISAGREE, title=" | ".join(line.title for line, _ in resolved_readings), **filing)
     return ListingUnitRatio(first.listing_units_per_share, first.pattern, title=first_line.title, **filing)
 
 
@@ -577,6 +593,21 @@ class CoverRatioReader:
         cover = self._covers[key]
         if isinstance(cover, ListingUnitRatio):
             return cover
+        from data_engine.sources import llm
+
+        fallback = (
+            (
+                lambda title, sym, regs: llm.extract_listing_unit_ratio_from_title(
+                    self._connection,
+                    title=title,
+                    accession=cover.accession,
+                    ticker=sym,
+                    registrants=regs,
+                )
+            )
+            if llm.is_configured()
+            else None
+        )
         return ratio_for_ticker(
             cover.securities,
             ticker,
@@ -585,6 +616,7 @@ class CoverRatioReader:
             filed=cover.filed,
             titles=cover.titles,
             registrants=cover.registrants,
+            llm_fallback=fallback,
         )
 
     def _read_cover(self, cik: int, cutoff: date) -> _Cover | ListingUnitRatio:

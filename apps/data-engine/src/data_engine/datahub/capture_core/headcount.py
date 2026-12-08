@@ -70,14 +70,14 @@ def is_eligible_headcount_row(
         accession_re = _ACCESSION_RE if source == "10k-extraction" else _STRICT_18_ACCESSION_RE
         if accession_re.search(evidence_ref) is None or _FILED_RE.search(evidence_ref) is None:
             return False
-        if source == "manual-review":
+        if source in ("manual-review", "10k-extraction"):
             try:
                 validate_cited_headcount_fact(
                     knowable_at=knowable_at,
                     period_end=period_end,
                     evidence_ref=evidence_ref,
-                    require_period_end=True,
-                    allow_short_cik_accession=False,
+                    require_period_end=(source == "manual-review"),
+                    allow_short_cik_accession=(source == "10k-extraction"),
                 )
             except ValueError:
                 return False
