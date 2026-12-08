@@ -358,9 +358,13 @@ def run_core_strategy_backtest(
     if isinstance(definition, DeclarativePanelStrategyDefinition) and definition.universe != "all":
         try:
             u_issuers = universe_issuers(connection, definition.universe, cutoff=tick)
-            allowed_universe_ids = {item.issuer_id for item in u_issuers}
-        except Exception:  # noqa: BLE001
-            allowed_universe_ids = None
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"failed to resolve scoped universe {definition.universe!r}: {exc}") from exc
+        allowed_universe_ids = {item.issuer_id for item in u_issuers}
+        if not allowed_universe_ids:
+            raise BacktestPending(
+                f"scoped universe {definition.universe!r} resolved to 0 issuers at {tick.isoformat()}"
+            )
     issuer_ids = sorted(
         {
             row[0]
