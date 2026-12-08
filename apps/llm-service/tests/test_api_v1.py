@@ -1257,3 +1257,54 @@ def test_get_datahub_stats_separates_critical_and_fact_invariants_and_coalesces_
     assert stats.traffic[0]["source"] == "sec"
     assert stats.ledger_coverage[0]["endpoint"] == "filing"
     assert sum(1 for sql in executed if "from staging.api_call_ledger" in sql.lower()) == 2
+
+
+def test_extract_lineage_inputs_surfaces_banking_fields_and_close_period() -> None:
+    from llm_service.services.entities_service import _extract_lineage_inputs
+
+    lineage = [
+        {
+            "semantic_type": "financial-fact",
+            "source_vintage_id": "sv-fin",
+            "knowable_at": "2026-02-25T12:00:00Z",
+            "inputs": {
+                "listing_id": "listing:xnys:wfc",
+                "currency": "USD",
+                "pre_provision_profit": "28857000000",
+                "stockholders_equity": "181117000000",
+                "preferred_stock_value": "25992000000",
+                "goodwill": "24967000000",
+                "intangible_assets_net_excluding_goodwill": "935000000",
+                "total_assets": "2148631000000",
+                "revenue": "83699000000",
+                "shares_outstanding": "3200000000",
+            },
+            "vintage": {
+                "stockholders_equity": {
+                    "period_end": "2025-12-31",
+                    "filed": "2026-02-20",
+                    "accession": "0000072971-26-000010",
+                },
+            },
+        },
+        {
+            "semantic_type": "market-price",
+            "source_vintage_id": "sv-mkt",
+            "valid_from": "2026-12-07",
+            "knowable_at": "2026-12-07T21:00:00Z",
+            "inputs": {
+                "listing_id": "listing:xnys:wfc",
+                "currency": "USD",
+                "close": "71.25",
+            },
+            "vintage": {},
+        },
+    ]
+    rows = _extract_lineage_inputs(lineage, "listing:xnys:wfc")
+    by_key = {r["key"]: r for r in rows}
+    assert "gross_profit" not in by_key
+    assert by_key["pre_provision_profit"]["value"] == "28857000000 USD"
+    assert by_key["stockholders_equity"]["period"] == "2025-12-31"
+    assert by_key["goodwill"]["value"] == "24967000000 USD"
+    assert by_key["intangible_assets_net_excluding_goodwill"]["value"] == "935000000 USD"
+    assert by_key["close"]["period"] == "2026-12-07"

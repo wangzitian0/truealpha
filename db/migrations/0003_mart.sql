@@ -1027,7 +1027,7 @@ execute $vc$create or replace view mart.capture_status as
      LEFT JOIN raw.capture_obligation_results result ON result.capture_obligation_id = obligation.obligation_id
   GROUP BY run.run_id, run.campaign_id, campaign.environment, campaign.cutoff, list_version.universe_id, list_version.universe_version, list_version.universe_sha256$vc$;
 end if; end $$;
-do $$ begin if not exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'mart' and c.relname = 'capture_issuer_lineage' and md5(pg_get_viewdef(c.oid)) = '059da77fe78ca5c7d1b9ce526f8b5029') then
+do $$ begin if to_regclass('mart.capture_issuer_lineage') is null then
 execute $vc$create or replace view mart.capture_issuer_lineage as
  SELECT ('core-result:'::text || m.member_sha256) AS result_id,
     s.snapshot_id,

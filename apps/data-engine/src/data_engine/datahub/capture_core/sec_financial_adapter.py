@@ -1112,7 +1112,21 @@ class TangibleCommonEquityComponents:
     period_end: date | None = None
 
 
-def _intangibles_at(series: Callable[[str], dict[date, _Datum]], end: date) -> tuple[_Datum | None, str | None]:
+_INTANGIBLE_SERIES_KEYS = (
+    "intangible_assets_net_excluding_goodwill",
+    "finite_lived_intangibles_net",
+    "indefinite_lived_intangibles",
+    "core_deposit_intangibles",
+    "goodwill_and_intangible_assets_net",
+)
+_TCE_SHARED_LOOKBACK_DAYS = 400
+
+
+def _intangibles_at(
+    series: Callable[[str], dict[date, _Datum]],
+    end: date,
+    goodwill_datum: _Datum | None = None,
+) -> tuple[_Datum | None, str | None]:
     total = series("intangible_assets_net_excluding_goodwill").get(end)
     if total is not None:
         return total, "IntangibleAssetsNetExcludingGoodwill"
@@ -1125,34 +1139,81 @@ def _intangibles_at(series: Callable[[str], dict[date, _Datum]], end: date) -> t
         )
     if finite is not None:
         return finite, "FiniteLivedIntangibleAssetsNet"
+    if indefinite is not None:
+        return indefinite, "IndefiniteLivedIntangibleAssetsExcludingGoodwill"
+    core_deposit = series("core_deposit_intangibles").get(end)
+    if core_deposit is not None:
+        return core_deposit, "CoreDepositIntangibleAssetsNet"
+    combined = series("goodwill_and_intangible_assets_net").get(end)
+    if combined is not None and goodwill_datum is not None and combined.value >= goodwill_datum.value:
+        later = combined if combined.filed >= goodwill_datum.filed else goodwill_datum
+        return (
+            _Datum(
+                value=combined.value - goodwill_datum.value,
+                filed=later.filed,
+                period_end=end,
+                accession=later.accession,
+                form=later.form,
+                fy=later.fy,
+                fp=later.fp,
+                statement_form=combined.statement_form,
+                document=combined.document,
+            ),
+            "GoodwillAndIntangibleAssetsNet-Goodwill",
+        )
     return None, None
 
 
 def tangible_common_equity_components(
     facts: dict[str, Any], cutoff: date, branch: OperatingBranch, ruleset: ConceptMappingRuleset = DEFAULT_RULESET
 ) -> TangibleCommonEquityComponents:
-    """Resolve banking tangible-common-equity components aligned to the latest stockholders' equity period."""
+    """Resolve banking tangible-common-equity components aligned to shared equity/goodwill/intangibles dates."""
     if branch is not OperatingBranch.FINANCIAL:
         return TangibleCommonEquityComponents()
     series = _field_series_memo(facts, ruleset, cutoff)
     equity = series("stockholders_equity")
     goodwill = series("goodwill")
-    if not equity:
+    if not equity or not goodwill:
         return TangibleCommonEquityComponents()
     latest_equity = max(equity)
-    if latest_equity not in goodwill:
-        return TangibleCommonEquityComponents()
-    intangibles, basis = _intangibles_at(series, latest_equity)
-    if intangibles is None:
-        return TangibleCommonEquityComponents()
-    return TangibleCommonEquityComponents(
-        stockholders_equity=equity[latest_equity],
-        preferred_stock_value=series("preferred_stock_value").get(latest_equity),
-        goodwill=goodwill[latest_equity],
-        intangible_assets=intangibles,
-        intangible_basis=basis,
-        period_end=latest_equity,
-    )
+    shared_dates = [
+        d
+        for d in sorted((set(equity) & set(goodwill)), reverse=True)
+        if (latest_equity - d).days <= _TCE_SHARED_LOOKBACK_DAYS
+    ]
+    for d in shared_dates:
+        intangibles, basis = _intangibles_at(series, d, goodwill[d])
+        if intangibles is not None:
+            return TangibleCommonEquityComponents(
+                stockholders_equity=equity[d],
+                preferred_stock_value=series("preferred_stock_value").get(d),
+                goodwill=goodwill[d],
+                intangible_assets=intangibles,
+                intangible_basis=basis,
+                period_end=d,
+            )
+    has_any_intangibles = any(series(k) for k in _INTANGIBLE_SERIES_KEYS)
+    if not has_any_intangibles and latest_equity in goodwill:
+        gw = goodwill[latest_equity]
+        return TangibleCommonEquityComponents(
+            stockholders_equity=equity[latest_equity],
+            preferred_stock_value=series("preferred_stock_value").get(latest_equity),
+            goodwill=gw,
+            intangible_assets=_Datum(
+                value=Decimal(0),
+                filed=gw.filed,
+                period_end=latest_equity,
+                accession=gw.accession,
+                form=gw.form,
+                fy=gw.fy,
+                fp=gw.fp,
+                statement_form=gw.statement_form,
+                document=gw.document,
+            ),
+            intangible_basis="equity_minus_goodwill_no_separate_intangibles",
+            period_end=latest_equity,
+        )
+    return TangibleCommonEquityComponents()
 
 
 def _vintage(datum: _Datum) -> dict[str, Any]:

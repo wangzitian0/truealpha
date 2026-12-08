@@ -13,7 +13,7 @@ _KIND = "concept-mapping"
 
 DEFAULT_RULESET = ConceptMappingRuleset.model_validate(
     {
-        "version": "production-topt-concepts:v7",
+        "version": "production-topt-concepts:v8",
         "mappings": (
             {
                 "field": "revenue",
@@ -115,6 +115,18 @@ DEFAULT_RULESET = ConceptMappingRuleset.model_validate(
                 "unit": "USD",
                 "kind": "synonym",
                 "concepts": ({"taxonomy": "us-gaap", "concept": "IndefiniteLivedIntangibleAssetsExcludingGoodwill"},),
+            },
+            {
+                "field": "core_deposit_intangibles",
+                "unit": "USD",
+                "kind": "synonym",
+                "concepts": ({"taxonomy": "us-gaap", "concept": "CoreDepositIntangibleAssetsNet"},),
+            },
+            {
+                "field": "goodwill_and_intangible_assets_net",
+                "unit": "USD",
+                "kind": "synonym",
+                "concepts": ({"taxonomy": "us-gaap", "concept": "GoodwillAndIntangibleAssetsNet"},),
             },
             {
                 "field": "shares_outstanding",
