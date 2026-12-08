@@ -1217,6 +1217,7 @@ def _failover_gross_profit_from_corroborations(
     if (
         target.operating_branch is not OperatingBranch.NON_FINANCIAL
         or target.registry_unavailable
+        or not target.sic
         or is_no_gaap_gross_profit_sic(target.sic)
         or bundle.revenue is None
         or bundle.revenue <= 0
@@ -1229,7 +1230,7 @@ def _failover_gross_profit_from_corroborations(
             continue
         payload = corr.record.payload
         corr_currency = payload.get("currency")
-        if expected_currency is not None and isinstance(corr_currency, str) and corr_currency != expected_currency:
+        if expected_currency is not None and corr_currency != expected_currency:
             continue
         by_period = payload.get("by_period_end")
         period_values = by_period.get(period_str) if isinstance(by_period, Mapping) else None
@@ -1243,7 +1244,7 @@ def _failover_gross_profit_from_corroborations(
             continue
         if abs(mm_rev - bundle.revenue) / abs(bundle.revenue) > _FAILOVER_REVENUE_TOLERANCE:
             continue
-        if not Decimal("0") < mm_gp <= bundle.revenue:
+        if not Decimal("0") < mm_gp <= min(bundle.revenue, mm_rev):
             continue
         return mm_gp, corr.origin
     return None

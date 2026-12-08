@@ -667,7 +667,9 @@ def reconcile_financial_fact_entries(
             ):
                 corroborations_for_field.append(_make_assertion(entry, other))
                 participating.add(entry.origin_group)
-        if field_name == "gross_profit" and primary.payload.get("gross_profit_origin") and corroborations_for_field:
+        if field_name == "gross_profit" and primary.payload.get("gross_profit_origin"):
+            if not corroborations_for_field:
+                continue
             assertions = corroborations_for_field
         else:
             assertions = [_make_assertion(primary, value), *corroborations_for_field]

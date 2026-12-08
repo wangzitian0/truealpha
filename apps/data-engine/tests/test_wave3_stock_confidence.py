@@ -785,14 +785,21 @@ def test_moomoo_gross_profit_failover_guardrails_and_single_origin_honesty() -> 
     bundle = build_bundle(sec_facts, cutoff, OperatingBranch.NON_FINANCIAL)
     assert bundle.gross_profit is None
 
-    def _run_fetch(*, sic: str | None, mm_rev: str, mm_gp: str, known_day: date = date(2026, 6, 25)) -> FetchSuccess:
+    def _run_fetch(
+        *,
+        sic: str | None,
+        mm_rev: str,
+        mm_gp: str,
+        known_day: date = date(2026, 6, 25),
+        currency: str | None = "USD",
+    ) -> FetchSuccess:
         assertion = FinancialFactAssertion(
             raw_bytes=b"{}",
             period_end=date(2026, 5, 31),
             values={"revenue": Decimal(mm_rev), "gross_profit": Decimal(mm_gp)},
             by_period_end={date(2026, 5, 31): {"revenue": Decimal(mm_rev), "gross_profit": Decimal(mm_gp)}},
             knowable_at=datetime.combine(known_day, datetime.min.time(), tzinfo=UTC),
-            currency="USD",
+            currency=currency,
         )
         origin = FinancialFactCorroboratingOrigin(
             origin="moomoo-financials",
@@ -855,8 +862,14 @@ def test_moomoo_gross_profit_failover_guardrails_and_single_origin_honesty() -> 
     assert [(o.origin_id, o.value) for o in origins["gross_profit"]] == [("moomoo-financials", "44336000000")]
     assert len(origins["revenue"]) == 2
 
-    # Blocked: GAAP non-GP industries (utility, REIT) and revenue mismatch / GP > revenue
+    # Blocked: GAAP non-GP industries (utility, REIT), unknown SIC, missing currency, and revenue/GP bounds
     assert _run_fetch(sic="4931", mm_rev="67357000000", mm_gp="44336000000").record.payload["gross_profit"] is None
     assert _run_fetch(sic="6798", mm_rev="67357000000", mm_gp="44336000000").record.payload["gross_profit"] is None
+    assert _run_fetch(sic=None, mm_rev="67357000000", mm_gp="44336000000").record.payload["gross_profit"] is None
+    assert (
+        _run_fetch(sic="7372", mm_rev="67357000000", mm_gp="44336000000", currency=None).record.payload["gross_profit"]
+        is None
+    )
     assert _run_fetch(sic="7372", mm_rev="50000000000", mm_gp="44336000000").record.payload["gross_profit"] is None
     assert _run_fetch(sic="7372", mm_rev="67357000000", mm_gp="70000000000").record.payload["gross_profit"] is None
+    assert _run_fetch(sic="7372", mm_rev="65000000000", mm_gp="66000000000").record.payload["gross_profit"] is None
