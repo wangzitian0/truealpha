@@ -360,3 +360,87 @@ def test_append_resolved_candidates_and_display_keys_emit_padded_and_unpadded_ci
         assert expected in display_keys
     assert "btrim(coalesce(ei.cik, '')) ~ '^[0-9]{1,10}$'" in _IDENTITY_MATCH_SQL
     assert "lpad(btrim(ei.cik), 10, '0')" in _IDENTITY_MATCH_SQL
+
+
+def test_resolve_issuer_identity_bridges_split_cik_and_lei_rows_via_basic_info(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from truealpha_runtime import issuer_modules_mart
+
+    cik_row = {
+        "raw_q": "issuer:cik:0000019617",
+        "entity_id": "ded21770-989c-5e92-9e15-e3dfac0e35a1",
+        "legacy_id": "issuer:cik:0000019617",
+        "current_ticker": None,
+        "cik": "0000019617",
+        "lei": None,
+        "listing_id": None,
+    }
+    lei_row = {
+        "raw_q": "d2efd84f-e4c7-5d78-83c7-73f4e74e3047",
+        "entity_id": "d2efd84f-e4c7-5d78-83c7-73f4e74e3047",
+        "legacy_id": "issuer:lei:8I5DZWZKVSZI1NUHU748",
+        "current_ticker": "JPM",
+        "cik": None,
+        "lei": "8I5DZWZKVSZI1NUHU748",
+        "listing_id": "listing:xnys:jpm",
+    }
+    bi_row = {
+        "issuer_id": "d2efd84f-e4c7-5d78-83c7-73f4e74e3047",
+        "cik": "0000019617",
+        "primary_ticker": "JPM",
+    }
+
+    class _FakeCur:
+        def __init__(self, *, fail_basic_info: bool = False) -> None:
+            self._rows: list[dict[str, Any]] = []
+            self.fail_basic_info = fail_basic_info
+            self.sqls: list[str] = []
+
+        def execute(self, sql: str, params: Any = None) -> None:
+            self.sqls.append(sql)
+            if sql.startswith(("savepoint", "release savepoint", "rollback to savepoint")):
+                self._rows = []
+                return
+            if "from mart.issuer_basic_info" in sql:
+                if self.fail_basic_info:
+                    raise psycopg.errors.UndefinedTable("missing view")
+                self._rows = [bi_row]
+                return
+            queries = set(params[0]) if params else set()
+            matched: list[dict[str, Any]] = []
+            if "issuer:cik:0000019617" in queries:
+                matched.append(cik_row)
+            if "d2efd84f-e4c7-5d78-83c7-73f4e74e3047" in queries or "JPM" in queries:
+                matched.append(lei_row)
+            self._rows = matched
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            return self._rows
+
+    cands, legacy = issuer_modules_mart.resolve_issuer_identity_from_cursor(_FakeCur(), "issuer:cik:0000019617")
+    assert "issuer:lei:8I5DZWZKVSZI1NUHU748" in cands
+    assert "d2efd84f-e4c7-5d78-83c7-73f4e74e3047" in cands
+    assert "JPM" in cands
+    assert legacy["d2efd84f-e4c7-5d78-83c7-73f4e74e3047"] == "issuer:lei:8I5DZWZKVSZI1NUHU748"
+
+    # Missing/inaccessible mart.issuer_basic_info rolls back its nested savepoint without breaking Pass 1
+    degraded_cur = _FakeCur(fail_basic_info=True)
+    fallback_cands, _ = issuer_modules_mart.resolve_issuer_identity_from_cursor(degraded_cur, "issuer:cik:0000019617")
+    assert "ded21770-989c-5e92-9e15-e3dfac0e35a1" in fallback_cands
+    assert "rollback to savepoint _issuer_bi_sp" in degraded_cur.sqls
+
+    def _fake_query(_url: str, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        if "from mart.issuer_basic_info" in sql:
+            return [bi_row]
+        queries = set(params[0]) if params else set()
+        out = []
+        if "issuer:cik:0000019617" in queries:
+            out.append(cik_row)
+        if "d2efd84f-e4c7-5d78-83c7-73f4e74e3047" in queries or "JPM" in queries:
+            out.append(lei_row)
+        return out
+
+    monkeypatch.setattr(issuer_modules_mart, "_query_rows", _fake_query)
+    batch = issuer_modules_mart.resolve_issuer_id_candidates_batch("postgresql://unused", ["issuer:cik:0000019617"])
+    assert "issuer:lei:8I5DZWZKVSZI1NUHU748" in batch["issuer:cik:0000019617"]

@@ -347,7 +347,31 @@ select ei.entity_id::text as issuer_id,
 from mart.entity_identity ei
 where ei.kind = 'issuer'
   and (ei.entity_id::text = any(%s::text[]) or ei.legacy_id = any(%s::text[]))
+order by (nullif(btrim(ei.name), '') is not null
+          and (ei.listing_id is not null or nullif(btrim(ei.current_ticker), '') is not null)) desc,
+         (ei.listing_id is not null) desc,
+         (nullif(btrim(ei.current_ticker), '') is not null) desc,
+         (nullif(btrim(ei.name), '') is not null) desc,
+         ei.entity_id::text
 """
+
+
+def _display_item_rank(item: EntityDisplayItem) -> tuple[bool, bool, bool]:
+    return (bool(item.ticker and item.display_name), bool(item.ticker), bool(item.display_name))
+
+
+def _set_preferred_display_item(
+    out: dict[str, EntityDisplayItem],
+    key: str,
+    item: EntityDisplayItem,
+    *,
+    force_equal: bool = False,
+) -> None:
+    existing = out.get(key)
+    if existing is None or _display_item_rank(item) > _display_item_rank(existing):
+        out[key] = item
+    elif force_equal and _display_item_rank(item) == _display_item_rank(existing):
+        out[key] = item
 
 
 def _fetch_issuer_display_map_from_cursor(
@@ -362,17 +386,19 @@ def _fetch_issuer_display_map_from_cursor(
         iid = str(row["issuer_id"])
         item = _entity_display_item_from_parts(iid, str(row.get("ticker") or "").strip(), row.get("display_name"))
         for idx, key in enumerate(_display_keys_for_row(row)):
-            if idx == 0:
-                out[key] = item
-            else:
-                out.setdefault(key, item)
+            _set_preferred_display_item(out, key, item, force_equal=(idx == 0))
         if leg := legacy_by_entity.get(iid):
-            out.setdefault(leg, item)
+            _set_preferred_display_item(out, leg, item)
+    best_item = max(out.values(), key=_display_item_rank, default=None)
     if issuer_id not in out:
         for cand in candidates:
             if matched := out.get(cand):
                 out[issuer_id] = matched
                 break
+    if best_item is not None and (
+        issuer_id not in out or _display_item_rank(best_item) > _display_item_rank(out[issuer_id])
+    ):
+        out[issuer_id] = best_item
     return out
 
 
