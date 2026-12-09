@@ -214,7 +214,7 @@ def is_configured() -> bool:
 
 def strong_model() -> str:
     """Return escalated reasoning model name, falling back to `llm_small_model`."""
-    return settings.llm_strong_model.strip() or settings.llm_small_model
+    return settings.llm_large_model.strip() or settings.llm_small_model
 
 
 _WS_NORM_RE = re.compile(r"\s+")
@@ -270,7 +270,7 @@ def build_chat_request(
         "messages": [{"role": "system", "content": task.instructions}, {"role": "user", "content": user_content}],
         "max_tokens": task.max_tokens,
         "temperature": 0,
-        **model_decoding.wire_parameters(version),
+        **model_decoding.canonical_replay_parameters(version),
     }
     if task.wire_format == "json_object":
         payload["response_format"] = {"type": "json_object"}
@@ -528,6 +528,7 @@ def invoke(
             base_url=settings.llm_base_url,
             api_key=settings.llm_api_key,
             small_model=resolved_model,
+            large_model=settings.llm_large_model,
         )
         request_sha256 = _request_sha256(request_body)
         started_at = now()

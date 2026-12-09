@@ -1,4 +1,4 @@
-"""The SDK agent path of the model call (#1745 Slice 2).
+"""The SDK agent path of the model call (#1745 Slice 2, converged in #2041).
 
 Kept apart from `llm.py` so that importing `llm` does not load `openai` and `pydantic_ai` (about 50 MiB):
 the Dagster code server imports `llm` at start and makes no model call.
@@ -11,7 +11,7 @@ import inspect
 import json
 import logging
 import re
-from contextlib import nullcontext
+from contextlib import ExitStack
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -20,13 +20,14 @@ import httpx
 import httpx2
 from infra2_sdk.llm import DecodingSpec, LlmSettings, create_llm_agent
 from infra2_sdk.telemetry import bind_log_context
-from openai import AsyncOpenAI
 from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.exceptions import ModelConnectionError, RetryModelRequest
 from pydantic_ai.exceptions import ModelHTTPError as SdkModelHTTPError
-from pydantic_ai.exceptions import RetryModelRequest
-from pydantic_ai.models.zai import ZaiModel
-from pydantic_ai.providers.zai import ZaiProvider
-from pydantic_ai.usage import UsageLimits
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models import Model, ModelRequestParameters
+from pydantic_ai.models.wrapper import WrapperModel
+from pydantic_ai.settings import ModelSettings
+from pydantic_ai.usage import RequestUsage, UsageLimits
 
 from data_engine.datahub.fetch_key import FetchKey
 from data_engine.sources import gateway, llm, model_policy
@@ -46,13 +47,10 @@ from data_engine.sources.llm import (
 
 logger = logging.getLogger(__name__)
 
-_WIRE_HEADERS = frozenset({"authorization", "content-type", "accept"})
-_JSON_HEADERS = {"content-type": "application/json"}
-
 
 @dataclass
 class _Captured:
-    """What the gateway answered on the latest HTTP attempt of one model call."""
+    """What the gateway answered on the latest attempt of one model call."""
 
     status: int = 0
     body: bytes = b""
@@ -61,98 +59,247 @@ class _Captured:
     error: BaseException | None = None
 
 
-class _GatewayWire(httpx2.AsyncBaseTransport):
-    """Send each SDK request through the gateway: pacer, `api_call_ledger` row, and raw answer bytes."""
+def _chat_completions_url(base_url: str | None) -> str:
+    base = (base_url or "https://api.z.ai/api/coding/paas/v4").rstrip("/")
+    return f"{base}/{ENDPOINT}"
+
+
+def _error_bytes(body: object) -> bytes:
+    if isinstance(body, (dict, list)):
+        return json.dumps(body, ensure_ascii=False).encode("utf-8")
+    if isinstance(body, bytes):
+        return body
+    if body is None:
+        return b""
+    return str(body).encode("utf-8")
+
+
+def _payload_from_response(response: ModelResponse, *, default_model: str) -> tuple[dict[str, Any], bytes]:
+    text = "".join(part.content for part in response.parts if isinstance(part, TextPart))
+    details = response.provider_details if isinstance(response.provider_details, dict) else {}
+    finish_reason = str(details.get("finish_reason") or response.finish_reason or "stop")
+    usage = response.usage
+    prompt_tokens = usage.input_tokens
+    completion_tokens = usage.output_tokens
+    reasoning_tokens = (usage.details or {}).get("reasoning_tokens")
+    if reasoning_tokens is None:
+        reasoning_tokens = usage.output_reasoning_tokens or None
+    total_tokens = int(usage.total_tokens or ((prompt_tokens or 0) + (completion_tokens or 0)))
+    usage_dict: dict[str, Any] = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+    }
+    if reasoning_tokens is not None and reasoning_tokens > 0:
+        usage_dict["completion_tokens_details"] = {"reasoning_tokens": reasoning_tokens}
+    parsed: dict[str, Any] = {
+        "model": str(response.model_name or default_model),
+        "choices": [{"finish_reason": finish_reason, "message": {"content": text}}],
+        "usage": usage_dict,
+    }
+    raw_body = json.dumps(parsed, ensure_ascii=False).encode("utf-8")
+    return parsed, raw_body
+
+
+class _TransportModel(Model):
+    """Test-only ``pydantic_ai.models.Model`` routing canonical request bytes through ``transport``."""
 
     def __init__(
         self,
         *,
-        send: Transport | None,
-        async_http: httpx.AsyncClient | None,
+        send: Transport,
+        request_url: str,
+        api_key: str,
+        model_name: str,
+        system: str,
+        wire_body: bytes,
+        captured: _Captured,
+    ) -> None:
+        super().__init__()
+        self._send = send
+        self._request_url = request_url
+        self._headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        self._model_name = model_name
+        self._system = system
+        self._wire_body = wire_body
+        self._captured = captured
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    @property
+    def system(self) -> str:
+        return self._system
+
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        del messages, model_settings, model_request_parameters
+        captured = self._captured
+        captured.status, captured.body, captured.provider_code, captured.parsed = 0, b"", None, None
+        sent: Any = self._send(self._request_url, dict(self._headers), self._wire_body)
+        if inspect.isawaitable(sent):
+            sent = await sent
+        status, raw_body = int(sent[0]), bytes(sent[1])
+        captured.status = status
+        captured.body = raw_body
+        if status >= 400:
+            provider_code = model_policy.provider_code(raw_body)
+            captured.provider_code = provider_code
+            try:
+                parsed_err: Any = json.loads(raw_body.decode("utf-8", errors="ignore"))
+            except ValueError:
+                parsed_err = raw_body.decode("utf-8", errors="ignore")
+            raise SdkModelHTTPError(
+                status_code=status,
+                model_name=self._model_name,
+                body=parsed_err,
+                provider_error_code=provider_code,
+            )
+        parsed = json.loads(raw_body.decode())
+        captured.parsed = parsed
+        choice = (parsed.get("choices") or [{}])[0]
+        content = str((choice.get("message") or {}).get("content") or "")
+        finish_reason = choice.get("finish_reason")
+        usage = parsed.get("usage") or {}
+        details: dict[str, int] | None = None
+        if isinstance(
+            (rt := _token_count((usage.get("completion_tokens_details") or {}).get("reasoning_tokens"))), int
+        ):
+            details = {"reasoning_tokens": rt}
+        return ModelResponse(
+            parts=[TextPart(content=content)],
+            usage=RequestUsage(
+                input_tokens=int(_token_count(usage.get("prompt_tokens")) or 0),
+                output_tokens=int(_token_count(usage.get("completion_tokens")) or 0),
+                details=details,
+            ),
+            model_name=str(parsed.get("model") or self._model_name),
+            finish_reason=finish_reason if finish_reason in {"stop", "length", "content_filter", "tool_call"} else None,
+            provider_details={"finish_reason": finish_reason} if finish_reason is not None else None,
+        )
+
+
+class _GatewayCapability(AbstractCapability[Any]):
+    """Enforce per-attempt pacer admission, ``api_call_ledger`` accounting, and seat retry backoff."""
+
+    def __init__(
+        self,
+        *,
         budget: model_policy.RetryBudget,
         pacer: model_policy.ModelPacer | None,
         identity: FetchKey,
         caller: str,
+        request_uri: str,
         request_params: dict[str, Any],
+        default_model: str,
         answer_required: bool,
         captured: _Captured,
-        wire_body: bytes,
     ) -> None:
-        self._send = send
-        self._async_http = async_http
-        self._wire_body = wire_body
+        super().__init__()
         self._budget = budget
         self._pacer = pacer
         self._identity = identity
         self._caller = caller
+        self._request_uri = request_uri
         self._request_params = request_params
+        self._default_model = default_model
         self._answer_required = answer_required
         self._captured = captured
 
-    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
-        captured = self._captured
-        attempt = self._budget.begin_attempt()
-        req_url = str(request.url)
-        headers = {name.title(): value for name, value in request.headers.items() if name.lower() in _WIRE_HEADERS}
-        await request.aread()  # the SDK body is dropped: the stored request is what goes on the wire
-        wire_body = self._wire_body
-        try:
-            with (
-                self._pacer.admitted(self._budget.remaining_seconds) if self._pacer is not None else nullcontext(),
-                record_call(
-                    SOURCE,
-                    ENDPOINT,
-                    identity=self._identity,
-                    caller=self._caller,
-                    request_uri=req_url,
-                    cost=0,
-                    admit=False,
-                ) as call,
-            ):
-                call.attempt = attempt
-                call.request_params = self._request_params
-                if self._send is not None:
-                    sent: Any = self._send(req_url, headers, wire_body)
-                    if inspect.isawaitable(sent):
-                        sent = await sent
-                    status, raw_body = sent
-                else:
-                    assert self._async_http is not None
-                    response = await self._async_http.post(req_url, content=wire_body, headers=headers)
-                    status, raw_body = int(response.status_code), bytes(response.content)
-                call.observe(status_code=status, body=raw_body)
-                captured.status, captured.body, captured.provider_code, captured.parsed = status, raw_body, None, None
-                if status >= 400:
-                    provider_code = model_policy.provider_code(raw_body)
-                    captured.provider_code = provider_code
-                    call.provider_code = provider_code
-                    call.fail(llm.redacted_http_error(status, provider_code))
-                    return httpx2.Response(status, content=raw_body, headers=_JSON_HEADERS)
-                parsed = json.loads(raw_body.decode())
-                captured.parsed = parsed
-                usage = parsed.get("usage") or {}
-                call.cost = Decimal(int(usage.get("total_tokens") or 0))
-                call.completion_tokens = _token_count(usage.get("completion_tokens"))
-                call.reasoning_tokens = _token_count(
-                    (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+    def get_wrapper_model(self, model: Any) -> Any:
+        capability = self
+
+        class _GatewayWrapperModel(WrapperModel):
+            async def request(
+                self,
+                messages: list[ModelMessage],
+                model_settings: ModelSettings | None,
+                model_request_parameters: ModelRequestParameters,
+            ) -> ModelResponse:
+                captured = capability._captured
+                captured.status, captured.body, captured.provider_code, captured.parsed, captured.error = (
+                    0,
+                    b"",
+                    None,
+                    None,
+                    None,
                 )
-                if self._answer_required and _cut_off(parsed):
-                    call.fail(f"finish_reason={FINISH_REASON_CUT_OFF}: the answer was cut at max_tokens")
-                return httpx2.Response(status, content=raw_body, headers=_JSON_HEADERS)
-        except BaseException as exc:
-            captured.error = exc
-            raise
+                attempt = capability._budget.begin_attempt()
+                try:
+                    with ExitStack() as stack:
+                        if capability._pacer is not None:
+                            stack.enter_context(capability._pacer.admitted(capability._budget.remaining_seconds))
+                        call = stack.enter_context(
+                            record_call(
+                                SOURCE,
+                                ENDPOINT,
+                                identity=capability._identity,
+                                caller=capability._caller,
+                                request_uri=capability._request_uri,
+                                cost=0,
+                                admit=False,
+                            )
+                        )
+                        call.attempt = attempt
+                        call.request_params = capability._request_params
+                        try:
+                            response = await super().request(messages, model_settings, model_request_parameters)
+                        except SdkModelHTTPError as exc:
+                            status = int(exc.status_code)
+                            raw_err = (
+                                captured.body if captured.status == status and captured.body else _error_bytes(exc.body)
+                            )
+                            provider_code = (
+                                exc.provider_error_code or captured.provider_code or model_policy.provider_code(raw_err)
+                            )
+                            captured.status = status
+                            captured.body = raw_err
+                            captured.provider_code = provider_code
+                            captured.parsed = None
+                            call.observe(status_code=status, body=raw_err)
+                            call.provider_code = provider_code
+                            call.fail(llm.redacted_http_error(status, provider_code))
+                            raise
+                        except BaseException:
+                            if captured.status > 0:
+                                call.observe(status_code=captured.status, body=captured.body)
+                            raise
 
+                        if captured.parsed is not None and captured.body:
+                            parsed, raw_body = captured.parsed, captured.body
+                        else:
+                            parsed, raw_body = _payload_from_response(response, default_model=capability._default_model)
+                            captured.status = 200
+                            captured.body = raw_body
+                            captured.parsed = parsed
 
-class _SeatRetry(AbstractCapability[Any]):
-    """The only retry layer: wait and retry when the seat contract calls the HTTP answer transient."""
+                        call.observe(status_code=captured.status or 200, body=raw_body)
+                        usage = parsed.get("usage") or {}
+                        call.cost = Decimal(int(usage.get("total_tokens") or 0))
+                        call.completion_tokens = _token_count(usage.get("completion_tokens"))
+                        call.reasoning_tokens = _token_count(
+                            (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+                        )
+                        if capability._answer_required and _cut_off(parsed):
+                            call.fail(f"finish_reason={FINISH_REASON_CUT_OFF}: the answer was cut at max_tokens")
+                        return response
+                except BaseException as exc:
+                    captured.error = exc
+                    raise
 
-    def __init__(self, budget: model_policy.RetryBudget, captured: _Captured) -> None:
-        super().__init__()
-        self._budget = budget
-        self._captured = captured
+        return _GatewayWrapperModel(model)
 
     async def on_model_request_error(self, ctx: Any, *, request_context: Any, error: Exception) -> Any:
+        del ctx, request_context
         status = self._captured.status
         if not isinstance(error, SdkModelHTTPError) or status < 400:
             raise error
@@ -174,23 +321,9 @@ def _call_site(task: ModelTask) -> str:
     return "data-engine." + re.sub(r"[^a-z0-9_.-]+", "-", task.prompt_version.split(":")[0].lower())[:48]
 
 
-def _close(*clients: httpx.AsyncClient | httpx2.AsyncClient | None) -> None:
-    """Close owned clients without letting a close error replace the call result or error."""
-    owned = [client for client in clients if client is not None]
-    if not owned:
-        return
-
-    async def _aclose_all() -> None:
-        for client in owned:
-            await client.aclose()
-
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        try:
-            asyncio.run(_aclose_all())
-        except Exception:
-            logger.warning("closing the model HTTP client failed", exc_info=True)
+async def _run_agent(agent: Any, user_content: str) -> None:
+    async with agent:
+        await agent.run(user_content, usage_limits=UsageLimits(request_limit=1))
 
 
 def call_provider(
@@ -202,38 +335,23 @@ def call_provider(
     caller: str,
     identity: FetchKey,
     transport: Transport | None,
-    async_http: httpx.AsyncClient | None = None,
 ) -> tuple[int, bytes, dict[str, Any], dict[str, Any], str | None]:
-    """Run one model call through the SDK agent.
-
-    The SDK drives retry, telemetry and guards. The gateway sends `_request_bytes(request_body)`, the stored
-    request, so the wire bytes equal what `request_sha256` hashes. The answer bytes are the source of truth.
-    """
+    """Run one model call through ``infra2_sdk.llm.create_llm_agent`` and ``AbstractCapability``."""
     budget = model_policy.RetryBudget()
     captured = _Captured()
-    owned_async_http = (
-        httpx.AsyncClient(timeout=float(task.timeout_seconds)) if transport is None and async_http is None else None
-    )
-    wire = _GatewayWire(
-        send=transport,
-        async_http=async_http or owned_async_http,
+    model_name = str(request_body["model"])
+    request_uri = _chat_completions_url(llm_cfg.base_url)
+    gateway_cap = _GatewayCapability(
         budget=budget,
         pacer=model_policy.pacer_for(gateway.capacity_environment()),
         identity=identity,
         caller=caller,
+        request_uri=request_uri,
         request_params=_request_params(request_body, decoding),
+        default_model=model_name,
         answer_required=task.answer_required,
         captured=captured,
-        wire_body=_request_bytes(request_body),
     )
-    http_client = httpx2.AsyncClient(transport=wire)
-    client = AsyncOpenAI(
-        api_key=llm_cfg.api_key,
-        base_url=llm_cfg.base_url,
-        max_retries=0,
-        http_client=http_client,
-    )
-    call_site = _call_site(task)
     agent_decoding = DecodingSpec(
         decoding_version=decoding.decoding_version,
         thinking=decoding.thinking,
@@ -241,15 +359,32 @@ def call_provider(
         max_tokens=task.max_tokens,
         timeout=float(task.timeout_seconds),
     )
+    extra_model_settings: dict[str, Any] | None = (
+        {"extra_body": {"response_format": {"type": "json_object"}}} if task.wire_format == "json_object" else None
+    )
+    model_arg: Any = (
+        _TransportModel(
+            send=transport,
+            request_url=request_uri,
+            api_key=llm_cfg.api_key,
+            model_name=model_name,
+            system=llm_cfg.provider,
+            wire_body=_request_bytes(request_body),
+            captured=captured,
+        )
+        if transport is not None
+        else model_name
+    )
     agent = create_llm_agent(
-        call_site,
+        _call_site(task),
         settings=llm_cfg,
-        model=ZaiModel(str(request_body["model"]), provider=ZaiProvider(openai_client=client)),
+        model=model_arg,
         decoding=agent_decoding,
         instructions=task.instructions,
+        model_settings=extra_model_settings,
         max_attempts=1,
         retries=0,
-        capabilities=[_SeatRetry(budget, captured)],
+        capabilities=[gateway_cap],
     )
     ctx_fields = {
         k: v
@@ -261,11 +396,9 @@ def call_provider(
     }
     with bind_log_context(**ctx_fields):
         try:
-            agent.run_sync(user_content, usage_limits=UsageLimits(request_limit=1))
+            asyncio.run(_run_agent(agent, user_content))
         except Exception as failure:
             return _after_failed_run(captured, failure)
-        finally:
-            _close(http_client, owned_async_http)
     return _answered(captured)
 
 
@@ -285,13 +418,12 @@ def _after_failed_run(
         if captured.status == 0:
             raise ModelCapacityRefused(error.reason, transient=error.transient) from error
         return _answered(captured)
-    if isinstance(error, OSError | httpx.HTTPError):
-        # A read timeout, a refused connection or a body cut short. Each caller handles ModelHTTPError for
-        # one filing; the bare error stopped the lane of the whole universe.
+    if isinstance(error, OSError | httpx.HTTPError | httpx2.HTTPError | ModelConnectionError):
         raise llm.ModelHTTPError(0, f"{SOURCE}: no answer: {type(error).__name__}: {error}") from error
-    if error is not None:
+    if error is not None and not isinstance(error, SdkModelHTTPError):
         raise error
     if captured.status >= 400 or captured.parsed is not None:
-        # The agent judged the answer (empty text after a cut-off, a usage limit); the stored bytes decide.
         return _answered(captured)
+    if error is not None:
+        raise error
     raise failure

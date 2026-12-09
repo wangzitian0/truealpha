@@ -264,8 +264,8 @@
     {
       "description": "",
       "empty_ok": true,
-      "env": "LLM_STRONG_MODEL",
-      "field": "llm_strong_model",
+      "env": "LLM_LARGE_MODEL",
+      "field": "llm_large_model",
       "group": "llm",
       "has_default": true,
       "required": false,
