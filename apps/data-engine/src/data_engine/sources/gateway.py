@@ -232,8 +232,6 @@ def _pg_execute(sql: str, params=()):
 
     try:
         return _pg().execute(sql, params)
-    except psycopg.errors.UndefinedColumn:
-        raise
     except psycopg.Error:
         _pg_reset()
         return _pg().execute(sql, params)
@@ -259,7 +257,7 @@ _ATTEMPT_COLUMNS = ("attempt", "provider_code", "request_params")
 _TOKEN_COLUMNS = ("completion_tokens", "reasoning_tokens")
 _KEY_COLUMNS = ("fetch_key",)
 _REASON_COLUMNS = ("repeat_reason",)
-_OPTIONAL_GROUPS = (_ATTEMPT_COLUMNS, _TOKEN_COLUMNS, _KEY_COLUMNS, _REASON_COLUMNS)
+_ALL_COLUMNS = _BASE_COLUMNS + _ATTEMPT_COLUMNS + _TOKEN_COLUMNS + _KEY_COLUMNS + _REASON_COLUMNS
 
 
 @functools.cache
@@ -276,26 +274,8 @@ def _value(record: CallRecord, column: str) -> Any:
     return getattr(record, column)
 
 
-def _insert_ladder(record: CallRecord) -> list[tuple[str, tuple]]:
-    groups = [group for group in _OPTIONAL_GROUPS if any(getattr(record, column) is not None for column in group)]
-    ladder: list[tuple[str, tuple]] = []
-    for kept in range(len(groups), -1, -1):
-        columns: tuple[str, ...] = _BASE_COLUMNS + tuple(column for group in groups[:kept] for column in group)
-        ladder.append((_statement(columns), tuple(_value(record, column) for column in columns)))
-    return ladder
-
-
 def postgres_writer(record: CallRecord) -> None:
-    import psycopg
-
-    *richer, (base_sql, base_params) = _insert_ladder(record)
-    for sql, params in richer:
-        try:
-            _pg_execute(sql, params)
-            return
-        except psycopg.errors.UndefinedColumn:
-            log.warning("staging.api_call_ledger lacks a column of this row (a migration has not run); trying fewer")
-    _pg_execute(base_sql, base_params)
+    _pg_execute(_statement(_ALL_COLUMNS), tuple(_value(record, column) for column in _ALL_COLUMNS))
 
 
 class MemoryLedger(list[CallRecord]):

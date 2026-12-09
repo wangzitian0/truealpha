@@ -497,7 +497,7 @@ try {
     "2 / 3",
     "1.00",
     "Oracle disagreements (sample)",
-    "Backup not_recorded",
+    "DB Hygiene",
     "Pipeline artifacts &amp; head diff",
     "head:topt",
     "Output invariants &amp; validation",

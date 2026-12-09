@@ -1,4 +1,4 @@
-"""Tests for tools/nightly_verdicts.py — the page the nightly Dagster checks never had (#876).
+"""Tests for truealpha_tools.nightly_verdicts — the page the nightly Dagster checks never had (#876).
 
 A red nightly run was a row in `dagster.runs` and nothing else; a stopped daemon looked like a
 quiet night; the model key sat revoked in production until a human read the ledger (#832).
@@ -112,20 +112,6 @@ def test_a_red_but_stale_fact_verdict_fails_for_staleness(capsys: pytest.Capture
     verdicts.append(_verdict("model_key_health", limit + 1, ok=False, summary="stale red"))
     assert _run(verdicts) == 1
     assert "stopped ticking" in capsys.readouterr().err
-
-
-def test_legacy_pre_v0311_hard_kind_is_normalized_to_critical(capsys: pytest.CaptureFixture[str]) -> None:
-    """Historical releases (< v0.3.11) declared kind='hard'; normalize to 'critical' rather than downgrading (#2010)."""
-
-    def _legacy_manifest(_ref: str) -> str:
-        data = json.loads(_module.EXPECTATIONS_PATH.read_text(encoding="utf-8"))
-        data["checks"]["job_run_health"]["kind"] = "hard"
-        return json.dumps(data)
-
-    verdicts = [v for v in _all_green() if v["check"] != "job_run_health"]
-    verdicts.append(_verdict("job_run_health", 1.0, ok=False, summary="failed: 1 failure"))
-    assert _run(verdicts, reader=_legacy_manifest) == 1
-    assert "job_run_health: red since" in capsys.readouterr().err
 
 
 def test_invalid_verdict_kind_is_refused() -> None:
@@ -603,7 +589,7 @@ def _health_without_sp500(reference: datetime):
 def test_the_command_line_asks_each_environment_for_the_universes_its_release_schedules(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Through `main([...])`, the entry point of `tools/nightly_verdicts.py`."""
+    """Through `main([...])`, the entry point of `truealpha_tools.nightly_verdicts`."""
     repo = _release_repo(tmp_path)
     health_get = _health_without_sp500(datetime.now(UTC))
     monkeypatch.setattr(_module, "_default_http_get", lambda url: health_get(url))

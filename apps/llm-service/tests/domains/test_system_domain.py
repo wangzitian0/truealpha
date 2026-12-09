@@ -52,13 +52,12 @@ def test_system_config_uses_app_service_login_and_manifest_matches() -> None:
 
     db_extra = Settings.model_fields["database_url"].json_schema_extra
     assert isinstance(db_extra, dict)
-    composed = str(db_extra.get("composed_from", ""))
-    assert composed.startswith("postgresql://app_service_login:{APP_SERVICE_DB_PASSWORD}@")
-    assert "postgresql://postgres:" not in composed
+    assert db_extra.get("group") == "postgres"
+    assert db_extra.get("sensitive") is True
 
     mig_extra = Settings.model_fields["migrations_database_url"].json_schema_extra
     assert isinstance(mig_extra, dict)
-    assert str(mig_extra.get("composed_from", "")).startswith("postgresql://postgres:")
+    assert mig_extra.get("group") == "postgres"
 
     manifest = json.loads(
         (Path(__file__).resolve().parents[2] / "required-env.generated.json").read_text(encoding="utf-8")
@@ -67,6 +66,8 @@ def test_system_config_uses_app_service_login_and_manifest_matches() -> None:
     fields_by_env = {f["env"]: f for f in manifest["fields"]}
     assert "DATABASE_URL" in fields_by_env
     assert "MIGRATIONS_DATABASE_URL" in fields_by_env
+    assert "BACKUP_MANIFEST_PATH" not in fields_by_env
+    assert "RESTORE_REHEARSAL_STATUS_PATH" not in fields_by_env
 
 
 def test_data_engine_facts_avoids_staging_and_does_not_swallow_bugs(

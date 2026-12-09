@@ -13,8 +13,8 @@ the three facts it is made of out of the running artifact:
 
 Both files are read at their REPOSITORY paths relative to the process working directory,
 which is `/app` in the deployed image (`WORKDIR /app`, and infra2's entrypoint execs the
-command without changing it) and the repository root under `make`, `pytest` and
-`tools/release_identity.py`. `apps/llm-service` already resolves its own manifest exactly
+command without changing it) and the repository root under `make` and `pytest`.
+`apps/llm-service` already resolves its own manifest exactly
 this way (`llm_service.main.ENV_MANIFEST_PATH`), and
 `apps/data-engine/tests/test_release_identity.py` pins the Dockerfile `COPY` destinations
 to the constants below so the two cannot drift apart.

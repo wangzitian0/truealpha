@@ -7,8 +7,9 @@ from infra2_sdk.service import ProbeResult
 
 from truealpha_runtime.checks import DatabaseCheck, GraphStoreCheck, ObjectStorageCheck
 from truealpha_runtime.config import RuntimeSettings
-from truealpha_runtime.manifest import DEPENDENCY_MANIFEST
 from truealpha_runtime.storage import S3RawObjectStore, StorageError
+
+REQUIRED_CHECKS = frozenset({"database", "graph_store", "object_storage"})
 
 
 class _ProbeCheck(Protocol):
@@ -36,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=_positive, default=None, help="compress-raw-objects: stop after N conversions")
     args = parser.parse_args(argv)
     settings = RuntimeSettings()
-    required = DEPENDENCY_MANIFEST.required_for(settings.environment_tier)
+    required = REQUIRED_CHECKS
     print(f"runtime tier={settings.environment_tier.value} required={','.join(sorted(required))}")
     if args.check == "ensure-bucket":
         # Creates the bucket only in local and CI tiers (`may_create_bucket`); elsewhere it only checks access.

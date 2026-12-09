@@ -983,11 +983,6 @@
             "title": "Backfill Health",
             "type": "array"
           },
-          "backup_status": {
-            "additionalProperties": true,
-            "title": "Backup Status",
-            "type": "object"
-          },
           "capacity": {
             "items": {
               "additionalProperties": true,

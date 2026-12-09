@@ -37,59 +37,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # changed the type, the mode or the link target of a directory or a symlink: the overlay COPY of
 # the runtime stage cannot express that.
 RUN --mount=type=bind,from=deps,source=/app/.venv,target=/deps-venv \
-    python3 - /deps-venv /app/.venv /venv-overlay <<'PY'
-import filecmp, os, shutil, stat, sys, time
-
-deps, full, out = sys.argv[1:]
-start, entries, size = time.monotonic(), 0, 0
-
-
-def shape(path):
-    st = os.lstat(path)
-    return stat.S_IFMT(st.st_mode), stat.S_IMODE(st.st_mode), os.readlink(path) if stat.S_ISLNK(st.st_mode) else ""
-
-
-def same_file(a, b):
-    sa, sb = os.lstat(a), os.lstat(b)
-    same_stat = (sa.st_mode, sa.st_size, sa.st_mtime_ns) == (sb.st_mode, sb.st_size, sb.st_mtime_ns)
-    return same_stat and filecmp.cmp(a, b, shallow=False)
-
-
-for root, dirs, files in os.walk(deps):
-    for name in dirs + files:
-        rel = os.path.relpath(os.path.join(root, name), deps)
-        if not os.path.lexists(os.path.join(full, rel)):
-            sys.exit(f"venv overlay: {rel} is only in the deps venv; a COPY cannot delete it")
-
-os.makedirs(out)
-for root, dirs, files in os.walk(full):
-    for name in dirs + files:
-        src = os.path.join(root, name)
-        rel = os.path.relpath(src, full)
-        old, new = os.path.join(deps, rel), os.path.join(out, rel)
-        mode = os.lstat(src).st_mode
-        if os.path.lexists(old):
-            if stat.S_ISREG(mode) and stat.S_ISREG(os.lstat(old).st_mode):
-                if same_file(src, old):
-                    continue
-            elif shape(src) == shape(old):
-                continue
-            else:
-                sys.exit(f"venv overlay: {rel} changed its type, mode or link target; a COPY cannot express it")
-        if stat.S_ISDIR(mode):
-            os.makedirs(new, exist_ok=True)
-        elif stat.S_ISREG(mode) or stat.S_ISLNK(mode):
-            os.makedirs(os.path.dirname(new), exist_ok=True)
-            shutil.copy2(src, new, follow_symlinks=False)
-            size += os.lstat(new).st_size
-        else:
-            sys.exit(f"venv overlay: {rel} is not a file, a directory or a symlink")
-        entries += 1
-
-for root, _dirs, _files in os.walk(out):
-    shutil.copystat(os.path.join(full, os.path.relpath(root, out)), root)
-print(f"venv overlay: {entries} entries, {size / 1e6:.2f} MB, compared in {time.monotonic() - start:.1f} s")
-PY
+    --mount=type=bind,source=scripts/build_venv_overlay.py,target=/tmp/build_venv_overlay.py \
+    python3 /tmp/build_venv_overlay.py /deps-venv /app/.venv /venv-overlay
 
 FROM python:3.12-slim-bookworm AS runtime
 WORKDIR /app

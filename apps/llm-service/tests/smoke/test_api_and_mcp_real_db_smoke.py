@@ -219,7 +219,7 @@ def test_all_seven_domains_http_and_mcp_on_real_postgres_as_app_service_login(
         assert ops_snap["failed_job_errors"] == errs
         facts_payload = call_mcp_tool(mcp, "admin_datahub_facts")
         assert isinstance(facts_payload, dict)
-        assert "diff" in facts_payload and "backup_status" in facts_payload
+        assert "diff" in facts_payload and "backup_status" not in facts_payload
         assert any(row["metric"] == "smoke_metric" for row in facts_payload["backfill_health"])
         assert any(row["invariant_id"] == "smoke-invariant-1" for row in facts_payload["output_invariants"])
 

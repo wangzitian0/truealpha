@@ -5,7 +5,6 @@ from botocore.exceptions import ClientError
 from infra2_sdk.storage import S3
 from truealpha_contracts.models import DataSource, RawCapture
 from truealpha_runtime import (
-    DEPENDENCY_MANIFEST,
     EnvironmentTier,
     RuntimeSettings,
     S3RawObjectStore,
@@ -38,11 +37,6 @@ class FakeS3:
         self.objects[Key] = Body
 
 
-def test_manifest_declares_database_graph_and_object_storage_for_every_tier():
-    for tier in EnvironmentTier:
-        assert DEPENDENCY_MANIFEST.required_for(tier) == {"database", "graph_store", "object_storage"}
-
-
 def test_environment_resolution_is_explicit():
     assert resolve_environment_tier("dev") is EnvironmentTier.LOCAL_DEV
     assert resolve_environment_tier("ci", github_actions=True) is EnvironmentTier.GITHUB_CI
@@ -63,11 +57,6 @@ def test_runtime_accepts_the_shared_sdk_environment_vocabulary(value, expected):
     from infra2_sdk.config import EnvironmentTier as SDKEnvironmentTier
 
     assert resolve_environment_tier(value) is SDKEnvironmentTier(expected)
-    assert DEPENDENCY_MANIFEST.required_for(resolve_environment_tier(value)) == {
-        "database",
-        "graph_store",
-        "object_storage",
-    }
 
 
 def test_unknown_environment_keeps_the_app_error_contract():
@@ -83,16 +72,6 @@ def test_retired_app_env_alias_is_not_accepted_as_fallback(monkeypatch: pytest.M
     assert CoreRuntimeSettings(_env_file=None).environment == "dev"
     monkeypatch.setenv("ENVIRONMENT", "staging")
     assert CoreRuntimeSettings(_env_file=None).environment == "staging"
-
-
-def test_runtime_dependency_environment_keys_do_not_drift():
-    declared = {env_var for dependency in DEPENDENCY_MANIFEST for env_var in dependency.env_vars}
-    settings_keys = {
-        field_name.upper()
-        for field_name in RuntimeSettings.model_fields
-        if field_name not in {"environment", "git_commit_sha"}
-    }
-    assert declared == settings_keys
 
 
 def test_an_empty_environment_value_does_not_shadow_the_default(monkeypatch):
@@ -262,11 +241,11 @@ def test_importing_runtime_and_llm_service_does_not_instantiate_runtime_settings
 
 
 def test_database_url_field_shares_default_and_metadata_across_services() -> None:
-    """#1375 (G4): CoreRuntimeSettings and data-engine share database_url_field; llm-service uses app_service_login."""
+    """#1375 (G4): CoreRuntimeSettings, data-engine, and llm-service share database_url_field."""
     from data_engine.config import Settings as DataEngineSettings
     from llm_service.config import Settings as LlmSettings
     from truealpha_runtime import CoreRuntimeSettings
-    from truealpha_runtime.config import DEFAULT_DATABASE_URL, POSTGRES_PROVIDED_BY
+    from truealpha_runtime.config import DEFAULT_DATABASE_URL
 
     for cls in (CoreRuntimeSettings, DataEngineSettings, LlmSettings):
         field = cls.model_fields["database_url"]
@@ -274,8 +253,5 @@ def test_database_url_field_shares_default_and_metadata_across_services() -> Non
         extra = field.json_schema_extra
         assert isinstance(extra, dict)
         assert extra["group"] == "postgres"
-        if cls is LlmSettings:
-            assert str(extra["composed_from"]).startswith("postgresql://app_service_login:")
-        else:
-            assert extra["source"] == "runtime"
-            assert extra["provided_by"] == POSTGRES_PROVIDED_BY
+        assert extra["sensitive"] is True
+        assert extra["empty_ok"] is True

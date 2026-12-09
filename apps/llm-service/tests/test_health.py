@@ -138,7 +138,7 @@ class _VerdictsOnly:
 
 
 def test_health_reports_the_newest_verdict_per_nightly_check(monkeypatch) -> None:
-    """#876: `tools/nightly_verdicts.py` pages from this field — the runner cannot reach the
+    """#876: `truealpha_tools.nightly_verdicts` pages from this field — the runner cannot reach the
     database. Each entry carries the check, when it ran (a timestamp, so the checker measures
     the age on its own clock), whether it was green, and its summary; the other facts' reads
     failing must not cost it."""

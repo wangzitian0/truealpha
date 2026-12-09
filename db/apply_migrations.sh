@@ -21,7 +21,7 @@
 # already ran against the shape that environment used to have.
 # `db/reset_database.sh` (`make db-reset`) is the repair path — it recreates the database
 # empty and runs this script, which is exactly what a fresh CI job does — and
-# `tools/schema_drift.py` (`make db-check`) is what tells you which of the two you need.
+# `common/runtime/src/truealpha_tools/schema_drift.py` (`make db-check`) is what tells you which of the two you need.
 #
 # What it connects with:
 #
