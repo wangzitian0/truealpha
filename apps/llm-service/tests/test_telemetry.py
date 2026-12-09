@@ -185,3 +185,31 @@ def test_the_collector_stub_reads_the_name_unit_and_attributes_of_each_metric_po
     series = collector.metric_series()
     assert ("demo.duration", "s", {"http.route": "/x", "http.response.status_code": "307"}) in series
     assert ("demo.count", "1", {"outcome": "ok"}) in series
+
+
+def test_login_emits_openpanel_track_event_and_noop_when_unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+    from infra2_sdk.telemetry import track_event
+    from llm_service.api.v1 import auth as auth_api
+    from llm_service.main import app
+
+    monkeypatch.delenv("OPENPANEL_CLIENT_ID", raising=False)
+    monkeypatch.delenv("OPENPANEL_API_URL", raising=False)
+    assert track_event("auth_login", {"principal_kind": "member"}) is False
+
+    seen: list[tuple[str, dict[str, object] | None, str | None]] = []
+    monkeypatch.setattr(
+        auth_api,
+        "authenticate_login",
+        lambda **_kw: (SimpleNamespace(principal_id="p-1", tenant_id="t-1", principal_kind="member"), "tok-1"),
+    )
+    monkeypatch.setattr(
+        auth_api,
+        "track_event",
+        lambda name, props=None, *, profile_id=None, **_kw: seen.append((name, dict(props or {}), profile_id)) or True,
+    )
+    resp = TestClient(app).post("/api/v1/auth/login", json={"email": "u@example.com", "password": "pw"})
+    assert resp.status_code == 200
+    assert seen == [("auth_login", {"principal_kind": "member"}, "p-1")]

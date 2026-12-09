@@ -81,6 +81,96 @@
       "empty_ok": false,
       "group": "runtime",
       "description": "Turns off Next.js telemetry; apps/app-web/Dockerfile sets it to 1."
+    },
+    {
+      "field": "infra_service_id",
+      "env": "INFRA_SERVICE_ID",
+      "required": false,
+      "has_default": true,
+      "sensitive": false,
+      "empty_ok": true,
+      "group": "runtime",
+      "description": "Platform service identifier injected by infra2."
+    },
+    {
+      "field": "service_version",
+      "env": "SERVICE_VERSION",
+      "required": false,
+      "has_default": true,
+      "sensitive": false,
+      "empty_ok": true,
+      "group": "runtime",
+      "description": "Deployed service release version injected by infra2."
+    },
+    {
+      "field": "openpanel_client_id",
+      "env": "OPENPANEL_CLIENT_ID",
+      "required": false,
+      "has_default": true,
+      "sensitive": false,
+      "empty_ok": true,
+      "group": "telemetry",
+      "description": "Public OpenPanel client identifier."
+    },
+    {
+      "field": "openpanel_api_url",
+      "env": "OPENPANEL_API_URL",
+      "required": false,
+      "has_default": true,
+      "sensitive": false,
+      "empty_ok": true,
+      "group": "telemetry",
+      "description": "OpenPanel ingest API base URL."
+    },
+    {
+      "field": "openpanel_script_url",
+      "env": "OPENPANEL_SCRIPT_URL",
+      "required": false,
+      "has_default": true,
+      "sensitive": false,
+      "empty_ok": true,
+      "group": "telemetry",
+      "description": "OpenPanel op1.js script URL."
+    },
+    {
+      "field": "openpanel_environment",
+      "env": "OPENPANEL_ENVIRONMENT",
+      "required": false,
+      "has_default": true,
+      "sensitive": false,
+      "empty_ok": true,
+      "group": "telemetry",
+      "description": "Deployment environment reported to OpenPanel."
+    },
+    {
+      "field": "next_public_otel_exporter_otlp_endpoint",
+      "env": "NEXT_PUBLIC_OTEL_EXPORTER_OTLP_ENDPOINT",
+      "required": false,
+      "has_default": true,
+      "sensitive": false,
+      "empty_ok": true,
+      "group": "telemetry",
+      "description": "Public OTLP/HTTP base endpoint for browser page-load telemetry."
+    },
+    {
+      "field": "next_public_deployment_environment",
+      "env": "NEXT_PUBLIC_DEPLOYMENT_ENVIRONMENT",
+      "required": false,
+      "has_default": true,
+      "sensitive": false,
+      "empty_ok": true,
+      "group": "telemetry",
+      "description": "Deployment environment tag for browser OTel spans."
+    },
+    {
+      "field": "next_public_git_sha",
+      "env": "NEXT_PUBLIC_GIT_SHA",
+      "required": false,
+      "has_default": true,
+      "sensitive": false,
+      "empty_ok": true,
+      "group": "telemetry",
+      "description": "Git commit SHA attached to browser OTel spans."
     }
   ]
 }

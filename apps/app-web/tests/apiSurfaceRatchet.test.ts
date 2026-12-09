@@ -71,7 +71,7 @@ function walkTs(dir: string): string[] {
   }
   return out;
 }
-const ALLOWED_RAW_FETCH = new Set(["src/client/api.ts", "src/server/auth/session.ts"]);
+const ALLOWED_RAW_FETCH = new Set(["src/client/api.ts", "src/client/telemetry.ts", "src/server/auth/session.ts"]);
 for (const file of walkTs(join(APP_ROOT, "src"))) {
   const rel = relative(APP_ROOT, file).replace(/\\/g, "/");
   if (ALLOWED_RAW_FETCH.has(rel)) continue;
