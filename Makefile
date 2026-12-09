@@ -140,9 +140,9 @@ contract-conformance:
 	uv run python common/contracts/conformance/export_strategy_definitions.py --check
 	uv run python common/contracts/conformance/export_confidence_bands.py --check
 
-# The one pre-PR command: static checks on the changed files, then the named tests.
+# The one pre-PR command: local.pre via SDK runner, then the named tests.
 check:
-	@tools/prepush.sh $(BASE)
+	uv run python -m infra2_sdk.delivery run local.pre
 	@if [ -n "$(strip $(FILES))" ]; then uv run pytest $(FILES); fi
 
 clean:

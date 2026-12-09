@@ -1,0 +1,192 @@
+"""Fast code, manifest, and conformance checks executed by ``infra2_sdk.delivery run``."""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+import yaml
+from infra2_sdk.config import EnvironmentManifest
+
+CONFORMANCE_SCRIPTS: tuple[str, ...] = (
+    "common/contracts/conformance/export_environment_contract.py",
+    "common/contracts/conformance/export_strategy_definitions.py",
+    "common/contracts/conformance/export_confidence_bands.py",
+)
+
+REVIEW_CHECKLIST = """
+== read the diff against these six (governance/reviews/pre-push-review.md) ==
+  1 fragile parsing      index/split/grep-head/regex that a rename or a flag breaks
+  2 names its contract    every new failure says WHICH property broke, not KeyError
+  3 stale prose           comments and docstrings that describe the old behaviour
+  4 injection / quoting   values reaching a shell, a URL or SQL
+  5 fail-open             || true, empty fallbacks, degraded paths that report success
+  6 blast radius          permissions, credentials, what a token can reach
+""".strip("\n")
+
+
+def _tool_bin(name: str) -> str:
+    candidate = Path(sys.executable).resolve().parent / name
+    return str(candidate) if candidate.is_file() else name
+
+
+def _run(label: str, argv: Sequence[str], *, cwd: Path) -> bool:
+    proc = subprocess.run(list(argv), cwd=cwd, capture_output=True, text=True, check=False)
+    if proc.returncode == 0:
+        print(f"  ok    {label}")
+        return True
+    print(f"  FAIL  {label}")
+    combined = "\n".join(part for part in (proc.stdout, proc.stderr) if part.strip())
+    for line in combined.splitlines()[-15:]:
+        print(f"        {line}")
+    return False
+
+
+def _git_lines(repo: Path, *args: str) -> list[str]:
+    proc = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        return []
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def collect_changed_files(repo: Path, base: str) -> list[str]:
+    """Return sorted existing paths modified against ``base``, staged, unstaged, or untracked."""
+    candidates: set[str] = set()
+    for git_args in (
+        ("diff", "--name-only", f"{base}...HEAD"),
+        ("diff", "--name-only"),
+        ("diff", "--cached", "--name-only"),
+        ("ls-files", "--others", "--exclude-standard"),
+    ):
+        candidates.update(_git_lines(repo, *git_args))
+    return sorted(rel for rel in candidates if (repo / rel).is_file())
+
+
+def run_diff_lint(repo: Path, *, base: str = "origin/main") -> int:
+    """Run fast syntax and lint checks across files changed relative to ``base``."""
+    verify = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", base],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if verify.returncode != 0:
+        print(f"diff-lint: no such ref {base}", file=sys.stderr)
+        return 2
+
+    changed = collect_changed_files(repo, base)
+    if not changed:
+        print(f"diff-lint: nothing changed against {base} -- skipping diff-scoped lint")
+        return 0
+
+    print(f"== changed vs {base} ({len(changed)} files) ==")
+    ok = True
+    py_files = [path for path in changed if path.endswith(".py")]
+    if py_files:
+        ok &= _run(
+            "ruff check (changed files)",
+            [_tool_bin("ruff"), "check", "--force-exclude", *py_files],
+            cwd=repo,
+        )
+
+    for path in changed:
+        if path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml")):
+            try:
+                yaml.safe_load((repo / path).read_text(encoding="utf-8"))
+                print(f"  ok    yaml parses: {path}")
+            except Exception as exc:  # noqa: BLE001
+                print(f"  FAIL  yaml parses: {path}\n        {exc}")
+                ok = False
+        if path.endswith(".sh"):
+            ok &= _run(f"bash -n: {path}", ["bash", "-n", path], cwd=repo)
+
+    print()
+    print(REVIEW_CHECKLIST)
+    return 0 if ok else 1
+
+
+def run_env_manifests(repo: Path) -> int:
+    """Validate service env manifests, web manifest offline, and runtime-hooks schema."""
+    ok = True
+    ok &= _run(
+        "env manifest: data-engine",
+        [
+            sys.executable,
+            "-m",
+            "infra2_sdk.config",
+            "check",
+            "data_engine.config:Settings",
+            "--source",
+            "apps/data-engine",
+            "--json",
+            "apps/data-engine/required-env.generated.json",
+        ],
+        cwd=repo,
+    )
+    ok &= _run(
+        "env manifest: llm-service",
+        [
+            sys.executable,
+            "-m",
+            "infra2_sdk.config",
+            "check",
+            "llm_service.config:Settings",
+            "--source",
+            "apps/llm-service",
+            "--json",
+            "apps/llm-service/required-env.generated.json",
+        ],
+        cwd=repo,
+    )
+    web_manifest = repo / "apps" / "app-web" / "required-env.manifest.json"
+    errs = EnvironmentManifest.from_file(web_manifest).validate_offline()
+    if errs:
+        print(f"  FAIL  env manifest: app-web ({errs})")
+        ok = False
+    else:
+        print("  ok    env manifest: app-web")
+    ok &= _run(
+        "runtime-hooks manifest",
+        [sys.executable, "-m", "infra2_sdk.delivery", "check-hooks", "runtime-hooks.manifest.json"],
+        cwd=repo,
+    )
+    return 0 if ok else 1
+
+
+def run_contract_conformance(repo: Path) -> int:
+    """Verify cross-language generated contracts stay synchronized with their schemas."""
+    ok = True
+    for script in CONFORMANCE_SCRIPTS:
+        ok &= _run(f"contract: {Path(script).stem}", [sys.executable, script, "--check"], cwd=repo)
+    return 0 if ok else 1
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    diff_p = sub.add_parser("diff-lint", help="Check changed Python, workflow YAML, and shell files.")
+    diff_p.add_argument("--base", default="origin/main")
+    diff_p.add_argument("--repo", type=Path, default=Path("."))
+
+    env_p = sub.add_parser("env-manifests", help="Validate generated env manifests and runtime hooks.")
+    env_p.add_argument("--repo", type=Path, default=Path("."))
+
+    conf_p = sub.add_parser("contract-conformance", help="Check contract conformance artifacts.")
+    conf_p.add_argument("--repo", type=Path, default=Path("."))
+
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    repo = args.repo.resolve()
+    if args.command == "diff-lint":
+        return run_diff_lint(repo, base=args.base)
+    if args.command == "env-manifests":
+        return run_env_manifests(repo)
+    return run_contract_conformance(repo)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
