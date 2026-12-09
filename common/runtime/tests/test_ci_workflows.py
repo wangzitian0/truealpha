@@ -78,6 +78,10 @@ def test_ci_python_shards_cover_all_tests_and_isolate_s3() -> None:
 
 
 EXPECTED_CELL_CHECKS = {
+    "local.pre": ["diff_lint", "env_manifests", "contract_conformance"],
+    "local.post": ["env_manifests", "contract_conformance", "ruff_lint", "mypy"],
+    "ci.pre": ["env_manifests", "contract_conformance", "ruff_lint", "mypy"],
+    "ci.post": ["env_manifests", "contract_conformance", "ruff_lint", "mypy"],
     "preview.operation": ["smoke"],
     "preview.post": ["walk_tree"],
     "staging.operation": ["smoke"],
@@ -161,7 +165,7 @@ def test_runtime_hooks_manifest_refuses_schema_2_and_shell_chains() -> None:
 
     with_chain = json.loads(json.dumps(raw))
     with_chain["checks"][0]["argv"] = ["sh", "-c", "first && second"]
-    assert _chained_checks(RuntimeHooksManifest.model_validate(with_chain)) == ["smoke"]
+    assert _chained_checks(RuntimeHooksManifest.model_validate(with_chain)) == [with_chain["checks"][0]["id"]]
 
     with_empty_checks = {**raw, "checks": []}
     with pytest.raises(ValueError, match="at least one check"):

@@ -3,6 +3,111 @@
   "service": "truealpha/app",
   "checks": [
     {
+      "id": "diff_lint",
+      "argv": [
+        ".venv/bin/python",
+        "-m",
+        "truealpha_tools.code_checks",
+        "diff-lint"
+      ],
+      "needs": [
+        "code"
+      ],
+      "writes": false,
+      "accepts_scale": false,
+      "timeout_seconds": 10,
+      "cells": {
+        "remove": {
+          "local.post": {
+            "reason": "Diff lint inspects local uncommitted changes before push only.",
+            "issue": "wangzitian0/truealpha#2041"
+          },
+          "ci.pre": {
+            "reason": "Full ruff_lint checks the entire repo on CI without requiring base git ref fetch.",
+            "issue": "wangzitian0/truealpha#2041"
+          },
+          "ci.post": {
+            "reason": "Diff lint runs before push in local.pre.",
+            "issue": "wangzitian0/truealpha#2041"
+          }
+        }
+      }
+    },
+    {
+      "id": "env_manifests",
+      "argv": [
+        ".venv/bin/python",
+        "-m",
+        "truealpha_tools.code_checks",
+        "env-manifests"
+      ],
+      "needs": [
+        "code"
+      ],
+      "writes": false,
+      "accepts_scale": false,
+      "timeout_seconds": 10
+    },
+    {
+      "id": "contract_conformance",
+      "argv": [
+        ".venv/bin/python",
+        "-m",
+        "truealpha_tools.code_checks",
+        "contract-conformance"
+      ],
+      "needs": [
+        "code"
+      ],
+      "writes": false,
+      "accepts_scale": false,
+      "timeout_seconds": 10
+    },
+    {
+      "id": "ruff_lint",
+      "argv": [
+        ".venv/bin/ruff",
+        "check",
+        "apps",
+        "common",
+        "scripts"
+      ],
+      "needs": [
+        "code"
+      ],
+      "writes": false,
+      "accepts_scale": false,
+      "timeout_seconds": 30,
+      "cells": {
+        "remove": {
+          "local.pre": {
+            "reason": "local.pre runs diff_lint to stay within its 30s budget.",
+            "issue": "wangzitian0/truealpha#2041"
+          }
+        }
+      }
+    },
+    {
+      "id": "mypy",
+      "argv": [
+        ".venv/bin/mypy"
+      ],
+      "needs": [
+        "code"
+      ],
+      "writes": false,
+      "accepts_scale": false,
+      "timeout_seconds": 120,
+      "cells": {
+        "remove": {
+          "local.pre": {
+            "reason": "Whole-repo mypy exceeds the 30s local.pre budget and runs in ci.pre.",
+            "issue": "wangzitian0/truealpha#2041"
+          }
+        }
+      }
+    },
+    {
       "id": "smoke",
       "argv": [
         "sh",
