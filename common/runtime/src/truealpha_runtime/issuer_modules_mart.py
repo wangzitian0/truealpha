@@ -150,6 +150,13 @@ _RESOLVE_BATCH_CANDIDATES_SQL = (
     f"select u.raw_q, ei.entity_id::text as entity_id, ei.legacy_id, ei.current_ticker, ei.cik, ei.lei, ei.listing_id "
     f"from unnest(%s::text[]) as u(raw_q) cross join lateral (select btrim(u.raw_q) as q) inp join mart.entity_identity ei on ({_IDENTITY_MATCH_SQL})"
 )
+_BASIC_INFO_BRIDGE_SQL = (
+    "select issuer_id, nullif(btrim(cik), '') as cik, nullif(upper(btrim(primary_ticker)), '') as primary_ticker "
+    "from mart.issuer_basic_info "
+    "where issuer_id = any(%s::text[]) "
+    "or (cardinality(%s::text[]) > 0 and cik = any(%s::text[])) "
+    "or (cardinality(%s::text[]) > 0 and upper(btrim(primary_ticker)) = any(%s::text[]))"
+)
 ENTITY_DISPLAY_SQL = (
     "select ei.entity_id::text as issuer_id, "
     "coalesce("
@@ -294,6 +301,40 @@ def _append_resolved_candidates(target: list[str], row: dict[str, Any]) -> None:
         target.append(f"issuer:lei:{v}")
 
 
+def _extract_bridge_lookups(candidates: list[str]) -> tuple[list[str], list[str]]:
+    ciks: list[str] = []
+    tickers: list[str] = []
+    for raw in candidates:
+        clean = str(raw).strip()
+        if not clean:
+            continue
+        parts = clean.lower().split(":")
+        if len(parts) >= 2 and parts[-2] == "cik" and parts[-1].isdigit():
+            val = parts[-1].zfill(10)
+            if val not in ciks:
+                ciks.append(val)
+        elif clean.isdigit() and len(clean) == 10:
+            if clean not in ciks:
+                ciks.append(clean)
+        elif ":" not in clean:
+            up = clean.upper()
+            if up not in tickers:
+                tickers.append(up)
+    return ciks, tickers
+
+
+def _collect_bridge_terms(rows: list[dict[str, Any]], target: list[str]) -> list[str]:
+    bridge_terms: list[str] = []
+    for row in rows:
+        for col in ("issuer_id", "cik", "primary_ticker"):
+            raw = row.get(col)
+            if isinstance(raw, str) and (clean := raw.strip()) and clean not in target:
+                target.append(clean)
+                if clean not in bridge_terms:
+                    bridge_terms.append(clean)
+    return bridge_terms
+
+
 def resolve_issuer_identity_from_cursor(cur: Any, issuer_id: str) -> tuple[list[str], dict[str, str]]:
     """Resolve candidate identifiers and ``entity_id -> legacy_id`` mapping on an open cursor."""
     clean = issuer_id.strip()
@@ -310,6 +351,26 @@ def resolve_issuer_identity_from_cursor(cur: Any, issuer_id: str) -> tuple[list[
             leg = row.get("legacy_id")
             if isinstance(eid, str) and eid and isinstance(leg, str) and leg:
                 legacy_by_entity.setdefault(eid, leg)
+        try:
+            cur.execute("savepoint _issuer_bi_sp")
+            ciks, tickers = _extract_bridge_lookups(out)
+            cur.execute(_BASIC_INFO_BRIDGE_SQL, (out, ciks, ciks, tickers, tickers))
+            bridge_terms = _collect_bridge_terms(cur.fetchall(), out)
+            if bridge_terms:
+                cur.execute(_RESOLVE_BATCH_CANDIDATES_SQL, (bridge_terms,))
+                for row in cur.fetchall():
+                    _append_resolved_candidates(out, row)
+                    eid = row.get("entity_id")
+                    leg = row.get("legacy_id")
+                    if isinstance(eid, str) and eid and isinstance(leg, str) and leg:
+                        legacy_by_entity.setdefault(eid, leg)
+            cur.execute("release savepoint _issuer_bi_sp")
+        except psycopg.Error:
+            try:
+                cur.execute("rollback to savepoint _issuer_bi_sp")
+                cur.execute("release savepoint _issuer_bi_sp")
+            except psycopg.Error:
+                pass
         cur.execute("release savepoint _issuer_cand_sp")
     except psycopg.Error:
         try:
@@ -334,6 +395,37 @@ def resolve_issuer_id_candidates_batch(
     for row in _query_rows(database_url, _RESOLVE_BATCH_CANDIDATES_SQL, (list(by_input),)):
         if (target := by_input.get(str(row.get("raw_q") or ""))) is not None:
             _append_resolved_candidates(target, row)
+    all_cands: list[str] = []
+    for vals in by_input.values():
+        for v in vals:
+            if v not in all_cands:
+                all_cands.append(v)
+    all_ciks, all_tickers = _extract_bridge_lookups(all_cands)
+    try:
+        bi_rows = _query_rows(
+            database_url, _BASIC_INFO_BRIDGE_SQL, (all_cands, all_ciks, all_ciks, all_tickers, all_tickers)
+        )
+    except psycopg.ProgrammingError:
+        bi_rows = []
+    if bi_rows:
+        bridge_to_buckets: dict[str, list[list[str]]] = {}
+        for vals in by_input.values():
+            val_set = set(vals)
+            b_ciks, b_tickers = _extract_bridge_lookups(vals)
+            cik_set, ticker_set = set(b_ciks), set(b_tickers)
+            matched_rows = [
+                row
+                for row in bi_rows
+                if row.get("issuer_id") in val_set
+                or (row.get("cik") in cik_set)
+                or (row.get("primary_ticker") in ticker_set)
+            ]
+            for term in _collect_bridge_terms(matched_rows, vals):
+                bridge_to_buckets.setdefault(term, []).append(vals)
+        if bridge_to_buckets:
+            for row in _query_rows(database_url, _RESOLVE_BATCH_CANDIDATES_SQL, (list(bridge_to_buckets),)):
+                for target in bridge_to_buckets.get(str(row.get("raw_q") or ""), ()):
+                    _append_resolved_candidates(target, row)
     return {raw: tuple(vals) for raw, vals in by_input.items()}
 
 

@@ -1428,3 +1428,47 @@ def test_get_datahub_stats_degrades_and_uses_stale_cache_on_query_timeout(
         assert partial.sources and partial.sources[0]["source"] == "sec"
     finally:
         admin_service._clear_datahub_stats_cache()
+
+
+def test_fetch_issuer_display_map_prefers_populated_row_over_nameless_uuid_row() -> None:
+    from llm_service.services import entities_service
+
+    class _FakeCur:
+        def execute(self, _sql: str, _params: Any = None) -> None:
+            pass
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            # Nameless CIK row returned before populated LEI+ticker row
+            return [
+                {
+                    "issuer_id": "ded21770-989c-5e92-9e15-e3dfac0e35a1",
+                    "ticker": None,
+                    "display_name": None,
+                    "legacy_id": "issuer:cik:0000019617",
+                    "cik": "0000019617",
+                    "lei": None,
+                },
+                {
+                    "issuer_id": "d2efd84f-e4c7-5d78-83c7-73f4e74e3047",
+                    "ticker": "JPM",
+                    "display_name": "JPMorgan Chase & Co.",
+                    "legacy_id": "issuer:lei:8I5DZWZKVSZI1NUHU748",
+                    "cik": None,
+                    "lei": "8I5DZWZKVSZI1NUHU748",
+                },
+            ]
+
+    cands = [
+        "issuer:cik:0000019617",
+        "ded21770-989c-5e92-9e15-e3dfac0e35a1",
+        "d2efd84f-e4c7-5d78-83c7-73f4e74e3047",
+        "issuer:lei:8I5DZWZKVSZI1NUHU748",
+    ]
+    dmap = entities_service._fetch_issuer_display_map_from_cursor(
+        _FakeCur(),
+        "issuer:cik:0000019617",
+        cands,
+        {"d2efd84f-e4c7-5d78-83c7-73f4e74e3047": "issuer:lei:8I5DZWZKVSZI1NUHU748"},
+    )
+    assert dmap["issuer:cik:0000019617"].label == "JPM · JPMorgan Chase & Co."
+    assert dmap["issuer:lei:8I5DZWZKVSZI1NUHU748"].label == "JPM · JPMorgan Chase & Co."
