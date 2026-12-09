@@ -78,17 +78,16 @@ def _stub_no_db_when_unarmed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_health(monkeypatch: pytest.MonkeyPatch):
-    _stub_no_db_when_unarmed(monkeypatch)
+    def _offline(*_a: object, **_k: object) -> object:
+        raise psycopg.OperationalError("database unavailable")
+
+    monkeypatch.setattr(psycopg, "connect", _offline)
     monkeypatch.setattr(main.settings, "s3_endpoint", "")
     resp = TestClient(app).get("/health")
     assert resp.status_code == 200
     payload = resp.json()
-    # With a migrated but empty database (CI) the pointer view exists and reports no
-    # head; with no database at all the read fails closed to "unknown". Both are honest
-    # answers to "which pointers advanced"; a value that is neither is the bug.
-    assert payload.pop("governed_pointers") in ([], "unknown")
-    # #876: same two honest answers for the nightly verdicts.
-    assert payload.pop("nightly_verdicts") in ([], "unknown")
+    assert payload.pop("governed_pointers") == "unknown"
+    assert payload.pop("nightly_verdicts") == "unknown"
     checks = payload.pop("checks")
     assert set(checks) == {"database", "graph_store", "object_storage"}
     for name in ("database", "graph_store", "object_storage"):
