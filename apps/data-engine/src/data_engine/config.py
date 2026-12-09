@@ -57,6 +57,8 @@ class Settings(RuntimeSettings):
     otel_exporter_otlp_endpoint: str = _f("", "otel", empty_ok=True)
     otel_service_name: str = _f("truealpha", "otel")
     otel_resource_attributes: str = _f("", "otel", empty_ok=True)
+    infra_service_id: str = _f("", "runtime", empty_ok=True)
+    service_version: str = _f("", "runtime", empty_ok=True)
 
 
 settings = Settings()

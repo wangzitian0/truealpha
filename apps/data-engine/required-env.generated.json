@@ -340,6 +340,26 @@
       "has_default": true,
       "required": false,
       "sensitive": false
+    },
+    {
+      "description": "",
+      "empty_ok": true,
+      "env": "INFRA_SERVICE_ID",
+      "field": "infra_service_id",
+      "group": "runtime",
+      "has_default": true,
+      "required": false,
+      "sensitive": false
+    },
+    {
+      "description": "",
+      "empty_ok": true,
+      "env": "SERVICE_VERSION",
+      "field": "service_version",
+      "group": "runtime",
+      "has_default": true,
+      "required": false,
+      "sensitive": false
     }
   ],
   "source": "apps/data-engine"

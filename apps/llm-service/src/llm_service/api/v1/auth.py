@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from infra2_sdk.telemetry import track_event
 
 from llm_service.api.v1._deps import get_optional_principal
 from llm_service.config import settings
@@ -47,6 +48,11 @@ def login(payload: LoginRequest, request: Request, response: Response) -> LoginR
         secure=is_secure_cookie(),
         path="/",
         max_age=settings.access_token_expire_minutes * 60,
+    )
+    track_event(
+        "auth_login",
+        {"principal_kind": principal.principal_kind},
+        profile_id=principal.principal_id,
     )
     return LoginResponse(
         ok=True,

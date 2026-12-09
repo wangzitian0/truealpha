@@ -252,6 +252,56 @@
       "sensitive": false
     },
     {
+      "description": "",
+      "empty_ok": true,
+      "env": "INFRA_SERVICE_ID",
+      "field": "infra_service_id",
+      "group": "runtime",
+      "has_default": true,
+      "required": false,
+      "sensitive": false
+    },
+    {
+      "description": "",
+      "empty_ok": true,
+      "env": "SERVICE_VERSION",
+      "field": "service_version",
+      "group": "runtime",
+      "has_default": true,
+      "required": false,
+      "sensitive": false
+    },
+    {
+      "description": "",
+      "empty_ok": true,
+      "env": "OPENPANEL_CLIENT_ID",
+      "field": "openpanel_client_id",
+      "group": "telemetry",
+      "has_default": true,
+      "required": false,
+      "sensitive": false
+    },
+    {
+      "description": "",
+      "empty_ok": true,
+      "env": "OPENPANEL_API_URL",
+      "field": "openpanel_api_url",
+      "group": "telemetry",
+      "has_default": true,
+      "required": false,
+      "sensitive": false
+    },
+    {
+      "description": "",
+      "empty_ok": true,
+      "env": "OPENPANEL_ENVIRONMENT",
+      "field": "openpanel_environment",
+      "group": "telemetry",
+      "has_default": true,
+      "required": false,
+      "sensitive": false
+    },
+    {
       "description": "External reverse-proxy path prefix mounted in front of backend endpoints (Q09)",
       "empty_ok": false,
       "env": "ROUTED_PREFIX",

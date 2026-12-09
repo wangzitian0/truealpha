@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { AppChrome } from "@/components/app-chrome";
+import { BrowserTelemetry } from "@/components/browser-telemetry";
 import { HydrationMarker } from "@/components/hydration-marker";
 import "./globals.css";
 
@@ -17,6 +18,13 @@ export default function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
+  // Read dynamically at request time so Next.js 16 never inlines NEXT_PUBLIC_* during build.
+  const env = process.env;
+  const openpanelEnvironment = env["OPENPANEL_ENVIRONMENT"] ?? env["ENVIRONMENT"] ?? "dev";
+  const otelEnvironment =
+    env["NEXT_PUBLIC_DEPLOYMENT_ENVIRONMENT"] ?? env["ENVIRONMENT"] ?? "dev";
+  const gitSha = env["NEXT_PUBLIC_GIT_SHA"] ?? env["GIT_COMMIT_SHA"] ?? "unknown";
+  const serviceName = env["OTEL_SERVICE_NAME"] ?? "truealpha-app-web";
   return (
     <html lang="en">
       <body className="bg-background text-foreground antialiased min-h-screen flex flex-col">
@@ -36,6 +44,16 @@ export default function RootLayout({
         <main className="grow max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 w-full">
           {children}
         </main>
+        <BrowserTelemetry
+          openpanelClientId={env["OPENPANEL_CLIENT_ID"] ?? ""}
+          openpanelApiUrl={env["OPENPANEL_API_URL"] ?? ""}
+          openpanelScriptUrl={env["OPENPANEL_SCRIPT_URL"] ?? ""}
+          openpanelEnvironment={openpanelEnvironment}
+          otelEndpoint={env["NEXT_PUBLIC_OTEL_EXPORTER_OTLP_ENDPOINT"] ?? ""}
+          otelEnvironment={otelEnvironment}
+          gitSha={gitSha}
+          serviceName={serviceName}
+        />
         <HydrationMarker />
       </body>
     </html>

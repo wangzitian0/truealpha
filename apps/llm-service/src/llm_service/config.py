@@ -85,6 +85,11 @@ class Settings(RuntimeSettings):
     otel_exporter_otlp_endpoint: str = _schema_field("", "otel", empty_ok=True)
     otel_service_name: str = _schema_field("truealpha-llm-service", "otel")
     otel_resource_attributes: str = _schema_field("", "otel", empty_ok=True)
+    infra_service_id: str = _schema_field("", "runtime", empty_ok=True)
+    service_version: str = _schema_field("", "runtime", empty_ok=True)
+    openpanel_client_id: str = _schema_field("", "telemetry", empty_ok=True)
+    openpanel_api_url: str = _schema_field("", "telemetry", empty_ok=True)
+    openpanel_environment: str = _schema_field("", "telemetry", empty_ok=True)
     routed_prefix: str = Field(
         default="/api",
         description="External reverse-proxy path prefix mounted in front of backend endpoints (Q09)",
