@@ -14,8 +14,8 @@ from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
-import httpx
 import psycopg
+from infra2_sdk.http import create_http_client
 from truealpha_contracts.calendar import (
     xnys_session_close_utc,
 )
@@ -129,7 +129,9 @@ class TwelveDataClient:
 
     def _default_transport(self, url: str) -> tuple[int, bytes]:
         identity = self._time_series_identity(url)
-        with httpx.Client(headers={"User-Agent": "TrueAlpha-DataEngine/1.0"}, timeout=30.0) as client:
+        with create_http_client(
+            headers={"User-Agent": "TrueAlpha-DataEngine/1.0"}, timeout=30.0, max_attempts=1
+        ) as client:
             response = gateway.http_get(
                 client, TWELVE_DATA_SEAT, "time_series", url, identity=identity, caller=self.caller
             )
@@ -155,7 +157,7 @@ class TwelveDataClient:
         use_shared_client = self.transport_fn == self._default_transport
         identity = self._time_series_identity(url) if use_shared_client else None
         client_cm = (
-            httpx.Client(headers={"User-Agent": "TrueAlpha-DataEngine/1.0"}, timeout=30.0)
+            create_http_client(headers={"User-Agent": "TrueAlpha-DataEngine/1.0"}, timeout=30.0, max_attempts=1)
             if use_shared_client
             else nullcontext(None)
         )

@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
+from infra2_sdk.storage import S3
 from pydantic import BaseModel, Field
 from truealpha_contracts.common import require_stable_and_immutable
 from truealpha_runtime.access import AccessContext
@@ -181,12 +182,12 @@ class LibraryReportResponse(BaseModel):
     markdown: str | None = None
 
 
-_s3_client_lock = threading.Lock()
-_s3_client_cache: tuple[tuple[Any, ...], Any] | None = None
+_s3_lock = threading.Lock()
+_s3_settings_cache: tuple[tuple[Any, ...], S3] | None = None
 
 
 def _s3_client() -> Any:
-    global _s3_client_cache
+    global _s3_settings_cache
     key = (
         settings.s3_endpoint,
         settings.s3_bucket,
@@ -195,12 +196,11 @@ def _s3_client() -> Any:
         settings.s3_region,
         settings.s3_connect_timeout_seconds,
     )
-    with _s3_client_lock:
-        if _s3_client_cache is not None and _s3_client_cache[0] == key:
-            return _s3_client_cache[1]
-        client = settings.to_s3_settings().client()
-        _s3_client_cache = (key, client)
-        return client
+    with _s3_lock:
+        if _s3_settings_cache is None or _s3_settings_cache[0] != key:
+            _s3_settings_cache = (key, settings.to_s3_settings())
+        s3_cfg = _s3_settings_cache[1]
+    return s3_cfg.client()
 
 
 def _put_s3_bytes(principal_id: str, data: bytes, content_type: str) -> tuple[str, str, int]:

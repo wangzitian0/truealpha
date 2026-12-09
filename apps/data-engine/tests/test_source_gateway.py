@@ -20,6 +20,7 @@ from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 from data_engine.datahub.fetch_key import FetchKey
 from data_engine.sources import gateway
@@ -221,7 +222,7 @@ def test_yahoo_chart_fetch_is_one_yahoo_row(call_ledger, monkeypatch) -> None:
     from data_engine.sources import yahoo
 
     body = b'{"chart": {"result": []}}'
-    monkeypatch.setattr(yahoo.httpx, "Client", lambda **kwargs: _Client(_Response(body)))
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: _Client(_Response(body)))
     yahoo.fetch_daily_bars("AAPL", end=date(2026, 9, 1))
 
     (row,) = call_ledger
@@ -235,7 +236,7 @@ def test_twelve_data_no_end_of_day_is_a_failed_twelvedata_row_with_the_key_redac
     from data_engine.datahub.capture_core import twelve_data_origin as origin
 
     body = json.dumps({"code": 400, "message": "No data is available on the specified dates"}).encode()
-    monkeypatch.setattr(origin.httpx, "Client", lambda **kwargs: _Client(_Response(body, 400)))
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: _Client(_Response(body, 400)))
     fetcher = origin.TwelveDataQuoteFetcher("s3cret-key")
     assert fetcher._get(origin._EOD_URL, {"symbol": "AAPL", "date": "2026-08-29"}) == body
 
@@ -309,7 +310,7 @@ def test_universe_plane_edgar_fetch_is_one_sec_row(call_ledger, monkeypatch) -> 
     from data_engine.datahub.capture_core import universe_plane
 
     body = b"<feed><entry></entry></feed>"
-    monkeypatch.setattr(universe_plane.httpx, "Client", lambda **kwargs: _Client(_Response(body, 200)))
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: _Client(_Response(body, 200)))
     status, returned = universe_plane._get(
         "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&ticker=AAPL&type=10-K&output=atom&count=10",
         headers={"User-Agent": "Test/1.0", "Accept": "application/atom+xml"},
@@ -376,7 +377,11 @@ _SCANNED = (SRC, Path(__file__).resolve().parents[1] / "scripts")
 _HTTP_VERBS = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "request", "stream", "send"})
 #: What builds an HTTP client. A name bound to one of these (or annotated as one) is a client name.
 _CLIENT_TYPES = frozenset({"httpx.Client", "httpx.AsyncClient"})
-_CLIENT_FACTORIES = _CLIENT_TYPES | {"data_engine.sources.sec.client"}
+_CLIENT_FACTORIES = _CLIENT_TYPES | {
+    "data_engine.sources.sec.client",
+    "infra2_sdk.http.create_http_client",
+    "infra2_sdk.http.create_async_http_client",
+}
 #: Calls that take the key of the resource as the keyword `identity` (#1521 step 2).
 _IDENTITY_FUNCTIONS = frozenset(
     {"data_engine.sources.gateway." + name for name in ("record_call", "http_get", "http_post")}
@@ -560,6 +565,16 @@ _MUTATIONS = [
         "datahub/x.py",
         "from data_engine.sources.sec import client as sec_client\nwith sec_client() as http:\n    http.get('u')\n",
         "http.get(...) leaves",
+    ),
+    (
+        "datahub/x.py",
+        "from infra2_sdk.http import create_http_client\nwith create_http_client() as http:\n    http.get('https://v.example')\n",
+        "http.get(...) leaves",
+    ),
+    (
+        "datahub/x.py",
+        "from infra2_sdk.http import create_async_http_client\nclient = create_async_http_client()\nclient.post('https://v.example')\n",
+        "client.post(...) leaves",
     ),
     ("datahub/x.py", "import moomoo\nmoomoo.OpenQuoteContext(host='h', port=1)\n", "OpenQuoteContext(...) leaves"),
     (
@@ -850,7 +865,7 @@ def test_a_call_past_the_budget_is_refused_before_anything_is_sent(call_ledger, 
 
     call_ledger.extend(_seat_rows("yahoo", 2))
     client = _Client()  # nothing queued: a request that got through would fail differently
-    monkeypatch.setattr(yahoo.httpx, "Client", lambda **kwargs: client)
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client)
     refused: list[gateway.CapacityExceeded] = []
     gate = _gate(call_ledger, gateway.SourceCapacity("yahoo", 1.0, 100, 2))
     with gateway.on_capacity_refusal(refused.append), gateway.capacity_scope(gate):
@@ -866,7 +881,7 @@ def test_outside_a_capacity_scope_a_call_is_recorded_not_gated(call_ledger, monk
     from data_engine.sources import yahoo
 
     call_ledger.extend(_seat_rows("yahoo", 5000, at=datetime.now(UTC)))
-    monkeypatch.setattr(yahoo.httpx, "Client", lambda **kwargs: _Client(_Response(b'{"chart": {"result": []}}')))
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: _Client(_Response(b'{"chart": {"result": []}}')))
     assert yahoo.fetch_daily_bars("AAPL", end=date(2026, 9, 15)) == []
     assert len(call_ledger) == 5001
 
@@ -1239,7 +1254,7 @@ def test_universe_plane_openfigi_batches_retries_429_via_openfigi_map_jobs(call_
 
     answer = json.dumps([{"data": [{"ticker": "AAPL", "shareClassFIGI": "BBG000B9XRY4"}]}]).encode()
     client = _Client(_Response(b"", 429), _Response(answer))
-    monkeypatch.setattr(universe_plane.httpx, "Client", lambda **kwargs: client)
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client)
     real_map_jobs = openfigi.map_jobs
     monkeypatch.setattr(
         openfigi,

@@ -13,6 +13,7 @@ from collections.abc import Callable, Sequence
 from functools import partial
 
 import httpx
+from infra2_sdk.http import create_http_client
 
 HttpGet = Callable[[str], tuple[int, str]]
 HttpRequest = Callable[[str, str, dict[str, str], bytes | None], tuple[int, dict[str, str], str]]
@@ -48,7 +49,7 @@ def hard_end_seconds(retry_timeout_seconds: float) -> float:
 def _fetch_one(url: str, timeout: float) -> tuple[int, str, str]:
     """Send one GET and follow no redirect. Return (status, Location header, body)."""
     headers = {"Accept": "application/json, text/html", "User-Agent": "truealpha-ops-audit/1.0"}
-    with httpx.Client(follow_redirects=False, timeout=timeout) as client:
+    with create_http_client(follow_redirects=False, timeout=timeout, max_attempts=1) as client:
         resp = client.get(url, headers=headers)
     return int(resp.status_code), resp.headers.get("location") or "", resp.content.decode("utf-8", errors="replace")
 
@@ -124,7 +125,7 @@ def default_http_request(
             return 0, {}, "no time left before the hard end of the check"
         req_headers = {"User-Agent": "truealpha-ops-audit/1.0", **headers}
         try:
-            with httpx.Client(follow_redirects=False, timeout=left) as client:
+            with create_http_client(follow_redirects=False, timeout=left, max_attempts=1) as client:
                 resp = client.request(method, url, headers=req_headers, content=body)
             return int(resp.status_code), _collect_headers(resp.headers), resp.content.decode("utf-8", errors="replace")
         except (httpx.HTTPError, OSError) as exc:
@@ -232,6 +233,12 @@ def _probe_health_once(health_url: str, expected: str, getter: HttpGet) -> list[
         return [f"{health_url} returned invalid JSON: {exc}"]
     if not isinstance(payload, dict):
         return [f"{health_url} did not return a JSON object"]
+
+    health_status = payload.get("status")
+    if health_status is not None and health_status != "healthy":
+        reasons = payload.get("reasons")
+        suffix = f" ({reasons!r})" if reasons else ""
+        problems.append(f"{health_url} reported status={health_status!r}{suffix}")
 
     if expected and expected != "local":
         candidates = [

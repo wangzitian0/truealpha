@@ -34,7 +34,14 @@ def test_system_probes_and_openapi_surface(monkeypatch: pytest.MonkeyPatch) -> N
     assert "/livez" not in paths
     assert "/readyz" not in paths
 
+    import psycopg
+
     monkeypatch.setattr(main_mod, "_data_engine_facts", lambda: ("unknown", "unknown", "unknown", "unknown"))
+    monkeypatch.setattr(
+        psycopg,
+        "connect",
+        lambda *_a, **_k: (_ for _ in ()).throw(psycopg.OperationalError("no database in contract test")),
+    )
     client = TestClient(app)
     assert client.get("/health").status_code == 200
     assert client.get("/livez").status_code == 404

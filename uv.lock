@@ -1004,8 +1004,8 @@ wheels = [
 
 [[package]]
 name = "infra2-sdk"
-version = "4.15.5"
-source = { url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.15.5/infra2_sdk-4.15.5-py3-none-any.whl" }
+version = "4.15.10"
+source = { url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.15.10/infra2_sdk-4.15.10-py3-none-any.whl" }
 dependencies = [
     { name = "opentelemetry-api" },
     { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
@@ -1013,7 +1013,7 @@ dependencies = [
     { name = "pyyaml" },
 ]
 wheels = [
-    { url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.15.5/infra2_sdk-4.15.5-py3-none-any.whl", hash = "sha256:b742eb8db9b2a9ca47ecb35468a12c9c5a98b94b2fa263c429ac1b81ea2f09d6" },
+    { url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.15.10/infra2_sdk-4.15.10-py3-none-any.whl", hash = "sha256:a778061353f9f23f5dd5b02e482dde94d42bc22b6bda7bb942060884fa5f665d" },
 ]
 
 [package.optional-dependencies]
@@ -3455,7 +3455,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.27.0" },
-    { name = "infra2-sdk", extras = ["http", "telemetry", "llm", "postgres", "s3", "fastapi"], url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.15.5/infra2_sdk-4.15.5-py3-none-any.whl" },
+    { name = "infra2-sdk", extras = ["http", "telemetry", "llm", "postgres", "s3", "fastapi"], url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.15.10/infra2_sdk-4.15.10-py3-none-any.whl" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2.0" },
     { name = "psycopg-pool", specifier = ">=3.2.0" },
     { name = "pydantic-settings", specifier = ">=2.2.0" },

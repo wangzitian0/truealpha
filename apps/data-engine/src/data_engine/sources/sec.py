@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 import httpx
+from infra2_sdk.http import create_http_client
 
 from data_engine.config import settings
 from data_engine.datahub.fetch_key import FetchKey
@@ -61,7 +62,7 @@ def client(user_agent: str | None = None, *, timeout: float = 30.0) -> httpx.Cli
     ua = settings.sec_user_agent if user_agent is None else user_agent
     if not ua:
         raise RuntimeError("Set SEC_USER_AGENT (must include a contact email) — see .env.example")
-    return httpx.Client(headers={"User-Agent": ua}, timeout=timeout, follow_redirects=True)
+    return create_http_client(headers={"User-Agent": ua}, timeout=timeout, follow_redirects=True, max_attempts=1)
 
 
 def _get(
