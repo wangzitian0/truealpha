@@ -73,6 +73,7 @@
   "apps/llm-service/tests/test_service_import_dag.py": 0.1,
   "apps/llm-service/tests/test_telemetry.py": 9.91,
   "apps/llm-service/tests/test_url_hub_census.py": 0.1,
+  "apps/llm-service/tests/test_walk_accounts.py": 1.0,
   "apps/llm-service/tests/test_wave4_cards_and_backtest_trigger.py": 0.01,
   "common/contracts/tests/test_calendar.py": 0.0,
   "common/contracts/tests/test_confidence.py": 0.0,
