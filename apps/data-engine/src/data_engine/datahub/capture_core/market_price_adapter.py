@@ -357,7 +357,7 @@ def build_route(
     origins = [origin for origin in (td_origin, moomoo_kline_origin()) if origin is not None]
     base_fetcher: MarketPriceFetcher = yahoo_quote_fetcher
     conn = getattr(context, "connection", None)
-    if conn is not None and hasattr(conn, "cursor") and not uses_twelve_data(getattr(context, "universe_id", None)):
+    if conn is not None and hasattr(conn, "cursor"):
         from data_engine.datahub.market_prices import ingest_yahoo_daily_series
 
         def _yahoo_with_series(symbol: str, cutoff: date) -> MarketPriceQuote | None:
