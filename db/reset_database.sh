@@ -21,7 +21,7 @@
 #   TRUEALPHA_ALLOW_REMOTE_RESET=1           the only way to point this at a host that is
 #                                            not the loopback or a local socket. What
 #                                            counts as local is decided by
-#                                            db/local_target.sh, which tools/schema_drift.py
+#                                            db/local_target.sh, which truealpha_tools.schema_drift
 #                                            also runs — one list, two callers, separate
 #                                            overrides, because authorising a scratch
 #                                            database beside staging is not the same
@@ -39,7 +39,7 @@ if [ -z "$target_url" ]; then
 fi
 
 # Split the URI and classify the host through db/local_target.sh — the one place that
-# answers "is this server local", shared with tools/schema_drift.py, which creates a
+# answers "is this server local", shared with truealpha_tools.schema_drift, which creates a
 # database on the same server and therefore needs the same answer (#990 review). The DSN
 # goes over stdin, not argv, because it carries a password.
 parsed="$(printf '%s' "$target_url" | sh "$script_dir/local_target.sh")" || {

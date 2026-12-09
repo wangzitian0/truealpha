@@ -1,15 +1,9 @@
 #!/bin/sh
 set -eu
 
-# Tests set SECRETS_ENV_FILE. A deployment never sets it, so the default is the Vault mount.
+# Tests set SECRETS_ENV_FILE; infra2 x-vault already renders /secrets/.env before exec.
 secrets_file="${SECRETS_ENV_FILE:-/secrets/.env}"
-max_wait=60
-waited=0
-while [ ! -s "$secrets_file" ] && [ "$waited" -lt "$max_wait" ]; do
-  sleep 2
-  waited=$((waited + 2))
-done
-[ -s "$secrets_file" ] || { echo "FATAL: Vault secrets were not rendered after ${max_wait}s"; exit 1; }
+[ -s "$secrets_file" ] || { echo "FATAL: Vault secrets file missing or empty ($secrets_file)"; exit 1; }
 
 set -a
 # shellcheck source=/dev/null

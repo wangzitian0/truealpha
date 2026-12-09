@@ -6,7 +6,7 @@
 # database they were pointed at:
 #
 #   * db/reset_database.sh drops and recreates the target, and
-#   * tools/schema_drift.py creates a reference database beside the target and
+#   * common/runtime/src/truealpha_tools/schema_drift.py creates a reference database beside the target and
 #     force-drops it again once it has diffed the two catalogs.
 #
 # Both must refuse a host that is not this machine unless the operator says so out loud,

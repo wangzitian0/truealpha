@@ -61,7 +61,7 @@ class LogoutResponse(BaseModel):
 
 
 class LoginRateLimiter:
-    """Per-key sliding-window attempt limiter backed by `infra2_sdk.service.RateLimitWindow`."""
+    """Per-key sliding-window attempt limiter backed by `infra2_sdk.http.RateLimitWindow`."""
 
     def __init__(
         self,

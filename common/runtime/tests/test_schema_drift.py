@@ -1,6 +1,6 @@
 """The drift check has to go red, so here it is going red (#984).
 
-`tools/schema_drift.py` exists because nothing compared a live database against the
+`truealpha_tools.schema_drift` exists because nothing compared a live database against the
 declared chain, and a cache that cannot tell it is stale is not a cache. A check only
 ever seen green is the same thing one step later, so every test below that asserts
 "clean" has a sibling that deliberately breaks the schema and asserts the check names
@@ -192,7 +192,7 @@ def test_the_reset_turns_the_drift_check_from_red_to_green(clone: str, reference
     apply_migration_chain(clone, check=False)
     assert drift.compare(clone, reference)[0], (
         "replaying the chain repaired a superseded relation — if that is now true, the "
-        "Makefile, db/apply_migrations.sh and tools/schema_drift.py all say otherwise"
+        "Makefile, db/apply_migrations.sh and truealpha_tools.schema_drift all say otherwise"
     )
 
     completed = subprocess.run(

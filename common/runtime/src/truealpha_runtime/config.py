@@ -14,7 +14,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _S3_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
 
 DEFAULT_DATABASE_URL = "postgresql://postgres:postgres@localhost:55432/truealpha"
-POSTGRES_PROVIDED_BY = "truealpha/postgres:POSTGRES_PASSWORD"
 _DEPLOYED_TIERS = frozenset(
     {
         EnvironmentTier.PREVIEW,
@@ -28,22 +27,18 @@ def is_deployed_tier(tier: EnvironmentTier) -> bool:
     return tier in _DEPLOYED_TIERS
 
 
-def _schema_field(default: Any, source: str, group: str, **kw: Any) -> Any:
-    meta_keys = ("injected", "empty_ok", "sensitive", "scope", "composed_from", "provided_by")
-    extra: dict[str, Any] = {"source": source, "group": group, **{k: kw.pop(k) for k in meta_keys if k in kw}}
+def _schema_field(default: Any, group: str, **kw: Any) -> Any:
+    meta_keys = ("empty_ok", "sensitive")
+    extra: dict[str, Any] = {"group": group, **{k: kw.pop(k) for k in meta_keys if k in kw}}
     return Field(default=default, json_schema_extra=extra, **kw)
 
 
-def database_url_field(*, composed_from: str | None = None) -> Any:
-    kw = {"composed_from": composed_from} if composed_from is not None else {}
+def database_url_field() -> Any:
     return _schema_field(
         DEFAULT_DATABASE_URL,
-        "runtime",
         "postgres",
         sensitive=True,
         empty_ok=True,
-        provided_by=POSTGRES_PROVIDED_BY,
-        **kw,
     )
 
 
@@ -62,10 +57,10 @@ class CoreRuntimeSettings(BaseSettings):
         env_ignore_empty=True,
     )
 
-    environment: str = _schema_field("dev", "code", "runtime", injected=True)
-    git_commit_sha: str = _schema_field("unknown", "release", "runtime")
+    environment: str = _schema_field("dev", "runtime")
+    git_commit_sha: str = _schema_field("unknown", "runtime")
     database_url: str = database_url_field()
-    database_connect_timeout_seconds: int = _schema_field(5, "code", "postgres", ge=1, le=60)
+    database_connect_timeout_seconds: int = _schema_field(5, "postgres", ge=1, le=60)
 
     @field_validator("database_url")
     @classmethod
@@ -86,13 +81,13 @@ class CoreRuntimeSettings(BaseSettings):
 
 
 class RuntimeSettings(CoreRuntimeSettings):
-    s3_endpoint: str | None = _schema_field(None, "code", "s3", injected=True)
-    s3_access_key: str = _schema_field("", "runtime", "s3", empty_ok=True, sensitive=True)
-    s3_secret_key: SecretStr = _schema_field(SecretStr(""), "runtime", "s3", empty_ok=True)
-    s3_bucket: str = _schema_field("truealpha-raw", "code", "s3")
-    s3_region: str = _schema_field("us-east-1", "code", "s3")
-    s3_raw_prefix: str = _schema_field("raw", "code", "s3")
-    s3_connect_timeout_seconds: int = _schema_field(5, "code", "s3", ge=1, le=60)
+    s3_endpoint: str | None = _schema_field(None, "s3")
+    s3_access_key: str = _schema_field("", "s3", empty_ok=True, sensitive=True)
+    s3_secret_key: SecretStr = _schema_field(SecretStr(""), "s3", empty_ok=True)
+    s3_bucket: str = _schema_field("truealpha-raw", "s3")
+    s3_region: str = _schema_field("us-east-1", "s3")
+    s3_raw_prefix: str = _schema_field("raw", "s3")
+    s3_connect_timeout_seconds: int = _schema_field(5, "s3", ge=1, le=60)
 
     @field_validator("s3_bucket")
     @classmethod

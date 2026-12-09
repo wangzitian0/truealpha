@@ -63,7 +63,6 @@
   "apps/llm-service/tests/smoke/test_api_and_mcp_real_db_smoke.py": 2.82,
   "apps/llm-service/tests/smoke/test_library_s3_smoke.py": 1.2,
   "apps/llm-service/tests/test_api_v1.py": 2.32,
-  "apps/llm-service/tests/test_backup_status.py": 0.3,
   "apps/llm-service/tests/test_boot.py": 0.0,
   "apps/llm-service/tests/test_db_pool.py": 0.1,
   "apps/llm-service/tests/test_health.py": 1.96,

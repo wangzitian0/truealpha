@@ -35,7 +35,6 @@ export default async function AdminDatahubPage() {
   const captureRuns = (stats?.capture_runs ?? []) as Record<string, unknown>[];
   const dbHygiene = (stats?.db_hygiene ?? {}) as Record<string, unknown>;
   const diff = (stats?.diff ?? {}) as Record<string, unknown>;
-  const backupStatus = (stats?.backup_status ?? {}) as Record<string, unknown>;
   const zeroScanCount =
     typeof diff.zero_scan_index_count === "number"
       ? diff.zero_scan_index_count
@@ -48,8 +47,6 @@ export default async function AdminDatahubPage() {
       : Array.isArray(dbHygiene.idle_tables)
         ? dbHygiene.idle_tables.length
         : 0;
-  const backupState = String(backupStatus.status ?? "not_recorded");
-  const backupAgeHours = typeof backupStatus.age_hours === "number" ? backupStatus.age_hours : null;
 
   let qAnswered = 0;
   let qDenom = 0;
@@ -189,24 +186,16 @@ export default async function AdminDatahubPage() {
           </div>
           <div className={card}>
             <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0 text-xs text-gray-500">
-              <span>DB &amp; Backup</span>
-              <span
-                className={badgeTone(
-                  backupState === "failed" || backupState === "stale"
-                    ? "red"
-                    : backupState === "fresh" && zeroScanCount === 0 && idleTablesCount === 0
-                      ? "emerald"
-                      : "amber",
-                )}
-              >
-                Backup {backupState}
+              <span>DB Hygiene</span>
+              <span className={badgeTone(zeroScanCount === 0 && idleTablesCount === 0 ? "emerald" : "amber")}>
+                {zeroScanCount === 0 && idleTablesCount === 0 ? "clean" : "review"}
               </span>
             </div>
             <div className="mt-2 font-mono text-lg font-semibold">
-              {backupAgeHours !== null ? `${backupAgeHours.toFixed(1)}h` : "not_recorded"}
+              {zeroScanCount} 0-scan idx
             </div>
             <div className="mt-1 font-mono text-[11px] text-gray-400">
-              {zeroScanCount} 0-scan idx · {idleTablesCount} idle
+              {idleTablesCount} idle tables
             </div>
           </div>
         </div>

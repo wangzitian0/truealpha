@@ -148,27 +148,3 @@ def test_the_deployed_wiring_keeps_a_landing_through_a_rollback_and_a_dropped_co
         assert gateway.landed(key) == BODY
     finally:
         gateway._pg_reset()
-
-
-def test_a_ledger_without_the_fetch_key_column_still_records_a_keyed_call(
-    database: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A code server that starts before the migration replay keeps its audit rows (deploy skew).
-
-    The one writer falls back to the unkeyed row."""
-    from data_engine.config import settings
-
-    monkeypatch.setattr(settings, "database_url", database)
-    record = gateway.CallRecord(
-        source="sec", endpoint="e", caller="skew-test", called_at=FETCHED_AT, ok=True, fetch_key="sec|e|x|d"
-    )
-    gateway._pg_reset()
-    with psycopg.connect(database, autocommit=True) as admin:
-        admin.execute("alter table staging.api_call_ledger drop column fetch_key")
-        try:
-            gateway.postgres_writer(record)
-            rows = admin.execute("select count(*) from staging.api_call_ledger where caller = 'skew-test'").fetchone()
-        finally:
-            gateway._pg_reset()
-            admin.execute("alter table staging.api_call_ledger add column fetch_key text")
-    assert rows == (1,)

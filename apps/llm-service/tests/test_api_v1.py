@@ -1158,7 +1158,6 @@ def test_get_datahub_stats_llm_usage_queries_outcome_and_legacy_refusals(
             return None
 
     monkeypatch.setattr(admin_service, "with_ops_reader", lambda fn, **_k: fn(_FakeCur()))
-    monkeypatch.setattr(admin_service, "read_backup_status", lambda *_a, **_k: {})
     stats = admin_service.get_datahub_stats(database_url="postgresql://unused")
     assert stats.llm_usage[0]["refusal_calls"] == 3
     assert stats.llm_usage[0]["abstained_calls"] == 1
@@ -1244,7 +1243,6 @@ def test_get_datahub_stats_separates_critical_and_fact_invariants_and_coalesces_
             return None
 
     monkeypatch.setattr(admin_service, "with_ops_reader", lambda fn, **_k: fn(_FakeCur()))
-    monkeypatch.setattr(admin_service, "read_backup_status", lambda *_a, **_k: {})
     stats = admin_service.get_datahub_stats(database_url="postgresql://unused")
     assert stats.output_invariant_summary == {
         "critical_violations": 1,
@@ -1349,7 +1347,6 @@ def test_get_datahub_stats_ttl_cache_and_raw_source_where_pushdown(monkeypatch: 
     admin_service._clear_datahub_stats_cache()
     monkeypatch.setattr(admin_service, "_DEFAULT_WITH_OPS_READER", _fake_reader)
     monkeypatch.setattr(admin_service, "with_ops_reader", _fake_reader)
-    monkeypatch.setattr(admin_service, "read_backup_status", lambda *_a, **_k: {})
 
     try:
         first = admin_service.get_datahub_stats()
@@ -1414,7 +1411,6 @@ def test_get_datahub_stats_degrades_and_uses_stale_cache_on_query_timeout(
     admin_service._clear_datahub_stats_cache()
     monkeypatch.setattr(admin_service, "_DEFAULT_WITH_OPS_READER", _fake_reader)
     monkeypatch.setattr(admin_service, "with_ops_reader", _fake_reader)
-    monkeypatch.setattr(admin_service, "read_backup_status", lambda *_a, **_k: {})
 
     try:
         healthy = admin_service.get_datahub_stats()

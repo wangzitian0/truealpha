@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
@@ -30,10 +29,6 @@ PROC_ROOT = Path("/proc")
 QUOTA_SOURCE = TWELVE_DATA_SEAT
 QUOTA_DAYS = 7
 MATURE_SERVER_HOURS = 13
-
-NOT_MEASURED: Mapping[str, str] = {}
-IMAGE_DB_DIR = Path("/app/db")
-MASKED_ENVIRONMENT = ("APP_SERVICE_DB_PASSWORD",)
 
 State = Literal["pass", "fail", "unmeasured"]
 
@@ -164,8 +159,7 @@ def judge_schema(*, differences: int | None, failure: str = "") -> Row:
 
 
 def judge(*, gppe: Row, quota: Row, server: Row, schema: Row) -> Judgement:
-    waiting = tuple(Row(key, "unmeasured", f"{key} not measured: {reason}") for key, reason in NOT_MEASURED.items())
-    return Judgement((gppe, quota, server, schema, *waiting))
+    return Judgement((gppe, quota, server, schema))
 
 
 HEAD_SQL = "select run_id, freshness, availability from mart.served_head where universe_id like %s order by advanced_at desc limit 1"
@@ -271,17 +265,7 @@ def read_server(*, budget_mib: int, proc_root: Path = PROC_ROOT, reader: Callabl
     return judge_server(hwm_bytes=hwm, age_seconds=server_age_seconds(proc_root), budget_mib=budget_mib)
 
 
-@contextmanager
-def _without_environment(names: tuple[str, ...]) -> Iterator[None]:
-    held = {name: os.environ.pop(name) for name in names if name in os.environ}
-    try:
-        yield
-    finally:
-        os.environ.update(held)
-
-
-def read_schema(database_url: str, *, db_dir: Path | None = None) -> Row:
-    del db_dir
+def read_schema(database_url: str) -> Row:
     import psycopg
 
     required_schemas = {"raw", "staging", "mart", "app"}
