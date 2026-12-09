@@ -22,6 +22,7 @@ from llm_service.config import settings
 from llm_service.mcp import build_mcp_server
 from llm_service.mcp_auth import BearerTokenGate
 from llm_service.services._db import close_pools, with_ops_reader
+from llm_service.services.walk_accounts import ensure_walk_accounts
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,8 @@ def refuse_to_boot_on_a_missing_environment() -> None:
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     refuse_to_boot_on_a_missing_environment()
+    if written := ensure_walk_accounts(settings):
+        logger.info("wrote %d Preview walk accounts", written)
     try:
         async with _mcp_runtime.lifespan():
             yield
