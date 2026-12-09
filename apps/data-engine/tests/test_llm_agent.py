@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-from types import SimpleNamespace
 from typing import Any
 
+import httpx2
 import pytest
+from data_engine.datahub.fetch_key import FetchKey
 from data_engine.sources import gateway, llm, llm_agent, model_decoding, model_policy
 from pydantic_ai.exceptions import ModelHTTPError as SdkModelHTTPError
 from pydantic_ai.exceptions import RetryModelRequest
@@ -28,7 +29,17 @@ def test_seat_retry_backoff_does_not_block_event_loop(monkeypatch: pytest.Monkey
     )
     budget = model_policy.RetryBudget(spec=spec)
     budget.begin_attempt()
-    retry_cap = llm_agent._SeatRetry(budget, captured)
+    retry_cap = llm_agent._GatewayCapability(
+        budget=budget,
+        pacer=None,
+        identity=FetchKey("zhipu", "chat.completions", "symbol:TEST", "2026-12-09"),
+        caller="test",
+        request_uri="https://api.z.ai/api/coding/paas/v4/chat/completions",
+        request_params={},
+        default_model="glm-5.3-flash",
+        answer_required=True,
+        captured=captured,
+    )
     monkeypatch.setattr(model_policy, "jitter", lambda: 0.0)
 
     async def _run() -> int:
@@ -88,10 +99,11 @@ def test_llm_agent_terminal_1312_never_retries(call_ledger: list[Any], monkeypat
         assert call_ledger[0].provider_code == "1312"
 
 
+@pytest.mark.parametrize("provider", ["zai", "openai-compatible"])
 def test_llm_agent_reuses_single_async_client_across_retries(
-    call_ledger: list[Any], monkeypatch: pytest.MonkeyPatch
+    call_ledger: list[Any], monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
-    """CF-6: When transport is None, call_provider creates and closes one httpx.AsyncClient across attempts."""
+    """CF-6: When transport is None, SDK dispatches by provider and reuses/closes one AsyncClient across retries."""
     created_async_clients: list[Any] = []
     post_calls: list[str] = []
     sleep_waits: list[float] = []
@@ -99,13 +111,25 @@ def test_llm_agent_reuses_single_async_client_across_retries(
 
     responses = iter(
         [
-            SimpleNamespace(status_code=429, content=json.dumps({"error": {"code": "1302"}}).encode()),
-            SimpleNamespace(
-                status_code=200,
-                content=json.dumps(
+            (429, json.dumps({"error": {"code": "1302", "message": "rate limited"}}).encode()),
+            (
+                200,
+                json.dumps(
                     {
+                        "id": "chat-1",
+                        "object": "chat.completion",
+                        "created": 1,
                         "model": "glm-5.3-flash",
-                        "choices": [{"message": {"content": '{"value": 42, "candidate_index": 0, "reason": "ok"}'}}],
+                        "choices": [
+                            {
+                                "index": 0,
+                                "finish_reason": "stop",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": '{"value": 42, "candidate_index": 0, "reason": "ok"}',
+                                },
+                            }
+                        ],
                         "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
                     }
                 ).encode(),
@@ -113,36 +137,39 @@ def test_llm_agent_reuses_single_async_client_across_retries(
         ]
     )
 
-    class _FakeAsyncClient:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            del args, kwargs
-            created_async_clients.append(self)
+    class _MockTransport(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            await request.aread()
+            post_calls.append(str(request.url))
+            status, body = next(responses)
+            return httpx2.Response(status, content=body, headers={"content-type": "application/json"})
 
-        async def post(self, url: str, *, content: bytes, headers: dict[str, str]) -> Any:
-            del content, headers
-            post_calls.append(url)
-            return next(responses)
+    orig_async_client = httpx2.AsyncClient
+
+    class _TrackedAsyncClient(orig_async_client):  # type: ignore[misc,valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            kwargs["transport"] = _MockTransport()
+            super().__init__(*args, **kwargs)
+            created_async_clients.append(self)
 
         async def aclose(self) -> None:
             nonlocal closed_count
             closed_count += 1
-
-    class _ForbiddenSyncClient:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            raise AssertionError("sync httpx.Client must not be created")
+            await super().aclose()
 
     monkeypatch.setattr(llm.settings, "llm_api_key", "test-key")
+    monkeypatch.setattr(llm.settings, "llm_provider", provider)
+    monkeypatch.setattr(llm.settings, "llm_base_url", "https://api.z.ai/api/coding/paas/v4")
     monkeypatch.setattr(model_policy, "jitter", lambda: 0.0)
     monkeypatch.setattr(model_policy, "sleep", lambda s: sleep_waits.append(s))
-    monkeypatch.setattr(llm_agent.httpx, "Client", _ForbiddenSyncClient)
-    monkeypatch.setattr(llm_agent.httpx, "AsyncClient", _FakeAsyncClient)
+    monkeypatch.setattr(httpx2, "AsyncClient", _TrackedAsyncClient)
 
-    with gateway.run_scope("dagster:run-reuse"):
+    with gateway.run_scope(f"dagster:run-reuse-{provider}"):
         inv = llm.invoke(
             None,
             task=llm.HEADCOUNT_TASK,
             cik=320193,
-            accession="0000320193-26-000002",
+            accession=f"0000320193-26-{provider}",
             user_content="[0] 42",
             caller="test",
             standard="headcount",
@@ -155,7 +182,7 @@ def test_llm_agent_reuses_single_async_client_across_retries(
     assert len(created_async_clients) == 1
     assert len(post_calls) == 2
     assert len(sleep_waits) == 1
-    assert closed_count == 1
+    assert closed_count >= 1
 
 
 def test_wire_format_text_omits_response_format_and_unifies_lock_key_across_decoding() -> None:

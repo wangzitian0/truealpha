@@ -13,8 +13,8 @@ V2 = DecodingSpec(decoding_version="v2", thinking="low", temperature=0.0)
 KNOWN: tuple[DecodingSpec, ...] = (V1, V2)
 
 
-def wire_parameters(spec: DecodingSpec) -> dict[str, Any]:
-    """Map SDK DecodingSpec onto Zhipu chat-completions payload fields."""
+def canonical_replay_parameters(spec: DecodingSpec) -> dict[str, Any]:
+    """Map SDK DecodingSpec onto historical replay key fields for `request_sha256`."""
     if spec.thinking is False or spec.thinking is None:
         return {"thinking": {"type": "disabled"}}
     effort = "medium" if spec.thinking is True else str(spec.thinking)

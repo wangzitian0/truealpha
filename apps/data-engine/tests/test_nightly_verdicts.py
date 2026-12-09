@@ -22,7 +22,7 @@ import pytest
 from data_engine.config import settings
 from data_engine.lanes import quality, standards
 from data_engine.quality import model_key_health, nightly_verdicts
-from data_engine.sources import gateway, llm, llm_agent
+from data_engine.sources import gateway, llm
 from truealpha_runtime.testing import skip_or_fail
 
 pytestmark = pytest.mark.deps
@@ -860,22 +860,22 @@ def _provider(monkeypatch, answer: Any) -> list[Any]:
     an exception to raise, or a body to return with 200."""
     asked: list[Any] = []
 
-    class _Client:
-        def __init__(self, **_kwargs: object) -> None: ...
+    def _transport(url: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
+        asked.append(SimpleNamespace(url=url, data=body, headers=headers, get_header=lambda k: headers.get(k)))
+        if isinstance(answer, int):
+            return answer, b'{"error": {"message": "token expired"}}'
+        if isinstance(answer, BaseException):
+            raise answer
+        return 200, answer
 
-        async def post(self, url: str, *, content: bytes = b"", headers: dict[str, str] | None = None) -> Any:
-            hdrs = headers or {}
-            asked.append(SimpleNamespace(url=url, data=content, headers=hdrs, get_header=lambda k: hdrs.get(k)))
-            if isinstance(answer, int):
-                return SimpleNamespace(status_code=answer, content=b'{"error": {"message": "token expired"}}')
-            if isinstance(answer, BaseException):
-                raise answer
-            return SimpleNamespace(status_code=200, content=answer)
-
-        async def aclose(self) -> None: ...
-
-    monkeypatch.setattr(llm_agent.httpx, "AsyncClient", _Client)
     monkeypatch.setattr(settings, "llm_api_key", FAKE_KEY)
+    monkeypatch.setattr(model_key_health, "_test_transport", _transport, raising=False)
+    orig_probe = model_key_health.probe
+    monkeypatch.setattr(
+        model_key_health,
+        "probe",
+        lambda *, transport=None: orig_probe(transport=transport or _transport),
+    )
     return asked
 
 
