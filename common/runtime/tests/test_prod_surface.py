@@ -88,6 +88,19 @@ def test_prod_surface_fails_closed_on_mismatched_data_engine_tag() -> None:
     assert any("data_engine_git_sha" in p for p in problems), problems
 
 
+def test_prod_surface_fails_closed_on_degraded_http_200_health() -> None:
+    base = "https://truealpha.club"
+    getter = _fake_http(
+        {
+            f"{base}/api/health": (200, _healthy_payload(status="degraded", reasons=["database: failed"])),
+            f"{base}/": (200, "<html></html>"),
+            f"{base}/login": (200, "<html></html>"),
+        }
+    )
+    problems = verify_prod_surface(base, version_ref="v0.3.8", http_get=getter)
+    assert any("status='degraded'" in p and "database: failed" in p for p in problems), problems
+
+
 @pytest.mark.parametrize("pointers", [[], "unknown", None, {}])
 def test_prod_surface_fails_closed_on_empty_or_invalid_governed_pointers(pointers: object) -> None:
     base = "https://truealpha.club"

@@ -11,7 +11,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
-import httpx
+from infra2_sdk.http import create_http_client
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 from truealpha_contracts.common import canonical_sha256
@@ -76,7 +76,7 @@ def _get(
     endpoint: str = "browse-edgar",
     caller: str = "universe_plane._get",
 ) -> tuple[int, bytes]:
-    with httpx.Client(headers=headers or {}, timeout=30.0, follow_redirects=True) as client:
+    with create_http_client(headers=headers or {}, timeout=30.0, follow_redirects=True, max_attempts=1) as client:
         response = gateway.http_get(client, source, endpoint, url, identity=identity, caller=caller, max_attempts=3)
     return int(response.status_code), bytes(response.content)
 
@@ -127,7 +127,7 @@ def _post_openfigi_batches(
         )
         offset += len(chunk)
 
-    with httpx.Client(timeout=30.0) as client:
+    with create_http_client(timeout=30.0, max_attempts=1) as client:
         return openfigi.map_jobs(
             client,
             items,

@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-import httpx
+from infra2_sdk.http import create_http_client
 
 from data_engine.config import settings
 from data_engine.datahub.capture_core.corroboration_audit import cached_corroboration_fetch
@@ -413,7 +413,7 @@ class TwelveDataQuoteFetcher:
 
         def fetch(identity: FetchKey) -> bytes:
             self._requests += 1
-            with httpx.Client(timeout=20.0) as client:
+            with create_http_client(timeout=20.0, max_attempts=1) as client:
                 response = gateway.http_get(
                     client,
                     "twelvedata",

@@ -255,3 +255,35 @@ def test_database_url_field_shares_default_and_metadata_across_services() -> Non
         assert extra["group"] == "postgres"
         assert extra["sensitive"] is True
         assert extra["empty_ok"] is True
+
+
+def test_graph_store_check_switches_role_and_rejects_unknown_roles(monkeypatch: pytest.MonkeyPatch) -> None:
+    import psycopg
+    from truealpha_runtime.checks import GraphStoreCheck
+
+    settings = RuntimeSettings(_env_file=None, environment="test")
+    with pytest.raises(ValueError, match="unsupported graph store database role"):
+        GraphStoreCheck(settings, role="postgres")
+
+    executed: list[str] = []
+
+    class _Result:
+        def fetchone(self) -> tuple[str, str, str]:
+            return ("staging.entities", "staging.entity_aliases", "staging.entity_relations")
+
+    class _Conn:
+        def __enter__(self) -> object:
+            return self
+
+        def __exit__(self, *_a: object) -> bool:
+            return False
+
+        def execute(self, sql: str) -> _Result:
+            executed.append(sql)
+            return _Result()
+
+    monkeypatch.setattr(psycopg, "connect", lambda *_a, **_k: _Conn())
+    probe = GraphStoreCheck(settings, role="app_ops_reader").probe()
+    assert probe.ok is True
+    assert executed[0] == "set local role app_ops_reader"
+    assert "to_regclass('staging.entities')" in executed[1]

@@ -14,7 +14,7 @@ from infra2_sdk.config import EnvironmentManifest, assert_env
 from infra2_sdk.service import init_service
 from starlette.types import ASGIApp, Receive, Scope, Send
 from truealpha_contracts.environment_contract import load_environment_contract
-from truealpha_runtime.checks import redact_postgres_exception
+from truealpha_runtime.checks import DatabaseCheck, GraphStoreCheck, ObjectStorageCheck, redact_postgres_exception
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from llm_service.api.v1 import admin, auth, entities, library, panel, strategy
@@ -289,9 +289,14 @@ logging.getLogger().handlers.clear()
 init_service(
     app,
     "truealpha-llm-service",
+    checks={
+        "database": DatabaseCheck(settings),
+        "graph_store": GraphStoreCheck(settings, role="app_ops_reader"),
+        "object_storage": ObjectStorageCheck(settings),
+    },
     health_extra=_data_engine_health_extra,
     check_timeout_seconds=10.0,
-    cache_seconds=0.0,
+    cache_seconds=5.0,
 )
 
 for route in app.routes:

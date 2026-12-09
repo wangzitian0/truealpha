@@ -9,8 +9,8 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any
 
-import httpx
 from factors.backtest.corporate_actions import MAX_FACTOR_DENOMINATOR, SplitEvent, split_factor_between
+from infra2_sdk.http import create_http_client
 
 from data_engine.datahub.fetch_key import FetchKey
 from data_engine.sources import gateway
@@ -80,7 +80,7 @@ def fetch_daily_chart(
     )
 
     def fetch(identity: FetchKey) -> bytes:
-        with httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=15.0) as client:
+        with create_http_client(headers={"User-Agent": USER_AGENT}, timeout=15.0, max_attempts=1) as client:
             resp = gateway.http_get(
                 client,
                 "yahoo",

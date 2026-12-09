@@ -21,6 +21,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import dagster as dg
+import httpx
 import psycopg
 import pytest
 from data_engine import dagster_defs
@@ -518,7 +519,7 @@ def test_an_exhausted_budget_is_named_by_the_deployed_tick(monkeypatch, call_led
         MarketPriceTarget,
         yahoo_quote_fetcher,
     )
-    from data_engine.sources import gateway, yahoo
+    from data_engine.sources import gateway
 
     # The tier of `settings` is cached for the session, so the test names the environment of the gate itself.
     monkeypatch.setattr(gateway, "capacity_environment", lambda: "production")
@@ -541,8 +542,7 @@ def test_an_exhausted_budget_is_named_by_the_deployed_tick(monkeypatch, call_led
         get = staticmethod(no_request)
         request = staticmethod(no_request)
 
-    monkeypatch.setattr(twelve_data_origin.httpx, "Client", NoRequestClient)
-    monkeypatch.setattr(yahoo.httpx, "Client", NoRequestClient)
+    monkeypatch.setattr(httpx, "Client", NoRequestClient)
     _spent_today(call_ledger, "twelvedata", 480)
     real_scope = gateway.capacity_scope
     # The tick binds its own gate. This one refuses a call that has to wait, so the test never sleeps.

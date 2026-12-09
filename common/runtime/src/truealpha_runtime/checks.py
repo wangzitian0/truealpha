@@ -46,12 +46,21 @@ class DatabaseCheck:
             connect_timeout=float(self.settings.database_connect_timeout_seconds),
         ).probe(name=self.name)
 
+    def __call__(self) -> ProbeResult:
+        return self.probe()
+
+
+_ALLOWED_GRAPH_ROLES: frozenset[str] = frozenset({"app_ops_reader"})
+
 
 class GraphStoreCheck:
     name = "graph_store"
 
-    def __init__(self, settings: RuntimeSettings) -> None:
+    def __init__(self, settings: RuntimeSettings, *, role: str | None = None) -> None:
+        if role is not None and role not in _ALLOWED_GRAPH_ROLES:
+            raise ValueError(f"unsupported graph store database role: {role}")
         self.settings = settings
+        self._role = role
 
     def probe(self) -> ProbeResult:
         started = time.perf_counter()
@@ -60,6 +69,8 @@ class GraphStoreCheck:
             with psycopg.connect(
                 self.settings.database_url, connect_timeout=self.settings.database_connect_timeout_seconds
             ) as connection:
+                if self._role is not None:
+                    connection.execute(f"set local role {self._role}")  # noqa: S608 — role checked against closed literal set
                 row = connection.execute(
                     "select to_regclass('staging.entities'), to_regclass('staging.entity_aliases'), "
                     "to_regclass('staging.entity_relations')"
@@ -88,6 +99,9 @@ class GraphStoreCheck:
                 connect_timeout_seconds=self.settings.database_connect_timeout_seconds,
             ),
         )
+
+    def __call__(self) -> ProbeResult:
+        return self.probe()
 
 
 class ObjectStorageCheck:
@@ -125,6 +139,9 @@ class ObjectStorageCheck:
             return redact(exc, extra_secrets=secrets)
 
         return _run_probe(self.name, _check, _redact_s3)
+
+    def __call__(self) -> ProbeResult:
+        return self.probe()
 
 
 __all__ = [

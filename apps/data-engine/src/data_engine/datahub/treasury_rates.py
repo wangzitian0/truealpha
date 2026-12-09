@@ -11,8 +11,8 @@ from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-import httpx
 import psycopg
+from infra2_sdk.http import create_http_client
 from truealpha_contracts.models import DataSource
 from truealpha_contracts.ports import RawObjectStore
 
@@ -109,8 +109,8 @@ def has_landed(connection: psycopg.Connection[Any], key: FetchKey) -> bool:
 
 
 def fetch_year(year: int, identity: FetchKey) -> bytes:
-    with httpx.Client(
-        headers={"User-Agent": USER_AGENT}, timeout=REQUEST_TIMEOUT_SECONDS, follow_redirects=True
+    with create_http_client(
+        headers={"User-Agent": USER_AGENT}, timeout=REQUEST_TIMEOUT_SECONDS, follow_redirects=True, max_attempts=1
     ) as client:
         response = gateway.http_get(
             client,

@@ -9,6 +9,7 @@ from decimal import Decimal
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from infra2_sdk.service import ProbeResult
 from llm_service import main
 from llm_service.main import app
 from pydantic import SecretStr
@@ -18,6 +19,53 @@ pytestmark = pytest.mark.smoke
 
 #: A test value for the MCP credential; the deployment generates the real one.
 MCP_TEST_TOKEN = "test-mcp-token"
+_HEALTH_CLOCK = [1000.0]
+
+
+@pytest.fixture(autouse=True)
+def _advance_health_cache_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], float]:
+    import infra2_sdk.service as sdk_service
+
+    _HEALTH_CLOCK[0] += 60.0
+    monkeypatch.setattr(sdk_service.time, "monotonic", lambda: _HEALTH_CLOCK[0])
+
+    def advance(seconds: float = 60.0) -> float:
+        _HEALTH_CLOCK[0] += seconds
+        return _HEALTH_CLOCK[0]
+
+    return advance
+
+
+def _stub_healthy_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    import infra2_sdk.storage as sdk_storage
+    from truealpha_runtime.checks import GraphStoreCheck
+
+    monkeypatch.setattr(
+        sdk_storage.Postgres,
+        "probe",
+        lambda self, *, write=False, name="postgres", probe_table="infra2_sdk_probe": ProbeResult(
+            name=name, ok=True, detail="ok", duration_ms=0.1
+        ),
+    )
+    monkeypatch.setattr(
+        GraphStoreCheck,
+        "probe",
+        lambda self: ProbeResult(name=self.name, ok=True, detail="ok", duration_ms=0.1),
+    )
+    _stub_healthy_s3(monkeypatch)
+
+
+def _stub_healthy_s3(monkeypatch: pytest.MonkeyPatch) -> None:
+    import infra2_sdk.storage as sdk_storage
+
+    monkeypatch.setattr(main.settings, "s3_endpoint", "http://s3.local")
+    monkeypatch.setattr(main.settings, "s3_access_key", "s3local")
+    monkeypatch.setattr(main.settings, "s3_secret_key", SecretStr("s3secret"))
+    monkeypatch.setattr(
+        sdk_storage.S3,
+        "probe",
+        lambda self, *, name="s3", check_bucket=True: ProbeResult(name=name, ok=True, detail="ok", duration_ms=0.1),
+    )
 
 
 def _stub_no_db_when_unarmed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -30,26 +78,43 @@ def _stub_no_db_when_unarmed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_health(monkeypatch: pytest.MonkeyPatch):
-    _stub_no_db_when_unarmed(monkeypatch)
+    def _offline(*_a: object, **_k: object) -> object:
+        raise psycopg.OperationalError("database unavailable")
+
+    monkeypatch.setattr(psycopg, "connect", _offline)
+    monkeypatch.setattr(main.settings, "s3_endpoint", "")
     resp = TestClient(app).get("/health")
     assert resp.status_code == 200
     payload = resp.json()
-    # With a migrated but empty database (CI) the pointer view exists and reports no
-    # head; with no database at all the read fails closed to "unknown". Both are honest
-    # answers to "which pointers advanced"; a value that is neither is the bug.
-    assert payload.pop("governed_pointers") in ([], "unknown")
-    # #876: same two honest answers for the nightly verdicts.
-    assert payload.pop("nightly_verdicts") in ([], "unknown")
+    assert payload.pop("governed_pointers") == "unknown"
+    assert payload.pop("nightly_verdicts") == "unknown"
+    checks = payload.pop("checks")
+    assert set(checks) == {"database", "graph_store", "object_storage"}
+    for name in ("database", "graph_store", "object_storage"):
+        assert checks[name]["ok"] is False
+        assert checks[name]["detail"] == "failed"
+        assert isinstance(checks[name]["duration_ms"], float)
     assert payload == {
-        "status": "healthy",
+        "status": "degraded",
         "service": "truealpha-llm-service",
         "version": "unknown",
         "git_sha": "unknown",
-        "checks": {},
-        "reasons": [],
+        "reasons": ["database: failed", "graph_store: failed", "object_storage: failed"],
         "data_engine_git_sha": "unknown",
         "data_engine_image_digest": "unknown",
     }
+
+
+def test_health_when_all_dependencies_are_healthy(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_no_db_when_unarmed(monkeypatch)
+    _stub_healthy_checks(monkeypatch)
+    resp = TestClient(app).get("/health")
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["status"] == "healthy"
+    assert payload["reasons"] == []
+    assert set(payload["checks"]) == {"database", "graph_store", "object_storage"}
+    assert all(entry["ok"] is True and entry["detail"] == "ok" for entry in payload["checks"].values())
 
 
 def test_health_reports_the_deployed_git_sha() -> None:
@@ -65,7 +130,7 @@ def test_health_reports_the_deployed_git_sha() -> None:
     res = run_python_probe(probe, {"GIT_COMMIT_SHA": "abc1234", "SERVICE_VERSION": "abc1234"})
     assert res.returncode == 0, res.stderr
     payload = json.loads(res.stdout.splitlines()[-1])
-    assert payload["status"] == "healthy"
+    assert payload["status"] in {"healthy", "degraded"}
     assert payload["git_sha"] == "abc1234"
     assert payload["version"] == "abc1234"
 
@@ -202,6 +267,7 @@ def test_health_hides_the_verdict_rows_of_a_universe_that_the_environment_does_n
 
     monkeypatch.setattr(settings, "environment", "staging")
     staging = [entry["check"] for entry in TestClient(app).get("/health").json()["nightly_verdicts"]]
+    _HEALTH_CLOCK[0] += 10.0
     monkeypatch.setattr(settings, "environment", "production")
     production = [entry["check"] for entry in TestClient(app).get("/health").json()["nightly_verdicts"]]
 
@@ -383,6 +449,7 @@ def test_health_hides_the_pointer_rows_of_a_universe_that_the_environment_does_n
         "universe:topt-us-2026-03-31",
     ]
 
+    _HEALTH_CLOCK[0] += 10.0
     monkeypatch.setattr(settings, "environment", "production")
     production_pointers = TestClient(app).get("/health").json()["governed_pointers"]
     assert [entry["universe_id"] for entry in production_pointers] == [
@@ -394,6 +461,7 @@ def test_health_hides_the_pointer_rows_of_a_universe_that_the_environment_does_n
 def test_a_stale_or_withheld_head_does_not_turn_the_status_red(monkeypatch) -> None:
     """`status` is liveness: the deploy walk treats it as "the service is up". A frozen head is
     the freshness check's page, not a reason to take the service out of rotation."""
+    _stub_healthy_checks(monkeypatch)
     monkeypatch.setattr(psycopg, "connect", lambda *_a, **_k: _PointersOnly(SERVED_ROWS))
     response = TestClient(app).get("/health")
     assert response.status_code == 200
@@ -447,6 +515,7 @@ def test_a_head_list_never_runs_the_environments_read(monkeypatch) -> None:
 
 def test_no_served_row_and_a_head_in_some_environment_reports_unknown(monkeypatch) -> None:
     """The identity row hides every head. An empty list would read as a database that never advanced."""
+    _stub_healthy_checks(monkeypatch)
     connection = _PointersOnly([], environments=[(1,)])
     monkeypatch.setattr(psycopg, "connect", lambda *_a, **_k: connection)
     payload = TestClient(app).get("/health").json()
@@ -548,6 +617,7 @@ def clone(template_database: str) -> Iterator[Callable[..., str]]:
 
 
 def health_of(monkeypatch, database: str) -> dict:
+    _stub_healthy_s3(monkeypatch)
     monkeypatch.setattr(psycopg, "connect", lambda *_a, **_k: REAL_CONNECT(database))
     return TestClient(app).get("/health").json()
 
@@ -791,6 +861,7 @@ def test_init_service_registers_only_health_with_extra(
 ) -> None:
     """infra2_sdk.service.init_service provides only OpenAPI /health with health_extra."""
     _stub_no_db_when_unarmed(monkeypatch)
+    _stub_healthy_checks(monkeypatch)
     client = TestClient(app)
 
     assert client.get("/livez").status_code == 404
@@ -802,3 +873,72 @@ def test_init_service_registers_only_health_with_extra(
     assert body["status"] == "healthy"
     assert body["service"] == "truealpha-llm-service"
     assert set(body) == TOP_LEVEL_KEYS
+
+
+def test_health_caches_checks_for_five_seconds_and_expires_after(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+
+    def _counting_extra() -> dict[str, object]:
+        nonlocal calls
+        calls += 1
+        return {
+            "data_engine_git_sha": f"sha-{calls}",
+            "data_engine_image_digest": "unknown",
+            "governed_pointers": [],
+            "nightly_verdicts": [],
+        }
+
+    _stub_healthy_checks(monkeypatch)
+    monkeypatch.setattr(
+        main,
+        "_data_engine_facts",
+        lambda: (
+            _counting_extra()["data_engine_git_sha"],
+            "unknown",
+            [],
+            [],
+        ),
+    )
+    client = TestClient(app)
+    first = client.get("/health").json()
+    _HEALTH_CLOCK[0] += 4.0
+    second = client.get("/health").json()
+    assert first["data_engine_git_sha"] == second["data_engine_git_sha"] == "sha-1"
+    assert calls == 1
+
+    _HEALTH_CLOCK[0] += 2.0
+    third = client.get("/health").json()
+    assert third["data_engine_git_sha"] == "sha-2"
+    assert calls == 2
+
+
+def test_health_redacts_internal_hosts_and_passwords_from_public_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        main.settings,
+        "database_url",
+        "postgresql://app_service_login:SuperSecret99@internal-db.priv:55432/truealpha",
+    )
+    monkeypatch.setattr(main.settings, "s3_endpoint", "http://rustfs.internal:9000")
+    monkeypatch.setattr(main.settings, "s3_access_key", "key-secret")
+    monkeypatch.setattr(main.settings, "s3_secret_key", SecretStr("secret-value"))
+
+    def _fail_connect(*_a: object, **_k: object) -> object:
+        raise psycopg.OperationalError(
+            "connection failed to internal-db.priv:55432 for postgresql://app_service_login:SuperSecret99@internal-db.priv:55432/truealpha"
+        )
+
+    monkeypatch.setattr(psycopg, "connect", _fail_connect)
+    monkeypatch.setattr(
+        "truealpha_runtime.storage.S3RawObjectStore._require_endpoint",
+        lambda self: (_ for _ in ()).throw(RuntimeError("http://rustfs.internal:9000 refused")),
+    )
+    resp = TestClient(app).get("/health")
+    assert resp.status_code == 200
+    raw = resp.text
+    for sensitive in ("SuperSecret99", "internal-db.priv", "rustfs.internal", "secret-value"):
+        assert sensitive not in raw
+    payload = resp.json()
+    assert payload["status"] == "degraded"
+    assert all(entry["detail"] == "failed" for entry in payload["checks"].values())
