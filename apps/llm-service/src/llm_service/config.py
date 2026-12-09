@@ -91,6 +91,26 @@ class Settings(RuntimeSettings):
         json_schema_extra={"group": "runtime"},
     )
 
+    # The walk accounts of a Preview (#2051). A Preview database starts empty, so the hook
+    # `walk_tree` has no account to log in with. infra2 gives each Preview check new values,
+    # and the same values to the hook; the boot creates the accounts only in a Preview
+    # (`services.walk_accounts`). The values die with the slot.
+    ta_email: str = Field(
+        default="",
+        description="Administrator email of the Preview walk account",
+        json_schema_extra={"empty_ok": True, "group": "preview_walk"},
+    )
+    ta_member_email: str = Field(
+        default="",
+        description="Member email of the Preview walk account",
+        json_schema_extra={"empty_ok": True, "group": "preview_walk"},
+    )
+    ta_password: SecretStr = Field(
+        default=SecretStr(""),
+        description="Password of both Preview walk accounts",
+        json_schema_extra={"sensitive": True, "empty_ok": True, "group": "preview_walk"},
+    )
+
 
 class _LazySettings:
     """Defer Settings() validation until first access so cold imports stay side-effect free (#1375)."""

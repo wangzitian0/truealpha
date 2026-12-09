@@ -260,6 +260,36 @@
       "has_default": true,
       "required": false,
       "sensitive": false
+    },
+    {
+      "description": "Administrator email of the Preview walk account",
+      "empty_ok": true,
+      "env": "TA_EMAIL",
+      "field": "ta_email",
+      "group": "preview_walk",
+      "has_default": true,
+      "required": false,
+      "sensitive": false
+    },
+    {
+      "description": "Member email of the Preview walk account",
+      "empty_ok": true,
+      "env": "TA_MEMBER_EMAIL",
+      "field": "ta_member_email",
+      "group": "preview_walk",
+      "has_default": true,
+      "required": false,
+      "sensitive": false
+    },
+    {
+      "description": "Password of both Preview walk accounts",
+      "empty_ok": true,
+      "env": "TA_PASSWORD",
+      "field": "ta_password",
+      "group": "preview_walk",
+      "has_default": true,
+      "required": false,
+      "sensitive": true
     }
   ],
   "source": "apps/llm-service"
