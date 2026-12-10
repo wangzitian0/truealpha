@@ -3,12 +3,12 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
-import psycopg
 from infra2_sdk.service import ProbeResult
 from infra2_sdk.storage import S3, Postgres
 from infra2_sdk.telemetry import redact
 
 from truealpha_runtime.config import RuntimeSettings
+from truealpha_runtime.db_pool import pooled_connection
 from truealpha_runtime.storage import S3RawObjectStore
 
 
@@ -41,10 +41,31 @@ class DatabaseCheck:
         self.settings = settings
 
     def probe(self) -> ProbeResult:
-        return Postgres(
-            url=self.settings.database_url,
-            connect_timeout=float(self.settings.database_connect_timeout_seconds),
-        ).probe(name=self.name)
+        started = time.perf_counter()
+
+        def _check() -> ProbeResult:
+            with pooled_connection(
+                self.settings.database_url,
+                connect_timeout=self.settings.database_connect_timeout_seconds,
+                use_dict_row=False,
+            ) as connection:
+                connection.execute("select 1").fetchone()
+            return ProbeResult(
+                name=self.name,
+                ok=True,
+                detail="ok",
+                duration_ms=(time.perf_counter() - started) * 1000,
+            )
+
+        return _run_probe(
+            self.name,
+            _check,
+            lambda exc: redact_postgres_exception(
+                exc,
+                database_url=self.settings.database_url,
+                connect_timeout_seconds=self.settings.database_connect_timeout_seconds,
+            ),
+        )
 
     def __call__(self) -> ProbeResult:
         return self.probe()
@@ -66,8 +87,10 @@ class GraphStoreCheck:
         started = time.perf_counter()
 
         def _check() -> ProbeResult:
-            with psycopg.connect(
-                self.settings.database_url, connect_timeout=self.settings.database_connect_timeout_seconds
+            with pooled_connection(
+                self.settings.database_url,
+                connect_timeout=self.settings.database_connect_timeout_seconds,
+                use_dict_row=False,
             ) as connection:
                 if self._role is not None:
                     connection.execute(f"set local role {self._role}")  # noqa: S608 — role checked against closed literal set
@@ -109,11 +132,27 @@ class ObjectStorageCheck:
 
     def __init__(self, settings: RuntimeSettings, *, store: S3RawObjectStore | None = None) -> None:
         self.settings = settings
-        self._store = store
+        self._injected_store = store
+        self._store: S3RawObjectStore | None = None
+        self._store_key: tuple[str | None, str, str, str] | None = None
+
+    def _get_store(self) -> S3RawObjectStore:
+        if self._injected_store is not None:
+            return self._injected_store
+        key = (
+            self.settings.s3_endpoint,
+            self.settings.s3_access_key,
+            self.settings.s3_secret_key.get_secret_value(),
+            self.settings.s3_bucket,
+        )
+        if self._store is None or self._store_key != key:
+            self._store = S3RawObjectStore(self.settings)
+            self._store_key = key
+        return self._store
 
     def probe(self) -> ProbeResult:
         def _check() -> ProbeResult:
-            store = self._store or S3RawObjectStore(self.settings)
+            store = self._get_store()
             store._require_endpoint()
             s3_cfg = store.s3_settings
             if isinstance(s3_cfg, S3) and not store._has_injected_client:

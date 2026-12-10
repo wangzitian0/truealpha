@@ -213,6 +213,35 @@ def test_object_storage_check_reports_absent_on_error() -> None:
     assert result.name == "object_storage"
 
 
+def test_object_storage_check_caches_store_across_probes_until_config_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[object] = []
+
+    class _FakeStore:
+        def __init__(self, settings: RuntimeSettings) -> None:
+            self.settings = settings
+            self._has_injected_client = True
+            self.s3_settings = MagicMock(bucket=settings.s3_bucket)
+            self.client = FakeS3Client(bucket_exists=True)
+            created.append(self)
+
+        def _require_endpoint(self) -> None:
+            return None
+
+    monkeypatch.setattr(checks_module, "S3RawObjectStore", _FakeStore)
+    settings = RuntimeSettings(s3_endpoint="http://s3.local", s3_access_key="k", _env_file=None)
+    check = ObjectStorageCheck(settings)
+
+    assert check.probe().ok is True
+    assert check.probe().ok is True
+    assert len(created) == 1
+
+    settings.s3_endpoint = "http://s3-other.local"
+    assert check.probe().ok is True
+    assert len(created) == 2
+
+
 def test_cli_check_live_runs_check_health_and_exits_nonzero_when_required_probe_absent(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

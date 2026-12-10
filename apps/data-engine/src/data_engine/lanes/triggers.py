@@ -130,7 +130,7 @@ def _tick_run_request(
         research_card_materialization_pipeline_job,
         deepen_uncertain_cells_pipeline_job,
     ],
-    minimum_interval_seconds=30,
+    minimum_interval_seconds=60,
     default_status=dg.DefaultSensorStatus.RUNNING,
 )
 def pipeline_trigger_sensor(context: dg.SensorEvaluationContext):
@@ -263,7 +263,7 @@ def _boot_cursor(cursor: str | None) -> tuple[str, int]:
 
 @dg.sensor(
     jobs=[job for job in (capture_defs.jobs or []) if job.name in (CANARY_JOB_NAME, TOPT_LIVE_JOB_NAME)],
-    minimum_interval_seconds=30,
+    minimum_interval_seconds=300,
     default_status=dg.DefaultSensorStatus.RUNNING,
 )
 def boot_canary_sensor(context: dg.SensorEvaluationContext):

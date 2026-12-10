@@ -15,5 +15,6 @@ def connect(*, autocommit: bool = False) -> psycopg.Connection:
     return psycopg.connect(
         settings.database_url,
         connect_timeout=settings.database_connect_timeout_seconds,
+        options="-c lock_timeout=30000 -c statement_timeout=600000",
         autocommit=autocommit,
     )

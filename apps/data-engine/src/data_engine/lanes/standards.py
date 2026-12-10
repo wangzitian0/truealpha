@@ -82,7 +82,7 @@ STANDARD_BACKFILL_CATCHUP_INTERVAL_SECONDS = 900
 
 HEAD_REPORTS_JOB_NAME = "head_reports_pipeline"
 HEAD_REPORTS_SENSOR_NAME = "head_reports_on_pointer_advance"
-HEAD_REPORTS_SENSOR_INTERVAL_SECONDS = 30
+HEAD_REPORTS_SENSOR_INTERVAL_SECONDS = 300
 HEAD_REPORTS_CRON = load_environment_contract().lane_cron("head_reports_schedule")
 
 _DOWNSTREAM_OPS = ("run_theme_purity", "run_supply_chain_exposure", "run_analyst_ratings", "run_question_coverage")
