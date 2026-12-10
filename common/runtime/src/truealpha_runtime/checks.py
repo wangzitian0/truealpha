@@ -134,7 +134,7 @@ class ObjectStorageCheck:
         self.settings = settings
         self._injected_store = store
         self._store: S3RawObjectStore | None = None
-        self._store_key: tuple[str, str, str, str] | None = None
+        self._store_key: tuple[str | None, str, str, str] | None = None
 
     def _get_store(self) -> S3RawObjectStore:
         if self._injected_store is not None:

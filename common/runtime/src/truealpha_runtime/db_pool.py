@@ -49,6 +49,10 @@ def close_pools() -> None:
 atexit.register(close_pools)
 
 
+def _is_unpatched_connect(fn: Any) -> bool:
+    return fn is _ORIG_PSYCOPG_CONNECT or getattr(fn, "_real_connect", None) is _ORIG_PSYCOPG_CONNECT
+
+
 @contextmanager
 def pooled_connection(
     dsn: str,
@@ -60,7 +64,7 @@ def pooled_connection(
 ) -> Iterator[psycopg.Connection[Any]]:
     """Yield a pooled PostgreSQL connection, falling back to direct connect when monkeypatched or overridden."""
     connector = connect_fn or psycopg.connect
-    if force_direct or psycopg.connect is not _ORIG_PSYCOPG_CONNECT or connector is not _ORIG_PSYCOPG_CONNECT:
+    if force_direct or not _is_unpatched_connect(psycopg.connect) or not _is_unpatched_connect(connector):
         kwargs: dict[str, Any] = {"connect_timeout": connect_timeout}
         if use_dict_row:
             kwargs["row_factory"] = dict_row
