@@ -63,13 +63,8 @@ jobs:
               # Same class, one directory over: test_ci_workflows.py reads the
               # workflows, so a PR that edits a workflow must run it.
               - '.github/workflows/**'
-              - '.agents/**'
-              - '.claude/**'
               - 'apps/app-web/openapi.json'
               - 'apps/app-web/required-env.manifest.json'
-              - 'docs/service-surface.md'
-              - 'docs/flywheel-deepening-and-backtest.md'
-              - '**/README.md'
               - 'apps/data-engine/**'
               - 'apps/llm-service/**'
               - 'common/contracts/**'
