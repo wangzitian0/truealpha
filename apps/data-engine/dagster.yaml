@@ -31,6 +31,11 @@ compute_logs:
 telemetry:
   enabled: false
 
+# AssetDaemon is unused here; disable its idle 30s tick loop.
+auto_materialize:
+  enabled: false
+  use_sensors: false
+
 # Run launcher (#1442). Each run is a child process of the code server, and a container
 # restart kills it. MonitoredRunLauncher asks the code server whether it still executes a
 # STARTED run, so the run monitor marks a lost run failed at its next poll. It also writes
@@ -66,6 +71,7 @@ run_monitoring:
 # A run that does not wait always holds one slot, finishes, and passes it to the next queued run.
 # The queue does not start a run that exceeds a limit and starts the next one.
 run_queue:
+  dequeue_interval_seconds: 30
   max_concurrent_runs: 2
   tag_concurrency_limits:
     - key: truealpha/waits_for_runs

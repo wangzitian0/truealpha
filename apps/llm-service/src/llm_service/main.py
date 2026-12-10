@@ -298,7 +298,7 @@ init_service(
         "object_storage": ObjectStorageCheck(settings),
     },
     health_extra=_data_engine_health_extra,
-    check_timeout_seconds=10.0,
+    check_timeout_seconds=3.0,
     cache_seconds=5.0,
 )
 

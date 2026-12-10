@@ -553,7 +553,7 @@ topt_baseline_schedule = _tick_schedule("topt_baseline_schedule", topt_baseline_
 
 
 OUTPUT_INVARIANTS_SENSOR_NAME = "output_invariants_on_advance"
-OUTPUT_INVARIANTS_SENSOR_INTERVAL_SECONDS = 60
+OUTPUT_INVARIANTS_SENSOR_INTERVAL_SECONDS = 300
 
 
 @dg.sensor(
