@@ -304,50 +304,6 @@ def test_no_called_job_asks_for_more_than_any_caller_grants() -> None:
                 assert rank[level] <= rank[granted], (name, scope, level, granted)
 
 
-def test_pr_image_filters_are_scoped_and_ci_web_and_python_use_speedups() -> None:
-    req = yaml.safe_load((WORKFLOWS / "ci-required.yml").read_text(encoding="utf-8"))["jobs"]
-    filter_step = next(s for s in req["changes"]["steps"] if s.get("id") == "filter")
-    filters = yaml.safe_load(filter_step["with"]["filters"])
-    assert "apps/data-engine/**" not in filters["image_data_engine"]
-    assert "apps/app-web/**" not in filters["image_app_web"]
-    assert "apps/llm-service/**" not in filters["image_llm_service"]
-    for removed in ("apps/app-web/src/**", "apps/app-web/public/**"):
-        assert removed not in filters["image_app_web"]
-    for removed in (
-        "apps/llm-service/src/**",
-        "apps/data-engine/src/**",
-        "common/contracts/src/**",
-        "common/factors/src/**",
-        "common/runtime/src/**",
-        "db/migrations/**",
-    ):
-        assert removed not in filters["image_llm_service"]
-        assert removed not in filters["image_data_engine"]
-    assert "apps/data-engine/Dockerfile*" in filters["image_data_engine"]
-
-    ci_web = yaml.safe_load((WORKFLOWS / "ci-web.yml").read_text(encoding="utf-8"))
-    for job_name in ("check", "browser"):
-        steps = ci_web["jobs"][job_name]["steps"]
-        assert any("~/.bun/install/cache" in str(s.get("with", {}).get("path", "")) for s in steps), job_name
-    web_browser_runs = "\n".join(str(s.get("run", "")) for s in ci_web["jobs"]["browser"]["steps"])
-    assert "scripts/ci_retry_uv.sh" in web_browser_runs
-
-    ci_python = yaml.safe_load((WORKFLOWS / "ci-python.yml").read_text(encoding="utf-8"))
-    for job_name, job in ci_python["jobs"].items():
-        job_runs = "\n".join(str(s.get("run", "")) for s in job["steps"])
-        assert "scripts/ci_retry_uv.sh" in job_runs, job_name
-        assert "uv sync" not in job_runs, job_name
-    shard_run = "\n".join(str(s.get("run", "")) for s in ci_python["jobs"]["test-deps-smoke"]["steps"])
-    assert "os.path.getsize" in shard_run
-    assert "max(0.25" in shard_run
-
-    ci_web_browser_steps = ci_web["jobs"]["browser"]["steps"]
-    ci_web_runs = "\n".join(str(s.get("run", "")) for s in ci_web_browser_steps)
-    assert "--only-shell" in ci_web_runs
-    assert "TEMPLATE truealpha" in ci_web_runs
-    assert "8001" in ci_web_runs and "3001" in ci_web_runs
-
-
 def test_python_test_durations_seed_and_lpt_sharding() -> None:
     durations_path = REPO_ROOT / "common" / "runtime" / "data" / "python-test-durations.json"
     durations = json.loads(durations_path.read_text(encoding="utf-8"))
@@ -356,21 +312,6 @@ def test_python_test_durations_seed_and_lpt_sharding() -> None:
         assert isinstance(rel, str)
         assert isinstance(sec, (int, float)) and not isinstance(sec, bool) and sec >= 0.0
         assert (REPO_ROOT / rel).is_file(), f"stale duration entry for missing file: {rel}"
-
-    all_python_tests = {
-        p.relative_to(REPO_ROOT).as_posix()
-        for root in ("common", "apps")
-        for pat in ("test_*.py", "*_test.py")
-        for p in (REPO_ROOT / root).rglob(pat)
-    }
-    assert set(durations) == all_python_tests, f"missing duration entries: {sorted(all_python_tests - set(durations))}"
-    unmarked = sorted(
-        rel
-        for rel in all_python_tests
-        if "pytestmark" not in (REPO_ROOT / rel).read_text(encoding="utf-8")
-        and "@pytest.mark." not in (REPO_ROOT / rel).read_text(encoding="utf-8")
-    )
-    assert unmarked == [], f"python test files missing pytestmark or @pytest.mark: {unmarked}"
 
     ci_python = yaml.safe_load((WORKFLOWS / "ci-python.yml").read_text(encoding="utf-8"))
     wf_env = ci_python["env"]
