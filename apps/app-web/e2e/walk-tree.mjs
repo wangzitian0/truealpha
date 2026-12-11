@@ -211,10 +211,14 @@ async function assertDynamicDetailRenders(page, path, problems, spec) {
     return;
   }
   if (found.kind === "empty") {
-    if (spec.requiredInLocalFixture || !isLocalCiFixture || process.env.TA_REQUIRE_ALL_DYNAMIC === "1") {
+    if (
+      process.env.TA_REQUIRE_ALL_DYNAMIC === "1" ||
+      (!spec.ownerScoped && (spec.requiredInLocalFixture || !isLocalCiFixture))
+    ) {
       problems.push(`${spec.name}: ${spec.listPath} rendered empty notice in populated mode`);
     } else {
-      console.log(`  fact [${spec.name}]: ${spec.listPath} rendered empty notice on local CI fixture, skipping dynamic detail walk`);
+      const reason = spec.ownerScoped ? "owner-scoped library" : "local CI fixture";
+      console.log(`  fact [${spec.name}]: ${spec.listPath} rendered empty notice on ${reason}, skipping dynamic detail walk`);
     }
     return;
   }
@@ -263,6 +267,9 @@ const DYNAMIC_DETAIL_SPECS = [
     routePattern: "/research/library/[id]",
     headingId: "doc-detail-heading",
     requiredInLocalFixture: false,
+    // app.research_documents enforces per-principal RLS; read-only principal:e2e:* walk
+    // accounts own 0 docs unless explicitly seeded or TA_REQUIRE_ALL_DYNAMIC=1.
+    ownerScoped: true,
   },
 ];
 
