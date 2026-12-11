@@ -99,6 +99,8 @@ _TELEMETRY = Telemetry.init(
     manifest=EnvironmentManifest.from_model(Settings, source="apps/data-engine"),
     log_level=logging.INFO,
 )
+for _noisy_logger in ("dagster", "grpc", "httpx", "httpcore"):
+    logging.getLogger(_noisy_logger).setLevel(logging.WARNING)
 
 
 def with_in_process_executor(definitions: dg.Definitions) -> dg.Definitions:

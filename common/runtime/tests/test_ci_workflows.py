@@ -272,3 +272,13 @@ sys.exit(2)
     assert res_exhausted.returncode == 2
     sync_calls = [line for line in log_file.read_text(encoding="utf-8").splitlines() if line.startswith("sync ")]
     assert len(sync_calls) == 4  # 1 initial + 3 retries
+
+
+def test_release_images_publish_and_promote_run_on_single_vm() -> None:
+    """Publish and promote loop on 1 VM instead of fanning out 3 VMs while keeping build matrixed."""
+    workflow = yaml.safe_load((WORKFLOWS / "release-images.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    assert "matrix" in jobs["build"]["strategy"]
+    for job_name in ("publish", "promote"):
+        assert "strategy" not in jobs[job_name], f"{job_name} should loop on one runner instead of matrix fanning out"
+        assert jobs[job_name]["permissions"] == {"contents": "read", "packages": "write"}

@@ -119,3 +119,12 @@ def test_an_error_log_reaches_the_collector_under_the_rendered_identity() -> Non
     for attributes in resources:
         for key, value in expected.items():
             assert attributes.get(key) == value, f"{key} is {attributes.get(key)!r}"
+
+
+def test_noisy_framework_loggers_are_capped_at_warning() -> None:
+    import logging
+
+    import data_engine.dagster_defs  # noqa: F401 - module import applies logger levels
+
+    for logger_name in ("dagster", "grpc", "httpx", "httpcore"):
+        assert logging.getLogger(logger_name).level == logging.WARNING
