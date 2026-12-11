@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -75,9 +76,24 @@ def _get(
     source: str = DataSource.SEC.value,
     endpoint: str = "browse-edgar",
     caller: str = "universe_plane._get",
+    http: Any = None,
 ) -> tuple[int, bytes]:
-    with create_http_client(headers=headers or {}, timeout=30.0, follow_redirects=True, max_attempts=1) as client:
-        response = gateway.http_get(client, source, endpoint, url, identity=identity, caller=caller, max_attempts=3)
+    client_cm = (
+        nullcontext(http)
+        if http is not None
+        else create_http_client(
+            headers=headers or {},
+            timeout=30.0,
+            follow_redirects=True,
+            max_attempts=1,
+            propagate_trace=False,
+        )
+    )
+    req_kw: dict[str, Any] = {"headers": headers} if http is not None and headers else {}
+    with client_cm as client:
+        response = gateway.http_get(
+            client, source, endpoint, url, identity=identity, caller=caller, max_attempts=3, **req_kw
+        )
     return int(response.status_code), bytes(response.content)
 
 
@@ -127,7 +143,7 @@ def _post_openfigi_batches(
         )
         offset += len(chunk)
 
-    with create_http_client(timeout=30.0, max_attempts=1) as client:
+    with create_http_client(timeout=30.0, max_attempts=1, propagate_trace=False) as client:
         return openfigi.map_jobs(
             client,
             items,
@@ -228,6 +244,7 @@ def _ensure_ciks_for_tickers(
     user_agent: str,
     figis: Mapping[str, str] | None = None,
     landed_ciks: Mapping[str, int] | None = None,
+    http: Any = None,
 ) -> None:
     """Resolve missing CIKs and raise if any constituent identifier remains unresolved.
 
@@ -238,7 +255,7 @@ def _ensure_ciks_for_tickers(
     for ticker in tickers:
         normalized = ticker.replace(".", "-")
         if normalized not in cik_index:
-            fallback = _resolve_cik_via_edgar(ticker, user_agent=user_agent)
+            fallback = _resolve_cik_via_edgar(ticker, user_agent=user_agent, http=http)
             if fallback is not None:
                 cik_index[normalized] = fallback
         if normalized not in cik_index and landed_ciks and ticker in landed_ciks:
@@ -396,73 +413,74 @@ def _refresh_nport_constituents(
 
     assert source.nport_ticker is not None
     fetched_at = datetime.now(UTC)
-    client = http or sec.client()
-    cik, series_id = nport.fund_series(client, source.nport_ticker)
-    accession, filing_date = nport.latest_nport_accession(client, series_id)
-    xml = nport.fetch_nport_xml(client, cik, accession)
-    info, all_holdings = nport.parse_nport(xml)
-    filing_dt = datetime.fromisoformat(filing_date).replace(tzinfo=UTC)
-    effective_as_of = as_of or date.fromisoformat(info.get("report_period") or filing_date)
+    with nullcontext(http) if http is not None else sec.client() as client:
+        cik, series_id = nport.fund_series(client, source.nport_ticker)
+        accession, filing_date = nport.latest_nport_accession(client, series_id)
+        xml = nport.fetch_nport_xml(client, cik, accession)
+        info, all_holdings = nport.parse_nport(xml)
+        filing_dt = datetime.fromisoformat(filing_date).replace(tzinfo=UTC)
+        effective_as_of = as_of or date.fromisoformat(info.get("report_period") or filing_date)
 
-    fetch_id = raw_store.insert_fetch(
-        connection,
-        source=DataSource.NPORT,
-        source_record_id=f"nport-constituents:{source.etf}:{accession}",
-        body=xml,
-        content_type="application/xml",
-        fetched_at=fetched_at,
-        recorded_at=fetched_at,
-        source_published_at=filing_dt,
-        metadata={"cik": cik, "series_id": series_id, "ticker": source.nport_ticker},
-    )
-
-    holdings = [h for h in all_holdings if h.asset_cat == "EC" and (h.isin is not None or h.cusip is not None)]
-    if not holdings:
-        raise ValueError(f"{source.etf} N-PORT {accession} yielded 0 equity holdings")
-
-    job_keys = list(
-        dict.fromkeys(("ID_ISIN", h.isin) if h.isin is not None else ("ID_CUSIP", str(h.cusip)) for h in holdings)
-    )
-    resolved_ids = _resolve_nport_identifiers(connection, job_keys, as_of=effective_as_of, api_key=openfigi_api_key)
-    cik_index, title_tickers = _load_sec_nport_indexes(http, resolved_ids)
-    by_ticker = _aggregate_nport_holdings(holdings, resolved_ids, etf=source.etf, title_tickers=title_tickers)
-    _ensure_ciks_for_tickers(
-        list(by_ticker),
-        cik_index,
-        etf=source.etf,
-        user_agent=_settings.sec_user_agent,
-        landed_ciks=_landed_ciks(connection, source.etf, list(by_ticker)),
-    )
-
-    _insert_new_constituent_facts(
-        connection,
-        [
-            (
-                source.etf,
-                effective_as_of,
-                DataSource.NPORT.value,
-                fetch_id,
-                ticker,
-                by_ticker[ticker][0],
-                by_ticker[ticker][1],
-                cik_index[ticker.replace(".", "-")],
-                by_ticker[ticker][2],
-                filing_dt,
-                None,
-                None,
-            )
-            for ticker in sorted(by_ticker)
-        ],
-    )
-    if source.mic is None:
-        mic_index = sec.ticker_mic_index(http) if http is not None else sec.ticker_mic_index()
-        _seed_sec_listing_mic_aliases(
+        fetch_id = raw_store.insert_fetch(
             connection,
-            sorted(by_ticker),
-            mic_index=mic_index,
-            valid_from=effective_as_of,
-            transaction_time=filing_dt,
+            source=DataSource.NPORT,
+            source_record_id=f"nport-constituents:{source.etf}:{accession}",
+            body=xml,
+            content_type="application/xml",
+            fetched_at=fetched_at,
+            recorded_at=fetched_at,
+            source_published_at=filing_dt,
+            metadata={"cik": cik, "series_id": series_id, "ticker": source.nport_ticker},
         )
+
+        holdings = [h for h in all_holdings if h.asset_cat == "EC" and (h.isin is not None or h.cusip is not None)]
+        if not holdings:
+            raise ValueError(f"{source.etf} N-PORT {accession} yielded 0 equity holdings")
+
+        job_keys = list(
+            dict.fromkeys(("ID_ISIN", h.isin) if h.isin is not None else ("ID_CUSIP", str(h.cusip)) for h in holdings)
+        )
+        resolved_ids = _resolve_nport_identifiers(connection, job_keys, as_of=effective_as_of, api_key=openfigi_api_key)
+        cik_index, title_tickers = _load_sec_nport_indexes(client, resolved_ids)
+        by_ticker = _aggregate_nport_holdings(holdings, resolved_ids, etf=source.etf, title_tickers=title_tickers)
+        _ensure_ciks_for_tickers(
+            list(by_ticker),
+            cik_index,
+            etf=source.etf,
+            user_agent=_settings.sec_user_agent,
+            landed_ciks=_landed_ciks(connection, source.etf, list(by_ticker)),
+            http=client,
+        )
+
+        _insert_new_constituent_facts(
+            connection,
+            [
+                (
+                    source.etf,
+                    effective_as_of,
+                    DataSource.NPORT.value,
+                    fetch_id,
+                    ticker,
+                    by_ticker[ticker][0],
+                    by_ticker[ticker][1],
+                    cik_index[ticker.replace(".", "-")],
+                    by_ticker[ticker][2],
+                    filing_dt,
+                    None,
+                    None,
+                )
+                for ticker in sorted(by_ticker)
+            ],
+        )
+        if source.mic is None:
+            mic_index = sec.ticker_mic_index(client)
+            _seed_sec_listing_mic_aliases(
+                connection,
+                sorted(by_ticker),
+                mic_index=mic_index,
+                valid_from=effective_as_of,
+                transaction_time=filing_dt,
+            )
     return len(by_ticker)
 
 
@@ -473,7 +491,7 @@ def _parse_edgar_cik(body: bytes) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _resolve_cik_via_edgar(ticker: str, *, user_agent: str) -> int | None:
+def _resolve_cik_via_edgar(ticker: str, *, user_agent: str, http: Any = None) -> int | None:
     status, body = _get(
         "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany"
         f"&ticker={ticker}&type=10-K&output=atom&count={nport.EDGAR_BROWSE_COUNT}",
@@ -482,6 +500,7 @@ def _resolve_cik_via_edgar(ticker: str, *, user_agent: str) -> int | None:
         source=DataSource.SEC.value,
         endpoint="browse-edgar",
         caller="universe_plane._resolve_cik_via_edgar",
+        http=http,
     )
     return _parse_edgar_cik(body) if status == 200 else None
 
@@ -549,9 +568,12 @@ def refresh_etf_constituents(
     from data_engine.sources import sec
 
     tickers = [ticker for ticker, _name in rows]
-    cik_index = sec.ticker_cik_index()
-    figis = _resolve_figis(connection, tickers, as_of=as_of, api_key=openfigi_api_key)
-    _ensure_ciks_for_tickers(tickers, cik_index, etf=source.etf, user_agent=_settings.sec_user_agent, figis=figis)
+    with nullcontext(http) if http is not None else sec.client() as client:
+        cik_index = sec.ticker_cik_index(client)
+        figis = _resolve_figis(connection, tickers, as_of=as_of, api_key=openfigi_api_key)
+        _ensure_ciks_for_tickers(
+            tickers, cik_index, etf=source.etf, user_agent=_settings.sec_user_agent, figis=figis, http=client
+        )
 
     _insert_constituent_facts(
         connection,
@@ -761,9 +783,10 @@ def refresh_and_publish(
     report_date: date,
     note: str,
     openfigi_api_key: str = "",
+    http: Any = None,
 ) -> RefreshOutcome:
     """Refresh constituent facts and publish a new universe head only when membership changed."""
-    landed = refresh_etf_constituents(connection, source, openfigi_api_key=openfigi_api_key)
+    landed = refresh_etf_constituents(connection, source, openfigi_api_key=openfigi_api_key, http=http)
     fresh = build_denominator(connection, source, report_date=report_date)
     if fresh["instrument_mapping_sha256"] == current_head_mapping_sha(connection, source):
         return _summary(f"{source.etf}: {landed} rows landed; membership unchanged, head kept", fresh["excluded"])

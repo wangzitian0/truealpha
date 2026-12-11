@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import functools
+import sys
 from collections.abc import Callable
-from typing import overload
+from typing import Any, overload
 
 import dagster as dg
+from infra2_sdk.telemetry import bind_log_context
 
 from data_engine.sources import gateway
 
@@ -36,8 +38,22 @@ def external_op(
     def build(body: OpFunction) -> dg.OpDefinition:
         @functools.wraps(body)
         def attributed(context: dg.OpExecutionContext, *args: object, **kwargs: object) -> object:
-            with gateway.run_scope(run_key_of(context)):
-                return body(context, *args, **kwargs)
+            op_name = name
+            if op_name is None:
+                try:
+                    op_name = context.op.name
+                except Exception:  # noqa: BLE001
+                    op_name = getattr(body, "__name__", None)
+            ctx_fields: dict[str, Any] = {"infra.dagster.run_id": context.run_id}
+            if op_name:
+                ctx_fields["infra.dagster.op"] = op_name
+            with gateway.run_scope(run_key_of(context)), bind_log_context(**ctx_fields):
+                try:
+                    return body(context, *args, **kwargs)
+                finally:
+                    tele = getattr(sys.modules.get("data_engine.dagster_defs"), "_TELEMETRY", None)
+                    if tele is not None and getattr(tele, "enabled", False):
+                        tele.force_flush(timeout_millis=1_000)
 
         setattr(attributed, EXTERNAL_OP_MARK, True)
         return dg.op(name=name)(attributed)

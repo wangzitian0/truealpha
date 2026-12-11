@@ -1,7 +1,9 @@
 """Weekly universe refresh: constituents, N-PORT holdings, and identity enrichment."""
 
+import inspect
 import traceback
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from typing import Any
 
@@ -13,7 +15,7 @@ from data_engine import db
 from data_engine.config import settings
 from data_engine.external_op import external_op
 from data_engine.lanes.capture import is_universe_list_refresh_scheduled, is_universe_scheduled
-from data_engine.sources import gateway
+from data_engine.sources import gateway, sec
 
 UNIVERSE_REFRESH_JOB_NAME = "universe_refresh_pipeline"
 UNIVERSE_REFRESH_CRON = load_environment_contract().lane_cron("universe_refresh_schedule")
@@ -69,51 +71,68 @@ def _refresh_universes(
     active_sources = [source for source in universe_sources.values() if _is_source_refresh_enabled(source)]
     failures: list[tuple[str, Exception]] = []
 
-    for source in active_sources:
+    with ExitStack() as stack:
+        sec_client_box: list[Any] = []
 
-        def _run_constituents(conn: psycopg.Connection[Any], src: Any = source) -> None:
-            outcome = refresh_and_publish(
-                conn,
-                src,
-                report_date=latest_quarter_end(datetime.now(UTC).date()),
-                note="scheduled weekly refresh",
-                openfigi_api_key=settings.openfigi_api_key,
+        def _sec_http_kw(fn: Any) -> dict[str, Any]:
+            if "http" not in inspect.signature(fn).parameters:
+                return {}
+            if not sec_client_box:
+                sec_client_box.append(stack.enter_context(sec.client()))
+            return {"http": sec_client_box[0]}
+
+        for source in active_sources:
+
+            def _run_constituents(conn: psycopg.Connection[Any], src: Any = source) -> None:
+                outcome = refresh_and_publish(
+                    conn,
+                    src,
+                    report_date=latest_quarter_end(datetime.now(UTC).date()),
+                    note="scheduled weekly refresh",
+                    openfigi_api_key=settings.openfigi_api_key,
+                    **_sec_http_kw(refresh_and_publish),
+                )
+                context.log.info(outcome)
+                excluded = getattr(outcome, "excluded", ())
+                if excluded:
+                    excluded_by_universe[src.etf] = {
+                        "count": len(excluded),
+                        "tickers": [item["ticker"] for item in excluded],
+                        "reason": excluded[0]["reason"],
+                    }
+                    context.log.warning(f"constituents[{src.etf}] excluded: {outcome}")
+
+            _isolated_db_step(
+                context, f"constituents:{source.etf}", f"constituents[{source.etf}]", failures, _run_constituents
             )
-            context.log.info(outcome)
-            excluded = getattr(outcome, "excluded", ())
-            if excluded:
-                excluded_by_universe[src.etf] = {
-                    "count": len(excluded),
-                    "tickers": [item["ticker"] for item in excluded],
-                    "reason": excluded[0]["reason"],
-                }
-                context.log.warning(f"constituents[{src.etf}] excluded: {outcome}")
+
+        from data_engine.datahub.capture_core.nport_holdings import capture_fund_holdings
+
+        for source in active_sources:
+            ticker = source.nport_ticker
+            if ticker is None or not is_universe_scheduled(source.etf, settings.environment):
+                continue
+
+            def _run_nport(conn: psycopg.Connection[Any], t: str = ticker) -> None:
+                context.log.info(str(capture_fund_holdings(conn, t, **_sec_http_kw(capture_fund_holdings))))
+
+            _isolated_db_step(context, f"nport:{ticker}", f"nport[{ticker}]", failures, _run_nport)
+
+        from data_engine.datahub.capture_core.holdings_enrichment import enrich_holding_identities
 
         _isolated_db_step(
-            context, f"constituents:{source.etf}", f"constituents[{source.etf}]", failures, _run_constituents
+            context,
+            "identity-enrichment",
+            "holdings enrichment",
+            failures,
+            lambda conn: context.log.info(
+                str(
+                    enrich_holding_identities(
+                        conn, api_key=settings.openfigi_api_key, **_sec_http_kw(enrich_holding_identities)
+                    )
+                )
+            ),
         )
-
-    from data_engine.datahub.capture_core.nport_holdings import capture_fund_holdings
-
-    for source in active_sources:
-        ticker = source.nport_ticker
-        if ticker is None or not is_universe_scheduled(source.etf, settings.environment):
-            continue
-
-        def _run_nport(conn: psycopg.Connection[Any], t: str = ticker) -> None:
-            context.log.info(str(capture_fund_holdings(conn, t)))
-
-        _isolated_db_step(context, f"nport:{ticker}", f"nport[{ticker}]", failures, _run_nport)
-
-    from data_engine.datahub.capture_core.holdings_enrichment import enrich_holding_identities
-
-    _isolated_db_step(
-        context,
-        "identity-enrichment",
-        "holdings enrichment",
-        failures,
-        lambda conn: context.log.info(str(enrich_holding_identities(conn, api_key=settings.openfigi_api_key))),
-    )
     from truealpha_runtime.mart_refresh import refresh_mart_materialized_views
 
     _isolated_db_step(

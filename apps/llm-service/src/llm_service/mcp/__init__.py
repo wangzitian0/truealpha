@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from truealpha_runtime.issuer_modules_mart import IssuerModuleReader
@@ -34,6 +36,8 @@ def build_mcp_server(
     backtest_reader: BacktestReader | None = None,
     issuer_module_reader: IssuerModuleReader | None = None,
 ) -> FastMCP:
+    root_logger = logging.getLogger()
+    had_handlers = bool(root_logger.handlers)
     server = AuditedFastMCP(
         "truealpha-mcp",
         streamable_http_path="/",
@@ -43,6 +47,10 @@ def build_mcp_server(
             allowed_origins=settings.mcp_allowed_origins,
         ),
     )
+    if not had_handlers:
+        for handler in list(root_logger.handlers):
+            if type(handler).__name__ == "RichHandler":
+                root_logger.removeHandler(handler)
     url = settings.database_url
     register_panel_tools(server, metric_node_repository=metric_node_repository, database_url=url)
     register_strategy_tools(server, repository=repository, backtest_reader=backtest_reader, database_url=url)

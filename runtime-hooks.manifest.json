@@ -112,7 +112,7 @@
       "argv": [
         "sh",
         "-c",
-        "python3 -m infra2_sdk.delivery poll --url \"$APP_URL/api/health\" --expected-version \"$APP_VERSION_REF\" --timeout-seconds 120 --interval-seconds 5"
+        "python3 -m infra2_sdk.delivery poll --url \"$APP_URL/api/health\" --expected-version \"$APP_VERSION_REF\" --timeout-seconds 80 --interval-seconds 5"
       ],
       "needs": [
         "code",
@@ -120,7 +120,7 @@
       ],
       "writes": false,
       "accepts_scale": false,
-      "timeout_seconds": 120
+      "timeout_seconds": 85
     },
     {
       "id": "walk_tree",
@@ -190,7 +190,7 @@
       "argv": [
         "sh",
         "-c",
-        "PYTHONPATH=common/runtime/src python -m truealpha_tools.prod_surface"
+        "PYTHONPATH=common/runtime/src python -m truealpha_tools.prod_surface --check-mcp-unauth"
       ],
       "needs": [
         "running_service"

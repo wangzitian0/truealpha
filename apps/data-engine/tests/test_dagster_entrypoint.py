@@ -201,3 +201,13 @@ def test_entrypoint_boot_heartbeat_fails_soft_without_leaking_secrets(tmp_path):
     assert target_log.exists(), "exec did not run after boot heartbeat failed soft"
     assert "warning: could not record data-engine boot heartbeat:" in result.stderr
     assert "fake-db-secret" not in result.stdout + result.stderr
+
+
+def test_entrypoint_appends_dagster_search_path_with_ampersand_when_dsn_has_query_params(tmp_path):
+    dsn_with_query = f"{SECRET_VALUES['DATABASE_URL']}?sslmode=require"
+    values = {**SECRET_VALUES, "DATABASE_URL": dsn_with_query}
+    result, target_log = _run_entrypoint(tmp_path, declared=[*SECRET_VALUES, "DAGSTER_POSTGRES_URL"], values=values)
+
+    assert result.returncode == 0, result.stderr
+    ran = target_log.read_text(encoding="utf-8").splitlines()
+    assert ran[3] == f"DAGSTER_POSTGRES_URL={dsn_with_query}&options=-csearch_path%3Ddagster"

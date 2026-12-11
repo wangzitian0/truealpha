@@ -646,3 +646,52 @@ def test_prod_surface_getter_does_not_request_a_redirect_target_of_another_schem
     monkeypatch.setattr(prod_surface, "_fetch_one", _fetch)
     assert default_http_get()("https://app.invalid/") == (307, "")
     assert requested == ["https://app.invalid/"]
+
+
+def test_prod_surface_check_mcp_unauth_requires_no_credentials_and_emits_heartbeat(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    base = "https://truealpha.club"
+    clock = [0.0]
+    calls = 0
+
+    def _get(url: str) -> tuple[int, str]:
+        nonlocal calls
+        calls += 1
+        if url == f"{base}/api/health" and calls == 1:
+            return 503, "starting"
+        if url == f"{base}/api/health":
+            return 200, _healthy_payload()
+        return 200, "<html></html>"
+
+    def _sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    def _req(method: str, url: str, _headers: dict[str, str], _body: bytes | None) -> tuple[int, dict[str, str], str]:
+        assert method == "POST" and url == f"{base}/api/mcp/"
+        return 401, {}, '{"error":"invalid_token"}'
+
+    problems = verify_prod_surface(
+        base,
+        version_ref="v0.3.8",
+        http_get=_get,
+        http_request=_req,
+        retry_timeout_seconds=10.0,
+        retry_interval_seconds=2.0,
+        sleep_fn=_sleep,
+        now_fn=lambda: clock[0],
+        check_mcp_unauth=True,
+    )
+    assert problems == []
+    out = capsys.readouterr()
+    assert "prod_surface: waiting" in out.out
+    assert out.err == ""
+
+    open_problems = verify_prod_surface(
+        base,
+        version_ref="v0.3.8",
+        http_get=_get,
+        http_request=lambda *_a: (200, {}, "{}"),
+        check_mcp_unauth=True,
+    )
+    assert any("expected 401" in p for p in open_problems)

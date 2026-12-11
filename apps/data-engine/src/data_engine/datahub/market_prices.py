@@ -130,7 +130,10 @@ class TwelveDataClient:
     def _default_transport(self, url: str) -> tuple[int, bytes]:
         identity = self._time_series_identity(url)
         with create_http_client(
-            headers={"User-Agent": "TrueAlpha-DataEngine/1.0"}, timeout=30.0, max_attempts=1
+            headers={"User-Agent": "TrueAlpha-DataEngine/1.0"},
+            timeout=30.0,
+            max_attempts=1,
+            propagate_trace=False,
         ) as client:
             response = gateway.http_get(
                 client, TWELVE_DATA_SEAT, "time_series", url, identity=identity, caller=self.caller
@@ -157,7 +160,12 @@ class TwelveDataClient:
         use_shared_client = self.transport_fn == self._default_transport
         identity = self._time_series_identity(url) if use_shared_client else None
         client_cm = (
-            create_http_client(headers={"User-Agent": "TrueAlpha-DataEngine/1.0"}, timeout=30.0, max_attempts=1)
+            create_http_client(
+                headers={"User-Agent": "TrueAlpha-DataEngine/1.0"},
+                timeout=30.0,
+                max_attempts=1,
+                propagate_trace=False,
+            )
             if use_shared_client
             else nullcontext(None)
         )

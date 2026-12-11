@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import {
   type BrowserTelemetryConfig,
   emitBrowserPageLoad,
@@ -39,10 +39,25 @@ class TelemetryErrorBoundary extends React.Component<
 }
 
 function BrowserTelemetryInner(props: BrowserTelemetryConfig): null {
+  const initKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
     const clientId = props.openpanelClientId.trim();
     const apiUrl = normalizeHttpUrl(props.openpanelApiUrl);
     const scriptUrl = resolveOpenPanelScriptUrl(props.openpanelApiUrl, props.openpanelScriptUrl);
+    const initKey = JSON.stringify([
+      clientId,
+      apiUrl,
+      scriptUrl,
+      props.openpanelEnvironment,
+      props.otelEndpoint,
+      props.otelEnvironment,
+      props.gitSha,
+      props.serviceName,
+      props.serviceVersion ?? "",
+    ]);
+    if (initKeyRef.current === initKey) return;
+    initKeyRef.current = initKey;
 
     if (clientId && apiUrl && scriptUrl && typeof window !== "undefined") {
       if (typeof window.op !== "function") {
@@ -59,7 +74,7 @@ function BrowserTelemetryInner(props: BrowserTelemetryConfig): null {
         trackScreenViews: true,
       });
       window.op("setGlobalProperties", {
-        environment: props.openpanelEnvironment.trim() || "dev",
+        deployment_environment: props.openpanelEnvironment.trim() || "local_dev",
         service: props.serviceName.trim() || "truealpha-app-web",
         source: "frontend",
       });
@@ -84,6 +99,7 @@ function BrowserTelemetryInner(props: BrowserTelemetryConfig): null {
     props.otelEnvironment,
     props.gitSha,
     props.serviceName,
+    props.serviceVersion,
   ]);
 
   return null;

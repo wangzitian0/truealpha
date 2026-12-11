@@ -110,7 +110,7 @@ class RuntimeSettings(CoreRuntimeSettings):
             EnvironmentTier.GITHUB_CI,
         }
 
-    def to_s3_settings(self) -> S3:
+    def to_s3_settings(self, *, connect_timeout: float | None = None, read_timeout: float | None = None) -> S3:
         endpoint = (self.s3_endpoint or "").strip()
         access_key = self.s3_access_key.strip()
         secret_key = self.s3_secret_key.get_secret_value().strip()
@@ -118,6 +118,7 @@ class RuntimeSettings(CoreRuntimeSettings):
             raise ValueError("S3_ENDPOINT must not be empty")
         if not access_key or not secret_key:
             raise ValueError("S3_ACCESS_KEY and S3_SECRET_KEY must not be empty")
+        default_timeout = float(self.s3_connect_timeout_seconds)
         return S3(
             endpoint_url=endpoint,
             bucket=self.s3_bucket,
@@ -125,6 +126,6 @@ class RuntimeSettings(CoreRuntimeSettings):
             secret_access_key=secret_key,
             region=self.s3_region,
             use_path_style=True,
-            connect_timeout=float(self.s3_connect_timeout_seconds),
-            read_timeout=float(self.s3_connect_timeout_seconds),
+            connect_timeout=default_timeout if connect_timeout is None else float(connect_timeout),
+            read_timeout=default_timeout if read_timeout is None else float(read_timeout),
         )

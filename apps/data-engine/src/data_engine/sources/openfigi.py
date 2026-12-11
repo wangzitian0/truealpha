@@ -47,6 +47,7 @@ def map_jobs(
             retry_statuses=(429,),
             backoff_base=10.0,
             max_backoff=10.0,
+            retry_non_idempotent=True,
             sleep=sleep,
         )
         if resp.status_code == 429:

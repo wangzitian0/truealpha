@@ -110,7 +110,11 @@ def has_landed(connection: psycopg.Connection[Any], key: FetchKey) -> bool:
 
 def fetch_year(year: int, identity: FetchKey) -> bytes:
     with create_http_client(
-        headers={"User-Agent": USER_AGENT}, timeout=REQUEST_TIMEOUT_SECONDS, follow_redirects=True, max_attempts=1
+        headers={"User-Agent": USER_AGENT},
+        timeout=REQUEST_TIMEOUT_SECONDS,
+        follow_redirects=True,
+        max_attempts=1,
+        propagate_trace=False,
     ) as client:
         response = gateway.http_get(
             client,

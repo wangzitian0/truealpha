@@ -100,6 +100,14 @@ class RetryBudget:
             return None
         return wait
 
+    def wait_before_next_transport_error(self) -> float | None:
+        if self.attempts >= self.spec.max_attempts:
+            return None
+        wait = RetryPolicy(self.spec).wait_seconds(self.attempts, jitter())
+        if clock() - self.started_at + wait > self.spec.deadline_seconds:
+            return None
+        return wait
+
 
 class ModelPacer:
     """Enforce per-environment concurrency slots and per-minute rate window."""

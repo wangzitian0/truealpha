@@ -625,9 +625,9 @@ def invoke(
                 "on conflict (invocation_id) do nothing",
                 (
                     invocation.invocation_id,
-                    settings.llm_provider,
+                    llm_cfg.provider,
                     invocation.model,
-                    urlparse(llm_cfg.base_url).hostname or "",
+                    urlparse(llm_cfg.base_url or "").hostname or "",
                     standard,
                     resolved_cik,
                     resolved_key,

@@ -1012,14 +1012,25 @@ def test_nightly_verdicts_default_http_get_sends_ops_user_agent(monkeypatch: pyt
         status_code = 200
         content = b'{"status":"ok"}'
 
-    def _fake_get(
-        url: str, *, headers: dict[str, str] | None = None, timeout: float = 0.0, follow_redirects: bool = True
-    ) -> _Resp:
-        del url, timeout, follow_redirects
-        captured_headers.append({k.lower(): v for k, v in (headers or {}).items()})
-        return _Resp()
+    class _FakeClient:
+        def __init__(self, **kwargs: object) -> None:
+            raw_headers = kwargs.get("headers")
+            self._headers = {
+                str(k).lower(): str(v) for k, v in (raw_headers.items() if hasattr(raw_headers, "items") else ())
+            }
 
-    monkeypatch.setattr(httpx, "get", _fake_get)
+        def __enter__(self) -> _FakeClient:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def get(self, url: str) -> _Resp:
+            del url
+            captured_headers.append(self._headers)
+            return _Resp()
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
     nv_status, nv_body = _module._default_http_get("https://truealpha-staging.example.test/api/health")
     assert nv_status == 200 and "ok" in nv_body
     assert captured_headers[0]["user-agent"] == "truealpha-ops-audit/1.0"

@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from llm_service import main
 from llm_service.config import Settings
+from pydantic import SecretStr
 
 pytestmark = pytest.mark.gate
 
@@ -34,12 +35,18 @@ def test_a_deployed_boot_refuses_a_missing_injected_value_by_name(monkeypatch: p
 
 
 def test_a_deployed_boot_refuses_a_missing_mcp_credential(monkeypatch: pytest.MonkeyPatch) -> None:
-    """#42: the deployment must inject MCP_BEARER_TOKEN, SECRET_KEY, and S3_ENDPOINT."""
-    monkeypatch.setenv("GIT_COMMIT_SHA", "abc1234")
-    monkeypatch.setenv("CONFIGURATION_SHA256", "c" * 64)
-    monkeypatch.setenv("ENVIRONMENT", "staging")
-    monkeypatch.setenv("SECRET_KEY", "test-secret-key")
-    monkeypatch.setenv("S3_ENDPOINT", "http://127.0.0.1:9000")
+    """#42: the deployment must inject MCP_BEARER_TOKEN, SECRET_KEY, S3_*, and DATABASE_URL."""
+    for name, value in {
+        "GIT_COMMIT_SHA": "abc1234",
+        "CONFIGURATION_SHA256": "c" * 64,
+        "ENVIRONMENT": "staging",
+        "DATABASE_URL": "postgresql://app_service_login:pw@db:5432/truealpha",
+        "SECRET_KEY": "test-secret-key",
+        "S3_ENDPOINT": "http://127.0.0.1:9000",
+        "S3_ACCESS_KEY": "s3-access",
+        "S3_SECRET_KEY": "s3-secret",
+    }.items():
+        monkeypatch.setenv(name, value)
     monkeypatch.delenv("MCP_BEARER_TOKEN", raising=False)
     monkeypatch.setattr(main, "settings", Settings(_env_file=None, environment="staging"))
     with pytest.raises(ValueError) as failure:
@@ -50,14 +57,25 @@ def test_a_deployed_boot_refuses_a_missing_mcp_credential(monkeypatch: pytest.Mo
     monkeypatch.setenv("MCP_BEARER_TOKEN", "test-mcp-token")
     assert main.refuse_to_boot_on_a_missing_environment() is None
 
+    for required_var in ("DATABASE_URL", "S3_ACCESS_KEY", "S3_SECRET_KEY"):
+        monkeypatch.setenv(required_var, "")
+        with pytest.raises(ValueError, match=required_var):
+            main.refuse_to_boot_on_a_missing_environment()
+        monkeypatch.setenv(
+            required_var, "postgresql://u:p@db:5432/truealpha" if required_var == "DATABASE_URL" else "val"
+        )
+
 
 def test_a_deployed_boot_refuses_a_missing_configuration_hash(monkeypatch: pytest.MonkeyPatch) -> None:
     """The deployment injects CONFIGURATION_SHA256 (infra2_sdk shared env); a deployed boot without it fails."""
     for name, value in {
         "GIT_COMMIT_SHA": "abc1234",
         "ENVIRONMENT": "staging",
+        "DATABASE_URL": "postgresql://app_service_login:pw@db:5432/truealpha",
         "SECRET_KEY": "test-secret-key",
         "S3_ENDPOINT": "http://127.0.0.1:9000",
+        "S3_ACCESS_KEY": "s3-access",
+        "S3_SECRET_KEY": "s3-secret",
         "MCP_BEARER_TOKEN": "test-mcp-token",
     }.items():
         monkeypatch.setenv(name, value)
@@ -88,4 +106,5 @@ def test_llm_service_settings_owns_migrations_auth_and_s3_fields(
     assert not any(name.startswith("llm_") for name in Settings.model_fields)
     monkeypatch.setenv("MIGRATIONS_DATABASE_URL", "postgresql://admin:secret@db:5432/truealpha")
     resolved = Settings(_env_file=None)
-    assert resolved.migrations_database_url == "postgresql://admin:secret@db:5432/truealpha"
+    assert isinstance(resolved.migrations_database_url, SecretStr)
+    assert resolved.migrations_database_url.get_secret_value() == "postgresql://admin:secret@db:5432/truealpha"

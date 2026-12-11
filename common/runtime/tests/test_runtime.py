@@ -285,5 +285,6 @@ def test_graph_store_check_switches_role_and_rejects_unknown_roles(monkeypatch: 
     monkeypatch.setattr(psycopg, "connect", lambda *_a, **_k: _Conn())
     probe = GraphStoreCheck(settings, role="app_ops_reader").probe()
     assert probe.ok is True
-    assert executed[0] == "set local role app_ops_reader"
-    assert "to_regclass('staging.entities')" in executed[1]
+    assert "set local role app_ops_reader" in executed
+    assert "set local statement_timeout = '1500ms'" in executed
+    assert any("to_regclass('staging.entities')" in sql for sql in executed)

@@ -243,7 +243,7 @@
     },
     {
       "description": "",
-      "empty_ok": false,
+      "empty_ok": true,
       "env": "LLM_BASE_URL",
       "field": "llm_base_url",
       "group": "llm",

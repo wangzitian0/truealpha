@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as clock_time
 from decimal import Decimal
+from email.utils import parsedate_to_datetime
 from types import MappingProxyType
 from typing import Any, NoReturn, TypeVar
 
@@ -598,7 +599,7 @@ def record_call(
     except Exception as exc:
         record.ok = False
         if record.error is None:
-            record.error = f"{type(exc).__name__}: {exc}"[:_ERROR_LIMIT]
+            record.error = _sdk_redact(f"{type(exc).__name__}: {exc}")[:_ERROR_LIMIT]
         raise
     finally:
         _active.reset(token)
@@ -644,10 +645,19 @@ def _retry_delay(response: Any | None, attempt_index: int, *, backoff_base: floa
     if response is not None:
         raw_after = getattr(response, "headers", {}).get("Retry-After") if hasattr(response, "headers") else None
         if raw_after is not None:
+            text = str(raw_after).strip()
             try:
-                return max(0.0, min(float(max_backoff), float(str(raw_after).strip())))
+                return max(0.0, min(float(max_backoff), float(text)))
             except ValueError:
-                pass
+                try:
+                    retry_at = parsedate_to_datetime(text)
+                except (TypeError, ValueError):
+                    retry_at = None
+                if retry_at is not None:
+                    if retry_at.tzinfo is None:
+                        retry_at = retry_at.replace(tzinfo=UTC)
+                    delay = (retry_at.astimezone(UTC) - datetime.now(UTC)).total_seconds()
+                    return max(0.0, min(float(max_backoff), delay))
     return float(min(max_backoff, backoff_base * (2**attempt_index)))
 
 
@@ -679,6 +689,9 @@ def retry_http_request(
             continue
         status = getattr(response, "status_code", None)
         if status is not None and int(status) in statuses and attempt + 1 < attempts:
+            close_fn = getattr(response, "close", None)
+            if callable(close_fn):
+                close_fn()
             sleep(_retry_delay(response, attempt, backoff_base=backoff_base, max_backoff=max_backoff))
             continue
         return response
@@ -731,7 +744,7 @@ def _http_request(
         retry_statuses=retry_statuses,
         backoff_base=backoff_base,
         max_backoff=max_backoff,
-        retry_non_idempotent=kwargs.pop("retry_non_idempotent", max_attempts > 1),
+        retry_non_idempotent=kwargs.pop("retry_non_idempotent", False),
         sleep=sleep,
         **kwargs,
     )
@@ -753,7 +766,7 @@ def _vendor_message(body: bytes) -> str | None:
     if isinstance(payload, dict):
         for key in ("message", "error", "detail", "Message"):
             if isinstance(value := payload.get(key), str) and value:
-                return value[:300]
+                return _sdk_redact(value)[:300]
     return None
 
 

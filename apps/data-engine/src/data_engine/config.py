@@ -7,7 +7,7 @@ from truealpha_runtime.config import _schema_field as _f
 
 LLM_API_KEY_ENV = "LLM_API_KEY"
 _DEFAULT_LLM_PROVIDER = "zai"
-_DEFAULT_LLM_BASE_URL = "https://api.z.ai/api/coding/paas/v4"
+_DEFAULT_LLM_BASE_URL = ""
 _DEFAULT_LLM_SMALL_MODEL = "glm-5.3-flash"
 
 
@@ -41,7 +41,7 @@ class Settings(RuntimeSettings):
     twelve_data_api_key: str = _f("", "vendors", empty_ok=True, sensitive=True)
     external_call_ledger: Literal["postgres", "off"] = _f("postgres", "runtime")
     llm_api_key: str = _f("", "llm", validation_alias=LLM_API_KEY_ENV, empty_ok=True, sensitive=True)
-    llm_base_url: str = _f(_DEFAULT_LLM_BASE_URL, "llm")
+    llm_base_url: str = _f(_DEFAULT_LLM_BASE_URL, "llm", empty_ok=True)
     llm_small_model: str = _f(_DEFAULT_LLM_SMALL_MODEL, "llm")
     llm_large_model: str = _f("", "llm", empty_ok=True)
     llm_provider: str = _f(_DEFAULT_LLM_PROVIDER, "llm")

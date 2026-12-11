@@ -133,13 +133,13 @@
     },
     {
       "description": "PostgreSQL DSN for schema migrations (superuser; the server of DATABASE_URL)",
-      "empty_ok": false,
+      "empty_ok": true,
       "env": "MIGRATIONS_DATABASE_URL",
       "field": "migrations_database_url",
       "group": "postgres",
       "has_default": true,
       "required": false,
-      "sensitive": false
+      "sensitive": true
     },
     {
       "description": "HS256 session signing key",
