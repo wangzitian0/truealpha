@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, Literal, Protocol
+from typing import Literal
 
 import psycopg
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from truealpha_runtime.checks import redact_postgres_exception
 from truealpha_runtime.issuer_modules_mart import (
     AnalystRatings,
@@ -34,25 +34,13 @@ from llm_service.services.entities_service import (
 )
 
 
-class CompanyProfileReader(Protocol):
-    def get_company_profile(self, *, issuer_id: str) -> dict[str, Any]: ...
-
-
-class ThemePurityLeaderboardReader(Protocol):
-    def get_leaderboard(self, *, theme_id: str, limit: int = 10) -> dict[str, Any]: ...
-
-
-class EtfProfileReader(Protocol):
-    def get_etf_profile(self, *, fund_id: str | None = None) -> dict[str, Any]: ...
-
-
 class EntitiesHoldingsToolRequest(_ToolModel):
     fund_id: str | None = None
 
 
 class EntitiesThemesToolRequest(_ToolModel):
-    theme_id: str
-    limit: int = 10
+    theme_id: str | None = None
+    limit: int | None = Field(default=None, ge=1, le=500)
 
 
 class EntitiesTraceToolRequest(_ToolModel):
@@ -67,6 +55,7 @@ class EntitiesIssuerModuleToolRequest(BaseModel):
 
 class EntitiesDetailToolRequest(_ToolModel):
     issuer_id: str
+    convention: str | None = None
 
 
 def _injected_module_row[T: (SupplyChainExposure, AnalystRatings)](
@@ -91,9 +80,6 @@ def _injected_module_row[T: (SupplyChainExposure, AnalystRatings)](
 def register_entities_tools(
     server: FastMCP,
     *,
-    company_profile_reader: CompanyProfileReader | None = None,
-    theme_purity_reader: ThemePurityLeaderboardReader | None = None,
-    etf_profile_reader: EtfProfileReader | None = None,
     issuer_module_reader: IssuerModuleReader | None = None,
 ) -> None:
     @server.tool(
@@ -101,20 +87,18 @@ def register_entities_tools(
         description="Read an ETF virtual-company consolidation profile and holdings valuation from mart.",
         annotations=_TOOL_POLICIES["entities_holdings"].annotations(),
     )
-    def entities_holdings(request: EntitiesHoldingsToolRequest) -> FundValuationsResponse | dict[str, Any]:
-        if etf_profile_reader is not None:
-            return etf_profile_reader.get_etf_profile(fund_id=request.fund_id)
-        return get_fund_valuations(fund_id=request.fund_id)
+    def entities_holdings(request: EntitiesHoldingsToolRequest | None = None) -> FundValuationsResponse:
+        req = request or EntitiesHoldingsToolRequest()
+        return get_fund_valuations(fund_id=req.fund_id)
 
     @server.tool(
         name="entities_themes",
         description="Read the theme purity leaderboard ranking the purest issuers under a thematic definition.",
         annotations=_TOOL_POLICIES["entities_themes"].annotations(),
     )
-    def entities_themes(request: EntitiesThemesToolRequest) -> ThemesResponse | dict[str, Any]:
-        if theme_purity_reader is not None:
-            return theme_purity_reader.get_leaderboard(theme_id=request.theme_id, limit=request.limit)
-        return get_themes_overview(theme_id=request.theme_id, limit=request.limit)
+    def entities_themes(request: EntitiesThemesToolRequest | None = None) -> ThemesResponse:
+        req = request or EntitiesThemesToolRequest()
+        return get_themes_overview(theme_id=req.theme_id, limit=req.limit)
 
     @server.tool(
         name="entities_trace",
@@ -163,7 +147,9 @@ def register_entities_tools(
         description="Read an issuer's 360 profile across GPPE, valuation tier, valuation gap, PEG, and theme purity.",
         annotations=_TOOL_POLICIES["entities_detail"].annotations(),
     )
-    def entities_detail(request: EntitiesDetailToolRequest) -> EntityDetailResponse | dict[str, Any]:
-        if company_profile_reader is not None:
-            return company_profile_reader.get_company_profile(issuer_id=request.issuer_id)
-        return get_entity_detail(resolve_mcp_access_context(), issuer_id=request.issuer_id)
+    def entities_detail(request: EntitiesDetailToolRequest) -> EntityDetailResponse:
+        return get_entity_detail(
+            resolve_mcp_access_context(),
+            issuer_id=request.issuer_id,
+            convention=request.convention,
+        )

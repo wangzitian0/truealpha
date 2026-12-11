@@ -20,6 +20,7 @@ from pydantic import AfterValidator, BeforeValidator, Field, ValidationInfo, fie
 
 from truealpha_contracts import common as _c
 from truealpha_contracts import research as _r
+from truealpha_contracts.metrics import METRICS, MINTED_NODE_IDS
 from truealpha_contracts.universe import UniverseRef
 
 _VERSION_PATTERN, _Q_MONTHS = r"^[a-z0-9][a-z0-9]*(?:[._-][a-z0-9]+)*$", frozenset({3, 6, 9, 12})
@@ -504,21 +505,10 @@ def definition_review_state(version: str, content_sha256: str) -> DefinitionRevi
     return "unknown" if hit is None else ("provisional" if hit.provisional_semantics else "reviewed")
 
 
-DECLARATIVE_ALLOWED_METRICS: frozenset[str] = frozenset(
-    {
-        "gppe_uniform_charge_v0",
-        "gppe_banking_tce_v1",
-        "gppe_operating_financial_v1",
-        "price_to_sales",
-        "price_to_gross_profit",
-        "market_cap",
-        "gross_profit",
-        "revenue",
-        "net_income",
-        "employees_total",
-        "total_assets",
-        "capital_adjusted_gross_profit",
-    }
+DECLARATIVE_ALLOWED_METRICS: frozenset[str] = (
+    frozenset(METRICS)
+    | frozenset(MINTED_NODE_IDS)
+    | frozenset({"market_cap", "price_to_sales", "price_to_gross_profit"})
 )
 
 

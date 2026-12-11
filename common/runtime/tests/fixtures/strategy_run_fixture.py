@@ -10,10 +10,10 @@ from typing import Any
 from pydantic import ValidationError
 from truealpha_contracts.execution import AvailabilityStatus
 from truealpha_contracts.research import ValuationTier
+from truealpha_contracts.strategy import DecisionOutcome
 from truealpha_runtime.access import AccessContext
 from truealpha_runtime.strategy_run import (
     StrategyRunDecision,
-    StrategyRunOutcome,
     StrategyRunReport,
     StrategyRunUnavailable,
 )
@@ -38,7 +38,7 @@ def _dec(p: dict[str, Any]) -> StrategyRunDecision:
     return StrategyRunDecision(
         issuer_id=p["issuer_id"],
         cutoff_at=p["cutoff_at"],
-        outcome=StrategyRunOutcome(p["outcome"]),
+        outcome=DecisionOutcome(p["outcome"]),
         eligible=p["eligible"],
         tier=ValuationTier(p["tier"]) if p["tier"] is not None else None,
         peg_rank=p.get("peg_rank"),

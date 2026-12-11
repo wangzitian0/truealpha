@@ -10,8 +10,7 @@ from pydantic import Field, SerializerFunctionWrapHandler, field_validator, mode
 from truealpha_contracts.common import AwareDatetime, Sha256, StrictFrozenModel, drop_none_fields
 from truealpha_contracts.execution import AvailabilityStatus
 from truealpha_contracts.research import ValuationTier
-from truealpha_contracts.strategy import DecisionOutcome as StrategyRunOutcome
-from truealpha_contracts.strategy import DefinitionReviewState, definition_review_state
+from truealpha_contracts.strategy import DecisionOutcome, DefinitionReviewState, definition_review_state
 
 from truealpha_runtime.access import AccessContext
 
@@ -19,7 +18,7 @@ from truealpha_runtime.access import AccessContext
 class StrategyRunDecision(StrictFrozenModel):
     issuer_id: str = Field(min_length=1)
     cutoff_at: AwareDatetime
-    outcome: StrategyRunOutcome
+    outcome: DecisionOutcome
     eligible: bool
     tier: ValuationTier | None = None
     capital_adjusted_labor_efficiency: Decimal | None = None

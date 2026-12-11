@@ -18,6 +18,7 @@ from llm_service.services.entities_service import (
     TraceResponse,
 )
 from llm_service.services.library_service import (
+    CardExportResponse,
     CreateDocumentResponse,
     DocumentDetailResponse,
     DocumentListResponse,
@@ -25,7 +26,12 @@ from llm_service.services.library_service import (
     ResearchCardListResponse,
 )
 from llm_service.services.panel_service import MacroPanelResponse, PanelCoverageResponse, UniverseOverviewResponse
-from llm_service.services.strategy_service import BacktestDetailResponse, BacktestRunsResponse, RankingsResponse
+from llm_service.services.strategy_service import (
+    BacktestDetailResponse,
+    BacktestRunsResponse,
+    RankingsResponse,
+    TriggerBacktestResponse,
+)
 
 pytestmark = pytest.mark.contract
 
@@ -42,6 +48,38 @@ def _openapi_operations() -> dict[str, dict[str, Any]]:
     return ops
 
 
+def _deref(schema: dict[str, Any], defs: dict[str, Any]) -> dict[str, Any]:
+    if "$ref" in schema:
+        name = schema["$ref"].rsplit("/", 1)[-1]
+        return _deref(defs.get(name, {}), defs)
+    for key in ("anyOf", "oneOf"):
+        if key in schema:
+            non_null = [opt for opt in schema[key] if opt.get("type") != "null"]
+            if len(non_null) == 1:
+                return _deref(non_null[0], defs)
+    return schema
+
+
+def _output_signatures(schema: dict[str, Any], defs: dict[str, Any]) -> list[frozenset[str]]:
+    resolved = _deref(schema, defs)
+    if "properties" in resolved and set(resolved["properties"]) == {"result"}:
+        resolved = _deref(resolved["properties"]["result"], defs)
+    for key in ("anyOf", "oneOf"):
+        if key in resolved:
+            sigs: list[frozenset[str]] = []
+            for branch in resolved[key]:
+                b_res = _deref(branch, defs)
+                assert b_res.get("type") == "object" and "properties" in b_res, (
+                    f"untyped object branch in schema: {branch!r}"
+                )
+                sigs.append(frozenset(b_res["properties"]))
+            return sigs
+    assert resolved.get("type") == "object" and "properties" in resolved, (
+        f"untyped schema (missing explicit properties): {schema!r}"
+    )
+    return [frozenset(resolved["properties"])]
+
+
 @pytest.mark.anyio
 async def test_cf3_every_mcp_tool_matches_openapi_operation_id_and_policy_table() -> None:
     """Every registered MCP tool must share the exact OpenAPI operationId and a declared policy."""
@@ -53,6 +91,58 @@ async def test_cf3_every_mcp_tool_matches_openapi_operation_id_and_policy_table(
     assert set(tool_by_name) == set(_policy._TOOL_POLICIES), "MCP tool list drifted from _TOOL_POLICIES"
     missing_op_ids = sorted(name for name in tool_by_name if name not in openapi_ops)
     assert not missing_op_ids, f"MCP tool names missing matching OpenAPI operationId: {missing_op_ids}"
+
+
+@pytest.mark.anyio
+async def test_cf3_all_21_mcp_tools_match_openapi_input_and_output_schemas() -> None:
+    """Every registered MCP tool's live list_tools() inputSchema and outputSchema must match OpenAPI 1:1."""
+    server = build_mcp_server()
+    tools = await server.list_tools()
+    openapi_ops = _openapi_operations()
+    openapi_schemas = app.openapi()["components"]["schemas"]
+
+    assert len(tools) == 21
+    for tool in sorted(tools, key=lambda t: t.name):
+        meta = openapi_ops[tool.name]["meta"]
+
+        # 1. Input schema parity (REST parameters or requestBody vs MCP inputSchema)
+        rest_props: set[str] = set()
+        rest_required: set[str] = set()
+        for param in meta.get("parameters", []):
+            rest_props.add(param["name"])
+            if param.get("required"):
+                rest_required.add(param["name"])
+        rb = meta.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema")
+        if rb:
+            body_obj = _deref(rb, openapi_schemas)
+            rest_props.update(body_obj.get("properties", {}))
+            rest_required.update(body_obj.get("required", []))
+
+        in_schema = tool.inputSchema
+        in_defs = in_schema.get("$defs", {})
+        if "request" in in_schema.get("properties", {}):
+            req_obj = _deref(in_schema["properties"]["request"], in_defs)
+            mcp_props = set(req_obj.get("properties", {}))
+            mcp_required = set(req_obj.get("required", []))
+        else:
+            mcp_props = set(in_schema.get("properties", {}))
+            mcp_required = set(in_schema.get("required", []))
+
+        assert mcp_props == rest_props, f"{tool.name} input fields drifted: mcp={mcp_props} rest={rest_props}"
+        assert mcp_required == rest_required, (
+            f"{tool.name} required inputs drifted: mcp={mcp_required} rest={rest_required}"
+        )
+
+        # 2. Output schema parity (strict typed object(s), identical property sets, zero raw dict fallback)
+        assert tool.outputSchema is not None, f"{tool.name} missing MCP outputSchema"
+        mcp_sigs = set(_output_signatures(tool.outputSchema, tool.outputSchema.get("$defs", {})))
+        resp_schema = next(
+            resp["content"]["application/json"]["schema"]
+            for code, resp in meta.get("responses", {}).items()
+            if code in {"200", "201", "202"}
+        )
+        rest_sigs = set(_output_signatures(resp_schema, openapi_schemas))
+        assert mcp_sigs == rest_sigs, f"{tool.name} outputSchema diverged from OpenAPI: mcp={mcp_sigs} rest={rest_sigs}"
 
 
 def test_cf3_rest_and_mcp_share_typed_response_models() -> None:
@@ -68,12 +158,14 @@ def test_cf3_rest_and_mcp_share_typed_response_models() -> None:
         "strategy_rankings": RankingsResponse,
         "strategy_backtests": BacktestRunsResponse,
         "strategy_backtest_detail": BacktestDetailResponse,
+        "strategy_backtest_trigger": TriggerBacktestResponse,
         "entities_holdings": FundValuationsResponse,
         "entities_themes": ThemesResponse,
         "entities_trace": TraceResponse,
         "entities_detail": EntityDetailResponse,
         "library_report": LibraryReportResponse,
         "library_cards_list": ResearchCardListResponse,
+        "library_card_export": CardExportResponse,
         "library_documents_list": DocumentListResponse,
         "library_document_create": CreateDocumentResponse,
         "library_document_detail": DocumentDetailResponse,

@@ -26,13 +26,18 @@ router = APIRouter(prefix="/api/v1/entities", tags=["entities"], dependencies=[D
 
 
 @router.get("/holdings", response_model=FundValuationsResponse, operation_id="entities_holdings")
-def holdings() -> FundValuationsResponse:
-    return get_fund_valuations()
+def holdings(
+    fund_id: str | None = Query(default=None),
+) -> FundValuationsResponse:
+    return get_fund_valuations(fund_id=fund_id)
 
 
 @router.get("/themes", response_model=ThemesResponse, operation_id="entities_themes")
-def themes() -> ThemesResponse:
-    return get_themes_overview()
+def themes(
+    theme_id: str | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=500),
+) -> ThemesResponse:
+    return get_themes_overview(theme_id=theme_id, limit=limit)
 
 
 @router.get("/trace", response_model=TraceResponse, operation_id="entities_trace")

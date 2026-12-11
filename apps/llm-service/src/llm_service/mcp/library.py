@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
-from truealpha_runtime.research_cards import CardKind, ResearchCard
+from mcp.server.fastmcp.exceptions import ToolError
+from pydantic import Field
+from truealpha_runtime.research_cards import CardKind
 from truealpha_runtime.research_report import (
     ReportSectionKind,
     ResearchReadPort,
     ResearchReportKind,
-    ResearchReportRequest,
 )
 from truealpha_runtime.research_report_mart import MartResearchReadRepository
 
@@ -20,6 +20,7 @@ from llm_service.mcp._policy import _TOOL_POLICIES, _ToolModel
 from llm_service.services.auth_service import resolve_mcp_access_context
 from llm_service.services.library_service import (
     CardExportRequest,
+    CardExportResponse,
     CreateDocumentResponse,
     DocumentDetailResponse,
     DocumentListResponse,
@@ -35,9 +36,9 @@ from llm_service.services.library_service import (
 
 
 class LibraryReportToolRequest(_ToolModel):
-    report_kind: ResearchReportKind
-    target_entity_ids: tuple[str, ...]
-    cutoff_at: datetime
+    report_kind: ResearchReportKind = ResearchReportKind.THEME_RANKING
+    target_entity_ids: tuple[str, ...] = ("theme:large_model_value",)
+    cutoff_at: datetime | None = None
     section_kinds: tuple[ReportSectionKind, ...] = ()
     strategy_id: str | None = None
     title: str | None = None
@@ -47,18 +48,17 @@ class LibraryReportToolRequest(_ToolModel):
 class LibraryCardsListToolRequest(_ToolModel):
     card_kind: CardKind | None = None
     universe: str | None = None
-    limit: int | None = None
-    offset: int = 0
+    limit: int | None = Field(default=None, ge=1, le=200)
+    offset: int = Field(default=0, ge=0)
 
 
 class LibraryCardExportToolRequest(_ToolModel):
-    report_kind: ResearchReportKind
-    target_entity_ids: tuple[str, ...]
-    cutoff_at: datetime
-    card_kind: CardKind
-    section_kinds: tuple[ReportSectionKind, ...] = ()
-    strategy_id: str | None = None
-    style_preset: str | None = None
+    card_kind: CardKind = CardKind.RANKING
+    universe: str | None = "all"
+    issuer_id: str | None = None
+    cutoff: str | None = None
+    convention: str = "normalized"
+    preset: str | None = "study-notes"
     page: int | None = None
     title: str | None = None
     format: Literal["html", "json"] = "html"
@@ -66,7 +66,7 @@ class LibraryCardExportToolRequest(_ToolModel):
 
 
 class LibraryDocumentsListToolRequest(_ToolModel):
-    limit: int | None = None
+    limit: int | None = Field(default=None, ge=1, le=200)
     before_created_at: str | None = None
     before_document_id: str | None = None
 
@@ -79,25 +79,6 @@ class LibraryDocumentCreateToolRequest(_ToolModel):
 
 class LibraryDocumentDetailToolRequest(_ToolModel):
     document_id: str
-
-
-def _card_report_request(request: LibraryCardExportToolRequest) -> ResearchReportRequest:
-    report_kind = request.report_kind
-    if (
-        request.card_kind is CardKind.RANKING
-        and report_kind is ResearchReportKind.COMPANY
-        and all(t.strip().lower().startswith("theme:") for t in request.target_entity_ids if t.strip())
-    ):
-        report_kind = ResearchReportKind.THEME_RANKING
-    section_kinds = () if request.section_kinds == (ReportSectionKind.RANKING,) else request.section_kinds
-    return ResearchReportRequest(
-        report_kind=report_kind,
-        target_entity_ids=request.target_entity_ids,
-        cutoff_at=request.cutoff_at,
-        section_kinds=section_kinds,
-        strategy_id=request.strategy_id,
-        title=request.title,
-    )
 
 
 def register_library_tools(
@@ -113,18 +94,22 @@ def register_library_tools(
         description="Assemble a deterministic research report (JSON or Markdown) over mart outputs.",
         annotations=_TOOL_POLICIES["library_report"].annotations(),
     )
-    def library_report(request: LibraryReportToolRequest) -> LibraryReportResponse:
-        return build_library_report(
-            resolve_mcp_access_context(),
-            report_kind=request.report_kind,
-            target_entity_ids=request.target_entity_ids,
-            cutoff_at=request.cutoff_at,
-            section_kinds=request.section_kinds,
-            strategy_id=request.strategy_id,
-            title=request.title,
-            output_format=request.format,
-            research_repo=active_research,
-        )
+    def library_report(request: LibraryReportToolRequest | None = None) -> LibraryReportResponse:
+        req = request or LibraryReportToolRequest()
+        try:
+            return build_library_report(
+                resolve_mcp_access_context(),
+                report_kind=req.report_kind,
+                target_entity_ids=req.target_entity_ids,
+                cutoff_at=req.cutoff_at,
+                section_kinds=req.section_kinds,
+                strategy_id=req.strategy_id,
+                title=req.title,
+                output_format=req.format,
+                research_repo=active_research,
+            )
+        except ValueError as exc:
+            raise ToolError(str(exc)) from None
 
     @server.tool(
         name="library_cards_list",
@@ -147,26 +132,27 @@ def register_library_tools(
         description="Render a versioned 1080x1440 research card via the unified OpenAPI/MCP card service.",
         annotations=_TOOL_POLICIES["library_card_export"].annotations(),
     )
-    def library_card_export(request: LibraryCardExportToolRequest) -> ResearchCard:
-        report_req = _card_report_request(request)
-        exported = export_or_render_card(
-            resolve_mcp_access_context(),
-            CardExportRequest(
-                card_kind=request.card_kind,
-                issuer_id=report_req.target_entity_ids[0] if report_req.target_entity_ids else None,
-                cutoff=report_req.cutoff_at.isoformat(),
-                preset=request.style_preset,
-                page=request.page,
-                title=request.title,
-                format=request.format,
-                persist=getattr(active_research, "_database_url", None) is not None and request.persist,
-            ),
-            research_repo=active_research,
-            report_request=report_req,
-        )
-        return ResearchCard.model_validate_json(
-            json.dumps({**exported.card, "rendered_html": exported.rendered_html, "document_id": exported.document_id})
-        )
+    def library_card_export(request: LibraryCardExportToolRequest | None = None) -> CardExportResponse:
+        req = request or LibraryCardExportToolRequest()
+        try:
+            return export_or_render_card(
+                resolve_mcp_access_context(),
+                CardExportRequest(
+                    card_kind=req.card_kind,
+                    universe=req.universe,
+                    issuer_id=req.issuer_id,
+                    cutoff=req.cutoff,
+                    convention=req.convention,
+                    preset=req.preset,
+                    page=req.page,
+                    title=req.title,
+                    format=req.format,
+                    persist=getattr(active_research, "_database_url", None) is not None and req.persist,
+                ),
+                research_repo=active_research,
+            )
+        except (LookupError, ValueError) as exc:
+            raise ToolError(str(exc)) from None
 
     @server.tool(
         name="library_documents_list",
@@ -200,5 +186,8 @@ def register_library_tools(
         description="Read an owner-scoped research document's revisions and latest content.",
         annotations=_TOOL_POLICIES["library_document_detail"].annotations(),
     )
-    def library_document_detail(request: LibraryDocumentDetailToolRequest) -> DocumentDetailResponse | None:
-        return get_document_detail(resolve_mcp_access_context(), document_id=request.document_id)
+    def library_document_detail(request: LibraryDocumentDetailToolRequest) -> DocumentDetailResponse:
+        detail = get_document_detail(resolve_mcp_access_context(), document_id=request.document_id)
+        if detail is None:
+            raise ToolError("document_not_found")
+        return detail
