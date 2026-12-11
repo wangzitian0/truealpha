@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from factors.snapshot_inputs import OperatingBranch
 
 from data_engine.datahub.capture_core.concept_mapping import DEFAULT_RULESET
+from data_engine.datahub.capture_core.source_registrations import AsOfAxis, knowable_instant
 from data_engine.sources import sec
 
 _ANNUAL_MINIMUM_DAYS = 350
@@ -66,8 +67,14 @@ def company_facts(cik: int, user_agent: str) -> dict[str, Any]:
         return sec.fetch_company_facts(cik, http)
 
 
+def _is_knowable(filed: date, cutoff: date | datetime) -> bool:
+    if isinstance(cutoff, datetime):
+        return knowable_instant(AsOfAxis.ACCESSION, filed) <= cutoff
+    return filed <= cutoff
+
+
 def _annual_entries(
-    facts: dict[str, Any], concept: str, unit: str, cutoff: date
+    facts: dict[str, Any], concept: str, unit: str, cutoff: date | datetime
 ) -> Iterable[tuple[date, Decimal, date]]:
     entries = facts.get("facts", {}).get("us-gaap", {}).get(concept, {}).get("units", {}).get(unit) or []
     for entry in entries:
@@ -86,12 +93,12 @@ def _annual_entries(
             value = Decimal(str(value_raw))
         except (InvalidOperation, ValueError):
             continue
-        if filed <= cutoff:
+        if _is_knowable(filed, cutoff):
             yield end, value, filed
 
 
 def latest_across_variants(
-    facts: dict[str, Any], concepts: Sequence[str], unit: str, cutoff: date
+    facts: dict[str, Any], concepts: Sequence[str], unit: str, cutoff: date | datetime
 ) -> VendorFact | None:
     best: VendorFact | None = None
     for concept in concepts:
@@ -101,17 +108,17 @@ def latest_across_variants(
     return best
 
 
-def revenue(facts: dict[str, Any], cutoff: date) -> VendorFact | None:
+def revenue(facts: dict[str, Any], cutoff: date | datetime) -> VendorFact | None:
     return latest_across_variants(facts, _REVENUE_CONCEPTS, "USD", cutoff)
 
 
-def total_assets(facts: dict[str, Any], cutoff: date) -> VendorFact | None:
+def total_assets(facts: dict[str, Any], cutoff: date | datetime) -> VendorFact | None:
     return latest_across_variants(facts, _ASSETS_CONCEPTS, "USD", cutoff)
 
 
 def _insurance_gross_profit(
     facts: dict[str, Any],
-    cutoff: date,
+    cutoff: date | datetime,
     *,
     direct: VendorFact | None,
     revenue_by_period: dict[date, tuple[Decimal, date]],
@@ -154,7 +161,7 @@ def _insurance_gross_profit(
 
 def gross_profit(
     facts: dict[str, Any],
-    cutoff: date,
+    cutoff: date | datetime,
     *,
     branch: OperatingBranch = OperatingBranch.NON_FINANCIAL,
 ) -> VendorFact | None:
@@ -188,7 +195,9 @@ def gross_profit(
     return max(candidates, key=lambda item: item.period_end) if candidates else None
 
 
-def _all_periods(facts: dict[str, Any], concepts: Sequence[str], cutoff: date) -> dict[date, tuple[Decimal, date]]:
+def _all_periods(
+    facts: dict[str, Any], concepts: Sequence[str], cutoff: date | datetime
+) -> dict[date, tuple[Decimal, date]]:
     merged: dict[date, tuple[Decimal, date]] = {}
     for concept in concepts:
         for period_end, value, filed in _annual_entries(facts, concept, "USD", cutoff):
