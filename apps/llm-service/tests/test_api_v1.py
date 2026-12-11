@@ -1164,6 +1164,8 @@ def test_get_datahub_stats_llm_usage_queries_outcome_and_legacy_refusals(
     assert stats.llm_usage[0]["invalid_calls"] == 2
     assert stats.llm_usage[0]["cost_basis"] == "total_tokens_proxy"
     llm_sql = next(s for s in executed if "from staging.model_invocations" in s.lower())
+    assert "decision_outcome in ('abstained', 'invalid')" in llm_sql
+    assert "standard = 'xhs_card' and has_html is false" in llm_sql
     assert "decision->>'outcome' in ('abstained', 'invalid')" in llm_sql
     assert "standard = 'xhs_card' and coalesce(decision->>'html', '') = ''" in llm_sql
 
@@ -1372,9 +1374,10 @@ def test_get_datahub_stats_ttl_cache_and_raw_source_where_pushdown(monkeypatch: 
         admin_service._clear_datahub_stats_cache()
 
 
-def test_get_datahub_stats_degrades_and_uses_stale_cache_on_query_timeout(
+def test_get_datahub_stats_exposes_honest_degraded_without_stale_fallback_and_dedups_inflight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import threading
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -1382,6 +1385,8 @@ def test_get_datahub_stats_degrades_and_uses_stale_cache_on_query_timeout(
 
     wm_state = {"health_max": 10, "inv_max": 1, "oracle_max": 1, "pointer_count": 1}
     timeout_sources = False
+    query_calls = 0
+    gate: tuple[threading.Event, threading.Event] | None = None
 
     class _FakeCur:
         def __init__(self) -> None:
@@ -1389,8 +1394,15 @@ def test_get_datahub_stats_degrades_and_uses_stale_cache_on_query_timeout(
             self._sql = ""
 
         def execute(self, sql: str, _params: Any = None) -> None:
+            nonlocal query_calls
             self._sql = " ".join(sql.split())
             low = self._sql.lower()
+            if "as health_max" in low:
+                return
+            query_calls += 1
+            if gate is not None and "raw.fetches" in low and "null::int as fetches_total" not in low:
+                gate[0].set()
+                gate[1].wait(timeout=2.0)
             if timeout_sources and "raw.fetches" in low and "null::int as fetches_total" not in low:
                 raise psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
 
@@ -1415,17 +1427,41 @@ def test_get_datahub_stats_degrades_and_uses_stale_cache_on_query_timeout(
     try:
         healthy = admin_service.get_datahub_stats()
         assert healthy.sources and healthy.sources[0]["fetches_total"] == 42
+        assert healthy.degraded == []
+        assert healthy.cached_at is not None
 
-        # Watermark changes while sources full-count times out -> serve healthy stale cache (never 503)
+        # Watermark changes while sources full-count times out -> NEVER serve stale cache silently; expose degraded section
         wm_state["inv_max"] = 2
         timeout_sources = True
-        served = admin_service.get_datahub_stats()
-        assert served is healthy
-
-        # Without cache, timeout degrades cleanly to fast sources fallback without raising 503
-        admin_service._clear_datahub_stats_cache()
         partial = admin_service.get_datahub_stats()
+        assert partial is not healthy
+        assert "sources" in partial.degraded
         assert partial.sources and partial.sources[0]["source"] == "sec"
+
+        # Timed-out response is NOT cached, and concurrent cold callers share one singleflight DB pass
+        single_pass_calls = query_calls
+        admin_service._clear_datahub_stats_cache()
+        timeout_sources = False
+        query_calls = 0
+        entered, release = threading.Event(), threading.Event()
+        gate = (entered, release)
+        results: list[admin_service.DatahubStatsResponse] = []
+
+        def _worker() -> None:
+            results.append(admin_service.get_datahub_stats())
+
+        t1 = threading.Thread(target=_worker)
+        t1.start()
+        assert entered.wait(timeout=2.0)
+        t2 = threading.Thread(target=_worker)
+        t2.start()
+        threading.Event().wait(timeout=0.05)
+        release.set()
+        t1.join(timeout=3.0)
+        t2.join(timeout=3.0)
+        assert len(results) == 2
+        assert results[0] is results[1]
+        assert query_calls <= single_pass_calls
     finally:
         admin_service._clear_datahub_stats_cache()
 

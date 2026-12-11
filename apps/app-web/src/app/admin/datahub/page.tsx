@@ -120,6 +120,19 @@ export default async function AdminDatahubPage() {
         </Link>
       </div>
       {error && <ReadStateNotice state={{ kind: "error", message: error }} />}
+      {Array.isArray(stats?.degraded) && stats.degraded.length > 0 && (
+        <div
+          role="alert"
+          data-testid="datahub-degraded-banner"
+          className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-4 text-sm text-amber-200"
+        >
+          <p className="font-semibold">Degraded DataHub sections ({stats.degraded.length})</p>
+          <p className="mt-1 text-xs text-amber-300/90">
+            Timed out or unavailable sections are empty below rather than complete: {stats.degraded.join(", ")}
+            {stats.cached_at ? ` · Snapshot ${stats.cached_at}` : ""}
+          </p>
+        </div>
+      )}
 
       {stats && (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6" data-testid="datahub-summary-strip">

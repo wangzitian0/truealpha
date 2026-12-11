@@ -13,6 +13,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Literal
 
 import psycopg
+from opentelemetry import trace
 from pydantic import BaseModel, Field
 from truealpha_contracts.confidence import wilson_95_upper_bound
 from truealpha_contracts.confidence_bands import confidence_band, confidence_band_thresholds
@@ -38,9 +39,10 @@ _DB_HYGIENE_CACHE_TTL_SECONDS = 60.0
 _DB_HYGIENE_LOCK = threading.Lock()
 _DB_HYGIENE_CACHE: tuple[float, dict[str, Any]] | None = None
 _DATAHUB_STATS_CACHE_TTL_SECONDS = 30.0
-_DATAHUB_STATS_STALE_MAX_SECONDS = 600.0
 _DATAHUB_STATS_LOCK = threading.Lock()
 _DATAHUB_STATS_CACHE: tuple[float, tuple[Any, ...], DatahubStatsResponse] | None = None
+_DATAHUB_STATS_INFLIGHT: threading.Event | None = None
+_DATAHUB_STATS_INFLIGHT_RESULT: DatahubStatsResponse | None = None
 _DEFAULT_WITH_OPS_READER = with_ops_reader
 _DATAHUB_WATERMARK_COLS = (
     "health_max",
@@ -66,9 +68,19 @@ def _clear_db_hygiene_cache() -> None:
 
 def _clear_datahub_stats_cache() -> None:
     """Reset the cached `get_datahub_stats` response (used in tests)."""
-    global _DATAHUB_STATS_CACHE
+    global _DATAHUB_STATS_CACHE, _DATAHUB_STATS_INFLIGHT, _DATAHUB_STATS_INFLIGHT_RESULT
     with _DATAHUB_STATS_LOCK:
         _DATAHUB_STATS_CACHE = None
+        _DATAHUB_STATS_INFLIGHT = None
+        _DATAHUB_STATS_INFLIGHT_RESULT = None
+
+
+def _record_datahub_span(cache_state: str, degraded: list[str]) -> None:
+    span = trace.get_current_span()
+    span.set_attribute("datahub.cache", cache_state)
+    span.set_attribute("datahub.degraded_count", len(degraded))
+    if degraded:
+        span.set_attribute("datahub.degraded", ",".join(degraded))
 
 
 def _aggregate_ledger_window_rows(
@@ -605,6 +617,8 @@ class DatahubStatsResponse(BaseModel):
     backfill_health: list[dict[str, Any]] = Field(default_factory=list)
     db_hygiene: dict[str, Any] = Field(default_factory=dict)
     diff: dict[str, Any] = Field(default_factory=dict)
+    degraded: list[str] = Field(default_factory=list)
+    cached_at: str | None = None
 
 
 class AdminSettingsResponse(BaseModel):
@@ -1102,19 +1116,10 @@ def _datahub_watermark(cur: Any) -> tuple[Any, ...] | None:
 
 
 def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsResponse:
-    global _DATAHUB_STATS_CACHE
+    global _DATAHUB_STATS_CACHE, _DATAHUB_STATS_INFLIGHT, _DATAHUB_STATS_INFLIGHT_RESULT
     use_cache = database_url is None and with_ops_reader is _DEFAULT_WITH_OPS_READER
     contract = load_environment_contract()
     sentinel_likes = [id_prefix_like(k) for k, u in contract.universes.items() if u.is_sentinel]
-    stale_fallback: DatahubStatsResponse | None = None
-    if use_cache:
-        now_entry = time.monotonic()
-        with _DATAHUB_STATS_LOCK:
-            if (
-                _DATAHUB_STATS_CACHE is not None
-                and now_entry - _DATAHUB_STATS_CACHE[0] < _DATAHUB_STATS_STALE_MAX_SECONDS
-            ):
-                stale_fallback = _DATAHUB_STATS_CACHE[2]
 
     def _q(cur: Any) -> DatahubStatsResponse:
         global _DATAHUB_STATS_CACHE
@@ -1128,11 +1133,13 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                     and _DATAHUB_STATS_CACHE[1] == watermark
                     and now_mono - _DATAHUB_STATS_CACHE[0] < _DATAHUB_STATS_CACHE_TTL_SECONDS
                 ):
+                    cached_resp = _DATAHUB_STATS_CACHE[2]
                     logger.info(
                         "datahub_stats cache=hit total_ms=%.1f",
                         (time.perf_counter() - req_t0) * 1000.0,
                     )
-                    return _DATAHUB_STATS_CACHE[2]
+                    _record_datahub_span("hit", list(cached_resp.degraded))
+                    return cached_resp
         timings: dict[str, float] = {}
         degraded: list[str] = []
         env_rows = _optional_rows(
@@ -1278,7 +1285,7 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                        'total_calls', count(*)::int,
                        'failed_calls', (count(*) filter (where not ok))::int,
                        'status_429', (count(*) filter (where status_code = 429))::int,
-                       'code_1302', (count(*) filter (where coalesce(error, '') ilike %s or coalesce(error, '') ilike %s))::int,
+                       'code_1302', (count(*) filter (where error is not null and (error ilike %s or error ilike %s)))::int,
                        'today_dur_sum', coalesce(sum(duration_ms) filter (where called_at >= {UTC_DAY_START_SQL}), 0)::bigint,
                        'today_dur_cnt', (count(duration_ms) filter (where called_at >= {UTC_DAY_START_SQL}))::int,
                        'today_calls', (count(*) filter (where called_at >= {UTC_DAY_START_SQL}))::int,
@@ -1289,7 +1296,7 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                        'calls_60s', (count(*) filter (where called_at > now() - interval '60 seconds'))::int,
                        'calls_24h', (count(*) filter (where called_at > now() - interval '24 hours'))::int,
                        'failed_24h', (count(*) filter (where called_at > now() - interval '24 hours' and not ok))::int,
-                       'rate_limited_24h', (count(*) filter (where called_at > now() - interval '24 hours' and (status_code = 429 or coalesce(error, '') ilike %s)))::int,
+                       'rate_limited_24h', (count(*) filter (where called_at > now() - interval '24 hours' and (status_code = 429 or (error is not null and error ilike %s))))::int,
                        'calls_7d', (count(*) filter (where called_at > now() - interval '7 days'))::int,
                        'failed_7d', (count(*) filter (where called_at > now() - interval '7 days' and not ok))::int
                      ) as row_data
@@ -1521,41 +1528,58 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                    'total_tokens_proxy'::text as cost_basis,
                    (count(*) filter (where status_code is distinct from 200))::int as error_calls,
                    (count(*) filter (where status_code = 200 and (
-                       decision->>'outcome' in ('abstained', 'invalid')
+                       decision_outcome in ('abstained', 'invalid')
+                       or (standard = 'xhs_card' and has_html is false)
                        or (
-                           not (decision ? 'outcome') and (
-                               (decision ? 'value' and decision->>'value' is null)
-                               or (decision ? 'growth_pct' and decision->>'growth_pct' is null)
-                               or (standard = 'xhs_card' and coalesce(decision->>'html', '') = '')
-                               or (decision ? 'partners' and jsonb_typeof(decision->'partners') = 'array'
-                                   and jsonb_array_length(decision->'partners') = 0)
-                               or (decision ? 'verdicts' and jsonb_typeof(decision->'verdicts') = 'array'
-                                   and not exists (
-                                       select 1 from jsonb_array_elements_text(decision->'verdicts') as v(val)
-                                       where v.val is not null and v.val <> 'null'
-                                   ))
+                           decision_outcome is null and (
+                               decision->>'outcome' in ('abstained', 'invalid')
+                               or (
+                                   not (decision ? 'outcome') and (
+                                       (decision ? 'value' and decision->>'value' is null)
+                                       or (decision ? 'growth_pct' and decision->>'growth_pct' is null)
+                                       or (standard = 'xhs_card' and coalesce(decision->>'html', '') = '')
+                                       or (decision ? 'partners' and jsonb_typeof(decision->'partners') = 'array'
+                                           and jsonb_array_length(decision->'partners') = 0)
+                                       or (decision ? 'verdicts' and jsonb_typeof(decision->'verdicts') = 'array'
+                                           and not exists (
+                                               select 1 from jsonb_array_elements_text(decision->'verdicts') as v(val)
+                                               where v.val is not null and v.val <> 'null'
+                                           ))
+                                   )
+                               )
                            )
                        )
                    )))::int as refusal_calls,
                    (count(*) filter (where status_code = 200 and (
-                       decision->>'outcome' = 'abstained'
+                       decision_outcome = 'abstained'
                        or (
-                           not (decision ? 'outcome') and (
-                               (decision ? 'value' and decision->>'value' is null)
-                               or (decision ? 'growth_pct' and decision->>'growth_pct' is null)
-                               or (decision ? 'partners' and jsonb_typeof(decision->'partners') = 'array'
-                                   and jsonb_array_length(decision->'partners') = 0)
-                               or (decision ? 'verdicts' and jsonb_typeof(decision->'verdicts') = 'array'
-                                   and not exists (
-                                       select 1 from jsonb_array_elements_text(decision->'verdicts') as v(val)
-                                       where v.val is not null and v.val <> 'null'
-                                   ))
+                           decision_outcome is null and (
+                               decision->>'outcome' = 'abstained'
+                               or (
+                                   not (decision ? 'outcome') and (
+                                       (decision ? 'value' and decision->>'value' is null)
+                                       or (decision ? 'growth_pct' and decision->>'growth_pct' is null)
+                                       or (decision ? 'partners' and jsonb_typeof(decision->'partners') = 'array'
+                                           and jsonb_array_length(decision->'partners') = 0)
+                                       or (decision ? 'verdicts' and jsonb_typeof(decision->'verdicts') = 'array'
+                                           and not exists (
+                                               select 1 from jsonb_array_elements_text(decision->'verdicts') as v(val)
+                                               where v.val is not null and v.val <> 'null'
+                                           ))
+                                   )
+                               )
                            )
                        )
                    )))::int as abstained_calls,
                    (count(*) filter (where status_code = 200 and (
-                       decision->>'outcome' = 'invalid'
-                       or (not (decision ? 'outcome') and standard = 'xhs_card' and coalesce(decision->>'html', '') = '')
+                       decision_outcome = 'invalid'
+                       or (standard = 'xhs_card' and has_html is false)
+                       or (
+                           decision_outcome is null and (
+                               decision->>'outcome' = 'invalid'
+                               or (not (decision ? 'outcome') and standard = 'xhs_card' and coalesce(decision->>'html', '') = '')
+                           )
+                       )
                    )))::int as invalid_calls
             from staging.model_invocations
             where started_at >= {UTC_DAY_START_SQL} - interval '13 days'
@@ -1689,9 +1713,7 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             degraded or [],
             timings,
         )
-        if degraded and stale_fallback is not None:
-            logger.warning("datahub_stats serving stale cache after section timeout(s): %s", degraded)
-            return stale_fallback
+        _record_datahub_span("miss", degraded)
         stats = DatahubStatsResponse(
             sources=sources,
             capture_runs=capture_runs,
@@ -1712,6 +1734,8 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
             llm_usage=llm_usage,
             backfill_health=backfill_health,
             db_hygiene=db_hygiene,
+            degraded=degraded,
+            cached_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         )
         result = stats.model_copy(update={"diff": build_datahub_fact_diff(stats)})
         if watermark is not None and not degraded:
@@ -1719,13 +1743,36 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
                 _DATAHUB_STATS_CACHE = (time.monotonic(), watermark, result)
         return result
 
-    try:
+    if not use_cache:
         return with_ops_reader(_q, database_url=database_url)
-    except psycopg.Error as exc:
-        if stale_fallback is not None:
-            logger.warning("datahub_stats serving stale cache after psycopg.Error: %s", exc)
-            return stale_fallback
-        raise
+
+    while True:
+        with _DATAHUB_STATS_LOCK:
+            inflight = _DATAHUB_STATS_INFLIGHT
+            if inflight is None:
+                inflight = threading.Event()
+                _DATAHUB_STATS_INFLIGHT = inflight
+                _DATAHUB_STATS_INFLIGHT_RESULT = None
+                is_leader = True
+            else:
+                is_leader = False
+        if not is_leader:
+            inflight.wait(timeout=15.0)
+            with _DATAHUB_STATS_LOCK:
+                if (shared := _DATAHUB_STATS_INFLIGHT_RESULT) is not None:
+                    _record_datahub_span("singleflight", list(shared.degraded))
+                    return shared
+            continue
+        leader_result: DatahubStatsResponse | None = None
+        try:
+            leader_result = with_ops_reader(_q, database_url=database_url)
+            return leader_result
+        finally:
+            with _DATAHUB_STATS_LOCK:
+                _DATAHUB_STATS_INFLIGHT_RESULT = leader_result
+                if _DATAHUB_STATS_INFLIGHT is inflight:
+                    _DATAHUB_STATS_INFLIGHT = None
+                inflight.set()
 
 
 def get_admin_settings(*, database_url: str | None = None) -> AdminSettingsResponse:
