@@ -196,10 +196,6 @@
             "reason": "Preview verifies the web surface with walk_tree.",
             "issue": "wangzitian0/infra2#1877"
           },
-          "staging.post": {
-            "reason": "Staging verifies the web surface with walk_tree.",
-            "issue": "wangzitian0/infra2#1877"
-          },
           "scheduled_audit": {
             "reason": "The nightly audit already reads /api/health in nightly_verdicts.",
             "issue": "wangzitian0/infra2#1877"

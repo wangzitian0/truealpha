@@ -188,7 +188,11 @@ def test_entrypoint_keeps_the_vault_mount_as_default():
     assert "${SECRETS_ENV_FILE:-/secrets/.env}" in ENTRYPOINT.read_text(encoding="utf-8")
 
 
-def test_entrypoint_boot_heartbeat_fails_soft_without_leaking_secrets(tmp_path):
+def test_entrypoint_defers_boot_heartbeat_to_dagster_defs(tmp_path):
+    """Boot heartbeat runs post-import in dagster_defs, so pre-exec shell must not touch ops heartbeats."""
+    script_text = ENTRYPOINT.read_text(encoding="utf-8")
+    assert "data_engine_boot_heartbeats" not in script_text
+
     values = {
         **SECRET_VALUES,
         "DATABASE_URL": "postgresql://fake-user:fake-db-secret@127.0.0.1:1/truealpha",
@@ -198,9 +202,124 @@ def test_entrypoint_boot_heartbeat_fails_soft_without_leaking_secrets(tmp_path):
     result, target_log = _run_entrypoint(tmp_path, declared=list(SECRET_VALUES), values=values)
 
     assert result.returncode == 0, result.stderr
-    assert target_log.exists(), "exec did not run after boot heartbeat failed soft"
-    assert "warning: could not record data-engine boot heartbeat:" in result.stderr
+    assert target_log.exists(), "exec did not run"
+    assert "warning: could not record data-engine boot heartbeat:" not in result.stderr
     assert "fake-db-secret" not in result.stdout + result.stderr
+
+
+def test_record_boot_heartbeat_fails_soft_without_leaking_secrets(monkeypatch, capsys):
+    from data_engine.dagster_defs import record_boot_heartbeat
+
+    class _FailingPostgres:
+        def __init__(self, **_kwargs):
+            pass
+
+        def connect(self, **_kwargs):
+            raise RuntimeError("connect failed for postgresql://fake-user:fake-db-secret@127.0.0.1:1/truealpha")
+
+    monkeypatch.setattr("infra2_sdk.storage.Postgres", _FailingPostgres)
+
+    ok = record_boot_heartbeat(
+        is_deployed=True,
+        argv=["dagster", "api", "grpc"],
+        environ={
+            "DATABASE_URL": "postgresql://fake-user:fake-db-secret@127.0.0.1:1/truealpha",
+            "GIT_COMMIT_SHA": "abc1234",
+            "IMAGE_DIGEST": "sha256:deadbeef",
+        },
+    )
+
+    assert ok is False
+    captured = capsys.readouterr()
+    assert "warning: could not record data-engine boot heartbeat: RuntimeError" in captured.err
+    assert "fake-db-secret" not in captured.out + captured.err
+
+
+@pytest.mark.parametrize(
+    ("is_deployed", "argv", "environ"),
+    [
+        (
+            False,
+            ["dagster", "api", "grpc"],
+            {"DATABASE_URL": "postgresql://u:p@127.0.0.1:1/db", "GIT_COMMIT_SHA": "abc1234"},
+        ),
+        (
+            True,
+            ["dagster", "api", "execute_run", "{}"],
+            {"DATABASE_URL": "postgresql://u:p@127.0.0.1:1/db", "GIT_COMMIT_SHA": "abc1234"},
+        ),
+        (
+            True,
+            ["dagster", "api", "grpc"],
+            {"DATABASE_URL": "postgresql://u:p@127.0.0.1:1/db", "GIT_COMMIT_SHA": "unknown"},
+        ),
+        (
+            True,
+            ["dagster", "api", "grpc"],
+            {"DATABASE_URL": "", "GIT_COMMIT_SHA": "abc1234"},
+        ),
+    ],
+)
+def test_record_boot_heartbeat_skips_when_guards_fail(
+    monkeypatch, is_deployed: bool, argv: list[str], environ: dict[str, str]
+):
+    from data_engine import dagster_defs
+
+    called: list[str] = []
+
+    class _SentinelPostgres:
+        def __init__(self, **_kwargs):
+            called.append("init")
+
+    monkeypatch.setattr("infra2_sdk.storage.Postgres", _SentinelPostgres)
+
+    assert dagster_defs.record_boot_heartbeat(is_deployed=is_deployed, argv=argv, environ=environ) is False
+    assert called == []
+
+
+def test_record_boot_heartbeat_persists_when_all_guards_pass(monkeypatch):
+    from data_engine import dagster_defs
+
+    recorded: list[tuple[str, tuple[str, str]]] = []
+
+    class _FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def execute(self, sql: str, params: tuple[str, str]) -> None:
+            recorded.append((sql, params))
+
+    class _FakePostgres:
+        def __init__(self, *, url: str, connect_timeout: float):
+            assert url == "postgresql://u:p@db.internal:5432/truealpha"
+            assert connect_timeout == 3.0
+
+        def connect(self, *, autocommit: bool):
+            assert autocommit is True
+            return _FakeConn()
+
+    monkeypatch.setattr("infra2_sdk.storage.Postgres", _FakePostgres)
+
+    ok = dagster_defs.record_boot_heartbeat(
+        is_deployed=True,
+        argv=["dagster", "api", "grpc"],
+        environ={
+            "DATABASE_URL": "postgresql://u:p@db.internal:5432/truealpha",
+            "GIT_COMMIT_SHA": "abc1234",
+            "IMAGE_DIGEST": "sha256:deadbeef",
+        },
+    )
+
+    assert ok is True
+    assert recorded == [
+        (
+            "insert into ops.data_engine_boot_heartbeats (git_sha, image_digest) values (%s, %s)",
+            ("abc1234", "sha256:deadbeef"),
+        )
+    ]
 
 
 def test_entrypoint_appends_dagster_search_path_with_ampersand_when_dsn_has_query_params(tmp_path):
