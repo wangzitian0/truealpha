@@ -867,6 +867,8 @@ def get_fund_valuations(*, fund_id: str | None = None, database_url: str | None 
         select %s::text as join_run_id
       ), vintage as materialized (
         select v.fund_id, coalesce(v.fund_name, v.fund_id) as fund_name,
+               ei_fund.legacy_id as fund_legacy_id,
+               ei_fund.current_ticker as fund_ticker,
                to_char(v.report_period, 'YYYY-MM-DD') as report_period,
                v.holding_name, v.ticker, v.percent_of_net_assets, v.listing_id,
                coalesce(
@@ -875,6 +877,7 @@ def get_fund_valuations(*, fund_id: str | None = None, database_url: str | None 
                ) as issuer_cik
         from mart.fund_holdings_valuation_by_run v
         cross join params p
+        left join mart.entity_identity ei_fund on ei_fund.entity_id::text = v.fund_id
         left join mart.entity_identity ei_v on ei_v.entity_id::text = v.issuer_entity
         where v.run_id = p.join_run_id
       ), served_runs as materialized (
@@ -929,7 +932,7 @@ def get_fund_valuations(*, fund_id: str | None = None, database_url: str | None 
         where issuer_cik is not null
         order by issuer_cik, priority_rank asc, sort_at desc nulls last, cutoff_at desc nulls last, strategy_run_id desc
       )
-      select v.fund_id, v.fund_name, v.report_period, v.holding_name, v.ticker,
+      select v.fund_id, v.fund_name, v.fund_legacy_id, v.fund_ticker, v.report_period, v.holding_name, v.ticker,
              v.percent_of_net_assets::text as weight_pct,
              r.current_ps::text, r.target_ps_midpoint::text,
              r.current_pgp::text, r.target_pgp_midpoint::text,
@@ -977,8 +980,14 @@ def get_fund_valuations(*, fund_id: str | None = None, database_url: str | None 
         cur.execute(coverage_sql, (join_run_id,))
         cov = {str(r["fund_id"]): dict(r) for r in cur.fetchall()}
         by_fund: dict[str, FundValuationDto] = {}
+        fund_aliases: dict[str, tuple[str, str]] = {}
         for r in line_rows:
             fid = str(r["fund_id"])
+            if fid not in fund_aliases:
+                fund_aliases[fid] = (
+                    str(r.get("fund_legacy_id") or "").upper(),
+                    str(r.get("fund_ticker") or "").upper(),
+                )
             fund = by_fund.get(fid)
             if fund is None:
                 c = consol.get(fid, {})
@@ -1025,7 +1034,12 @@ def get_fund_valuations(*, fund_id: str | None = None, database_url: str | None 
             funds = [
                 f
                 for f in funds
-                if f.fund_id.upper() in {clean, series} or token in f.fund_id.upper() or token in f.fund_name.upper()
+                if f.fund_id.upper() in {clean, series}
+                or token in f.fund_id.upper()
+                or token in f.fund_name.upper()
+                or fund_aliases.get(f.fund_id, ("", ""))[0] in {clean, series}
+                or (token and fund_aliases.get(f.fund_id, ("", ""))[1] == token)
+                or (token and token in fund_aliases.get(f.fund_id, ("", ""))[0])
             ]
         return FundValuationsResponse(funds=funds)
 
