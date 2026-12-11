@@ -110,3 +110,55 @@ def test_evaluate_panel_expression_decimal_resolves_derived_gppe_tree_parity() -
     assert wide_row["gppe_banking_tce_v1"] == pytest.approx(
         float(bank_variant.values["gppe_banking_tce_v1"]), rel=1e-12
     )
+
+
+def test_banking_tce_defaults_missing_preferred_stock_value_to_zero() -> None:
+    """Missing or None `preferred_stock_value` defaults to 0 across all panel evaluators while preserving _SHA_TCE."""
+    from factors.panel import (
+        _SHA_TCE,
+        EXPR_GPPE_BANKING_TCE_V1,
+        PANEL_METRICS,
+        variant_sha256,
+    )
+
+    assert PANEL_METRICS["preferred_stock_value"].default_when_missing == Decimal("0")
+    assert variant_sha256(GPPE_BANKING_TCE_SPEC) == _SHA_TCE
+
+    inputs = {
+        "pre_provision_profit": Decimal("900000"),
+        "risk_free_rate": Decimal("0.04"),
+        "employees_total": Decimal("10"),
+        "stockholders_equity": Decimal("1200000"),
+        "goodwill": Decimal("100000"),
+        "intangible_assets_net_excluding_goodwill": Decimal("50000"),
+    }
+    variant_eval = evaluate_panel_variant(GPPE_BANKING_TCE_SPEC, issuer_class=IssuerClass.FINANCIAL, inputs=inputs)
+    # TCE = 1,200,000 - (0 + 100,000 + 50,000) = 1,050,000; charge = 42,000; GPPE = (900,000 - 42,000) / 10 = 85,800
+    expected = Decimal("85800")
+    assert variant_eval.values["gppe_banking_tce_v1"] == expected
+
+    direct_eval = evaluate_panel_expression_decimal(
+        EXPR_GPPE_BANKING_TCE_V1,
+        {**inputs, "preferred_stock_value": None},
+        issuer_class=IssuerClass.FINANCIAL,
+    )
+    assert direct_eval == expected
+
+    wide = build_wide_panel(
+        [
+            {
+                "issuer_id": "issuer:cik:0000000003",
+                "period": "2026-09-30",
+                "issuer_class": IssuerClass.FINANCIAL.value,
+                **{k: float(v) for k, v in inputs.items()},
+                "conf__pre_provision_profit": 0.9,
+                "conf__employees_total": 0.9,
+                "conf__stockholders_equity": 0.85,
+                "conf__goodwill": 0.9,
+                "conf__intangible_assets_net_excluding_goodwill": 0.9,
+            }
+        ]
+    )
+    wide_row = evaluate_wide_panel(wide, targets=("gppe_banking_tce_v1",), include_confidence=True).row(0, named=True)
+    assert wide_row["gppe_banking_tce_v1"] == pytest.approx(float(expected), rel=1e-12)
+    assert wide_row["conf__gppe_banking_tce_v1"] == pytest.approx(0.85)

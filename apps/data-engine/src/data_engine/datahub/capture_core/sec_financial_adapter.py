@@ -1164,6 +1164,20 @@ def _intangibles_at(
     return None, None
 
 
+def _zero_datum(anchor: _Datum, period_end: date) -> _Datum:
+    return _Datum(
+        value=Decimal(0),
+        filed=anchor.filed,
+        period_end=period_end,
+        accession=anchor.accession,
+        form=anchor.form,
+        fy=anchor.fy,
+        fp=anchor.fp,
+        statement_form=anchor.statement_form,
+        document=anchor.document,
+    )
+
+
 def tangible_common_equity_components(
     facts: dict[str, Any], cutoff: date, branch: OperatingBranch, ruleset: ConceptMappingRuleset = DEFAULT_RULESET
 ) -> TangibleCommonEquityComponents:
@@ -1172,10 +1186,38 @@ def tangible_common_equity_components(
         return TangibleCommonEquityComponents()
     series = _field_series_memo(facts, ruleset, cutoff)
     equity = series("stockholders_equity")
-    goodwill = series("goodwill")
-    if not equity or not goodwill:
+    if not equity:
         return TangibleCommonEquityComponents()
+    goodwill = series("goodwill")
     latest_equity = max(equity)
+    has_any_intangibles = any(series(k) for k in _INTANGIBLE_SERIES_KEYS)
+    if not goodwill:
+        equity_dates = [
+            d for d in sorted(equity, reverse=True) if (latest_equity - d).days <= _TCE_SHARED_LOOKBACK_DAYS
+        ]
+        for d in equity_dates:
+            zero_gw = _zero_datum(equity[d], d)
+            intangibles, basis = _intangibles_at(series, d, zero_gw)
+            if intangibles is not None:
+                return TangibleCommonEquityComponents(
+                    stockholders_equity=equity[d],
+                    preferred_stock_value=series("preferred_stock_value").get(d),
+                    goodwill=zero_gw,
+                    intangible_assets=intangibles,
+                    intangible_basis=basis,
+                    period_end=d,
+                )
+        if not has_any_intangibles:
+            zero = _zero_datum(equity[latest_equity], latest_equity)
+            return TangibleCommonEquityComponents(
+                stockholders_equity=equity[latest_equity],
+                preferred_stock_value=series("preferred_stock_value").get(latest_equity),
+                goodwill=zero,
+                intangible_assets=zero,
+                intangible_basis="equity_no_goodwill_no_separate_intangibles",
+                period_end=latest_equity,
+            )
+        return TangibleCommonEquityComponents()
     shared_dates = [
         d
         for d in sorted((set(equity) & set(goodwill)), reverse=True)
@@ -1192,24 +1234,13 @@ def tangible_common_equity_components(
                 intangible_basis=basis,
                 period_end=d,
             )
-    has_any_intangibles = any(series(k) for k in _INTANGIBLE_SERIES_KEYS)
     if not has_any_intangibles and latest_equity in goodwill:
         gw = goodwill[latest_equity]
         return TangibleCommonEquityComponents(
             stockholders_equity=equity[latest_equity],
             preferred_stock_value=series("preferred_stock_value").get(latest_equity),
             goodwill=gw,
-            intangible_assets=_Datum(
-                value=Decimal(0),
-                filed=gw.filed,
-                period_end=latest_equity,
-                accession=gw.accession,
-                form=gw.form,
-                fy=gw.fy,
-                fp=gw.fp,
-                statement_form=gw.statement_form,
-                document=gw.document,
-            ),
+            intangible_assets=_zero_datum(gw, latest_equity),
             intangible_basis="equity_minus_goodwill_no_separate_intangibles",
             period_end=latest_equity,
         )

@@ -384,7 +384,7 @@ CANONICAL_METRICS: tuple[PanelMetricSpec, ...] = (
     ),
     _s("gppe_uniform_charge_v0", _PER, _FLOW, _EVERY_CLASS, _SIGNAL, expr=EXPR_GPPE_UNIFORM_CHARGE_V0),
     _s("stockholders_equity", _CCY, _STOCK, _FINANCIAL, _MAY_NEG),
-    _s("preferred_stock_value", _CCY, _STOCK, _FINANCIAL, _NON_NEG),
+    _s("preferred_stock_value", _CCY, _STOCK, _FINANCIAL, _NON_NEG, default_when_missing=Decimal("0")),
     _s("goodwill", _CCY, _STOCK, _FINANCIAL, _NON_NEG),
     _s("intangible_assets_net_excluding_goodwill", _CCY, _STOCK, _FINANCIAL, _NON_NEG),
     _s("tangible_deductions", _CCY, _STOCK, _FINANCIAL, _NON_NEG, expr=EXPR_TANGIBLE_DEDUCTIONS),
@@ -583,6 +583,7 @@ def evaluate_wide_panel(
     *,
     targets: Sequence[str] = tuple(PANEL_EXPRESSIONS),
     expressions: _Exprs = PANEL_EXPRESSIONS,
+    metrics: _Specs = PANEL_METRICS,
     include_confidence: bool = True,
 ) -> pl.DataFrame:
     out = panel.sort(["issuer_id", "period"]) if {"issuer_id", "period"} <= set(panel.columns) else panel
@@ -595,7 +596,26 @@ def evaluate_wide_panel(
         expr = expressions[name]
         consumed = dict.fromkeys(consumed_columns(expr))
         if missing := [col for col in consumed if col not in out.columns and col not in expressions]:
-            out = out.with_columns([pl.lit(None, dtype=pl.Float64).alias(col) for col in missing])
+            out = out.with_columns(
+                [
+                    pl.lit(
+                        float(m.default_when_missing)
+                        if (m := metrics.get(col)) is not None and m.is_input and m.default_when_missing is not None
+                        else None,
+                        dtype=pl.Float64,
+                    ).alias(col)
+                    for col in missing
+                ]
+            )
+        if defaulted_present := [
+            (col, float(m.default_when_missing))
+            for col in consumed
+            if col in out.columns
+            and (m := metrics.get(col)) is not None
+            and m.is_input
+            and m.default_when_missing is not None
+        ]:
+            out = out.with_columns([pl.col(col).fill_null(default) for col, default in defaulted_present])
         out = out.with_columns(expr.alias(name))
         if include_confidence and (
             leaves := [c for c in leaf_consumed_columns(name, expressions=expressions) if f"conf__{c}" in out.columns]
@@ -629,6 +649,13 @@ def evaluate_panel_expression_decimal(
     def _resolve_deps(target_expr: pl.Expr) -> None:
         for col in consumed_columns(target_expr):
             if col in row:
+                if (
+                    row[col] is None
+                    and (m := metrics.get(col)) is not None
+                    and m.is_input
+                    and m.default_when_missing is not None
+                ):
+                    row[col] = m.default_when_missing
                 continue
             if col in visiting:
                 raise ValueError(f"cyclic expression dependency involving {col!r}")
@@ -639,6 +666,8 @@ def evaluate_panel_expression_decimal(
                     row[col] = _resolve_formula(sub).eval_decimal(row, undef, col)
                 finally:
                     visiting.remove(col)
+            elif (m := metrics.get(col)) is not None and m.is_input and m.default_when_missing is not None:
+                row[col] = m.default_when_missing
 
     with localcontext(PANEL_DECIMAL_CONTEXT):
         _resolve_deps(expr)
