@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -41,6 +42,8 @@ _LIVE_QUOTE_KEYS = ("price", "extended_price", "extended_change", "extended_perc
 _SESSION_DATE_LENGTH = 10
 _NO_DATA_PREFIX = "no data is available"
 _SETTLED_SEPARATOR = ":"
+_CONSECUTIVE_5XX_LIMIT = 3
+_COOLDOWN_SECONDS = 60.0
 
 
 class TwelveDataError(RuntimeError):
@@ -277,6 +280,8 @@ class TwelveDataQuoteFetcher:
         self._cache: dict[tuple[str, date], MarketPriceQuote | None] = {}
         self._requests = 0
         self._index_hits = 0
+        self._consecutive_5xx = 0
+        self._cooldown_until: float | None = None
 
     def _from_price_store(self, symbol: str, cutoff: date) -> MarketPriceQuote | None:
         if self._connection is None or not hasattr(self._connection, "execute"):
@@ -412,6 +417,8 @@ class TwelveDataQuoteFetcher:
             key = replace(key, as_of=f"{key.as_of}{_SETTLED_SEPARATOR}{must_hold.isoformat()}")
 
         def fetch(identity: FetchKey) -> bytes:
+            if self._cooldown_until is not None and time.monotonic() < self._cooldown_until:
+                raise TwelveDataVendorError(503, "Twelve Data 5xx cooldown active", http_status=503)
             self._requests += 1
             with create_http_client(timeout=20.0, max_attempts=1, propagate_trace=False) as client:
                 response = gateway.http_get(
@@ -426,7 +433,15 @@ class TwelveDataQuoteFetcher:
             status, body = int(response.status_code), bytes(response.content)
             error = classify_error_body(status, body)
             if error is not None:
+                if (error.http_status or 0) >= 500 or (error.code or 0) >= 500:
+                    self._consecutive_5xx += 1
+                    if self._consecutive_5xx >= _CONSECUTIVE_5XX_LIMIT:
+                        self._cooldown_until = time.monotonic() + _COOLDOWN_SECONDS
+                else:
+                    self._consecutive_5xx = 0
                 raise error
+            self._consecutive_5xx = 0
+            self._cooldown_until = None
             return body
 
         requests_before = self._requests

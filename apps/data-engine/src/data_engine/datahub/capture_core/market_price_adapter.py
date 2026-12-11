@@ -155,6 +155,11 @@ class MarketPriceAdapter:
         if quote.knowable_at.date() > target.cutoff:
             return FetchFailure(ObligationReasonCode.LOOK_AHEAD_VIOLATION)
         payload = {**self._identity(target, quote), **bar_payload(quote, close_key="close")}
+        expected_session = (
+            min(target.cutoff, last_settled_session_date(target.run_cutoff))
+            if target.run_cutoff is not None
+            else target.cutoff
+        )
         return FetchSuccess(
             raw=RawResponse(
                 body=quote.raw_bytes,
@@ -166,7 +171,7 @@ class MarketPriceAdapter:
             transaction_time=quote.knowable_at,
             record=NormalizedRecord(payload=payload, parser_version=PARSER_VERSION, mapping_version=MAPPING_VERSION),
             corroborations=self._corroborate(target),
-            failover_reason=ObligationReasonCode.LOW_CONFIDENCE if quote.as_of < target.cutoff else None,
+            failover_reason=ObligationReasonCode.LOW_CONFIDENCE if quote.as_of < expected_session else None,
         )
 
     def failover(self, work_item: CaptureWorkItem, primary_reason: ObligationReasonCode) -> FetchSuccess | None:
