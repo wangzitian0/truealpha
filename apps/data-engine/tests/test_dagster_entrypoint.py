@@ -156,8 +156,8 @@ def test_entrypoint_refuses_blank_required_variable(tmp_path):
 
 
 def test_entrypoint_enforces_deployed_required_variable_even_when_manifest_marks_optional(tmp_path):
-    """Deployed containers refuse missing required variables even when the field carries a code default."""
-    from infra2_sdk.config import EnvironmentField, EnvironmentManifest
+    """Deployed containers refuse missing required_in variables even when required=False and has_default=True."""
+    from infra2_sdk.config import EnvironmentField, EnvironmentManifest, EnvironmentTier
 
     workdir = tmp_path / "app"
     workdir.mkdir()
@@ -167,7 +167,12 @@ def test_entrypoint_enforces_deployed_required_variable_even_when_manifest_marks
             EnvironmentField(
                 field=name.lower(),
                 env=name,
-                required=True,
+                required=(name != "SEC_USER_AGENT"),
+                required_in=(
+                    (EnvironmentTier.PREVIEW, EnvironmentTier.STAGING, EnvironmentTier.PRODUCTION)
+                    if name == "SEC_USER_AGENT"
+                    else ()
+                ),
                 has_default=(name == "SEC_USER_AGENT"),
                 sensitive=(name == "DATABASE_URL"),
             )

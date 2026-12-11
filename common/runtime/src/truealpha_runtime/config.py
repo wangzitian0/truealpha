@@ -14,13 +14,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _S3_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
 
 DEFAULT_DATABASE_URL = "postgresql://postgres:postgres@localhost:55432/truealpha"
-_DEPLOYED_TIERS = frozenset(
-    {
-        EnvironmentTier.PREVIEW,
-        EnvironmentTier.STAGING,
-        EnvironmentTier.PRODUCTION,
-    }
+DEPLOYED_TIERS = (
+    EnvironmentTier.PREVIEW,
+    EnvironmentTier.STAGING,
+    EnvironmentTier.PRODUCTION,
 )
+_DEPLOYED_TIERS = frozenset(DEPLOYED_TIERS)
 
 
 def is_deployed_tier(tier: EnvironmentTier) -> bool:
@@ -28,7 +27,7 @@ def is_deployed_tier(tier: EnvironmentTier) -> bool:
 
 
 def _schema_field(default: Any, group: str, **kw: Any) -> Any:
-    meta_keys = ("empty_ok", "sensitive", "required")
+    meta_keys = ("empty_ok", "sensitive", "required", "required_in")
     extra: dict[str, Any] = {"group": group, **{k: kw.pop(k) for k in meta_keys if k in kw}}
     return Field(default=default, json_schema_extra=extra, **kw)
 
@@ -38,7 +37,8 @@ def database_url_field() -> Any:
         DEFAULT_DATABASE_URL,
         "postgres",
         sensitive=True,
-        required=True,
+        empty_ok=True,
+        required_in=DEPLOYED_TIERS,
     )
 
 
@@ -57,8 +57,8 @@ class CoreRuntimeSettings(BaseSettings):
         env_ignore_empty=True,
     )
 
-    environment: str = _schema_field("dev", "runtime", required=True)
-    git_commit_sha: str = _schema_field("unknown", "runtime", required=True)
+    environment: str = _schema_field("dev", "runtime", required_in=DEPLOYED_TIERS)
+    git_commit_sha: str = _schema_field("unknown", "runtime", required_in=DEPLOYED_TIERS)
     database_url: str = database_url_field()
     database_connect_timeout_seconds: int = _schema_field(5, "postgres", ge=1, le=60)
 
@@ -81,9 +81,9 @@ class CoreRuntimeSettings(BaseSettings):
 
 
 class RuntimeSettings(CoreRuntimeSettings):
-    s3_endpoint: str | None = _schema_field(None, "s3", required=True)
-    s3_access_key: str = _schema_field("", "s3", sensitive=True, required=True)
-    s3_secret_key: SecretStr = _schema_field(SecretStr(""), "s3", required=True)
+    s3_endpoint: str | None = _schema_field(None, "s3", required_in=DEPLOYED_TIERS)
+    s3_access_key: str = _schema_field("", "s3", empty_ok=True, sensitive=True, required_in=DEPLOYED_TIERS)
+    s3_secret_key: SecretStr = _schema_field(SecretStr(""), "s3", empty_ok=True, required_in=DEPLOYED_TIERS)
     s3_bucket: str = _schema_field("truealpha-raw", "s3")
     s3_region: str = _schema_field("us-east-1", "s3")
     s3_raw_prefix: str = _schema_field("raw", "s3")

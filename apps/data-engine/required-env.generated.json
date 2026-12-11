@@ -9,7 +9,12 @@
       "group": "runtime",
       "has_default": true,
       "preview_exclude": false,
-      "required": true,
+      "required": false,
+      "required_in": [
+        "preview",
+        "staging",
+        "production"
+      ],
       "sensitive": false
     },
     {
@@ -20,18 +25,28 @@
       "group": "runtime",
       "has_default": true,
       "preview_exclude": false,
-      "required": true,
+      "required": false,
+      "required_in": [
+        "preview",
+        "staging",
+        "production"
+      ],
       "sensitive": false
     },
     {
       "description": "",
-      "empty_ok": false,
+      "empty_ok": true,
       "env": "DATABASE_URL",
       "field": "database_url",
       "group": "postgres",
       "has_default": true,
       "preview_exclude": false,
-      "required": true,
+      "required": false,
+      "required_in": [
+        "preview",
+        "staging",
+        "production"
+      ],
       "sensitive": true
     },
     {
@@ -43,6 +58,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -53,29 +69,44 @@
       "group": "s3",
       "has_default": true,
       "preview_exclude": false,
-      "required": true,
+      "required": false,
+      "required_in": [
+        "preview",
+        "staging",
+        "production"
+      ],
       "sensitive": false
     },
     {
       "description": "",
-      "empty_ok": false,
+      "empty_ok": true,
       "env": "S3_ACCESS_KEY",
       "field": "s3_access_key",
       "group": "s3",
       "has_default": true,
       "preview_exclude": false,
-      "required": true,
+      "required": false,
+      "required_in": [
+        "preview",
+        "staging",
+        "production"
+      ],
       "sensitive": true
     },
     {
       "description": "",
-      "empty_ok": false,
+      "empty_ok": true,
       "env": "S3_SECRET_KEY",
       "field": "s3_secret_key",
       "group": "s3",
       "has_default": true,
       "preview_exclude": false,
-      "required": true,
+      "required": false,
+      "required_in": [
+        "preview",
+        "staging",
+        "production"
+      ],
       "sensitive": true
     },
     {
@@ -87,6 +118,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -98,6 +130,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -109,6 +142,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -120,6 +154,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -130,7 +165,12 @@
       "group": "release",
       "has_default": true,
       "preview_exclude": false,
-      "required": true,
+      "required": false,
+      "required_in": [
+        "preview",
+        "staging",
+        "production"
+      ],
       "sensitive": false
     },
     {
@@ -141,7 +181,12 @@
       "group": "release",
       "has_default": true,
       "preview_exclude": false,
-      "required": true,
+      "required": false,
+      "required_in": [
+        "preview",
+        "staging",
+        "production"
+      ],
       "sensitive": false
     },
     {
@@ -152,7 +197,12 @@
       "group": "release",
       "has_default": true,
       "preview_exclude": false,
-      "required": true,
+      "required": false,
+      "required_in": [
+        "preview",
+        "staging",
+        "production"
+      ],
       "sensitive": false
     },
     {
@@ -163,7 +213,12 @@
       "group": "release",
       "has_default": true,
       "preview_exclude": false,
-      "required": true,
+      "required": false,
+      "required_in": [
+        "preview",
+        "staging",
+        "production"
+      ],
       "sensitive": false
     },
     {
@@ -174,7 +229,12 @@
       "group": "sec",
       "has_default": true,
       "preview_exclude": false,
-      "required": true,
+      "required": false,
+      "required_in": [
+        "preview",
+        "staging",
+        "production"
+      ],
       "sensitive": false
     },
     {
@@ -186,6 +246,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -197,6 +258,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -208,6 +270,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -219,6 +282,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -230,6 +294,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": true
     },
     {
@@ -241,6 +306,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": true
     },
     {
@@ -252,6 +318,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -263,6 +330,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": true
     },
     {
@@ -274,6 +342,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -285,6 +354,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -296,6 +366,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -307,6 +378,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -318,6 +390,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -329,6 +402,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": true
     },
     {
@@ -340,6 +414,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -351,6 +426,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -362,6 +438,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -373,6 +450,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -384,6 +462,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     },
     {
@@ -395,6 +474,7 @@
       "has_default": true,
       "preview_exclude": false,
       "required": false,
+      "required_in": [],
       "sensitive": false
     }
   ],

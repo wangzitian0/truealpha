@@ -25,7 +25,7 @@ try:
     tier = resolve_tier(raw) if raw else EnvironmentTier.PRODUCTION
 except ValueError:
     tier = EnvironmentTier.PRODUCTION
-if tier in {EnvironmentTier.LOCAL_DEV, EnvironmentTier.LOCAL_TEST}:
+if tier in {EnvironmentTier.LOCAL_DEV, EnvironmentTier.LOCAL_TEST, EnvironmentTier.GITHUB_CI}:
     tier = EnvironmentTier.PRODUCTION
 assert_env('apps/data-engine/required-env.generated.json', tier=tier)
 "
