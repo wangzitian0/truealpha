@@ -28,11 +28,11 @@ class Settings(RuntimeSettings):
     )
     # Migrations require superuser DDL privileges; infra2 supplies MIGRATIONS_DATABASE_URL from
     # truealpha/postgres:POSTGRES_PASSWORD (#1390). Locally the field stays optional.
-    migrations_database_url: str | None = Field(
+    migrations_database_url: SecretStr | None = Field(
         default=None,
         validation_alias="MIGRATIONS_DATABASE_URL",
         description="PostgreSQL DSN for schema migrations (superuser; the server of DATABASE_URL)",
-        json_schema_extra={"group": "postgres"},
+        json_schema_extra={"sensitive": True, "empty_ok": True, "group": "postgres"},
     )
 
     secret_key: SecretStr = Field(

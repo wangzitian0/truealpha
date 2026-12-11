@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from data_engine.datahub.market_prices import PriceBarRecord
 
 CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
-USER_AGENT = "TrueAlpha research wangzitian.ai@icloud.com"
+USER_AGENT = "TrueAlpha-DataEngine/1.0"
 EXACT_CENT_RECOVERY_BELOW = Decimal(2**16)
 DEFAULT_CHART_PERIOD_DAYS = 1125
 _CENT = Decimal("0.01")
@@ -80,7 +80,9 @@ def fetch_daily_chart(
     )
 
     def fetch(identity: FetchKey) -> bytes:
-        with create_http_client(headers={"User-Agent": USER_AGENT}, timeout=15.0, max_attempts=1) as client:
+        with create_http_client(
+            headers={"User-Agent": USER_AGENT}, timeout=15.0, max_attempts=1, propagate_trace=False
+        ) as client:
             resp = gateway.http_get(
                 client,
                 "yahoo",

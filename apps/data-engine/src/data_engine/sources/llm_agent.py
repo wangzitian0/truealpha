@@ -59,9 +59,18 @@ class _Captured:
     error: BaseException | None = None
 
 
-def _chat_completions_url(base_url: str | None) -> str:
-    base = (base_url or "https://api.z.ai/api/coding/paas/v4").rstrip("/")
-    return f"{base}/{ENDPOINT}"
+_PROVIDER_DEFAULT_BASE_URLS = {
+    "openai": "https://api.openai.com/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "zai": "https://api.z.ai/api/coding/paas/v4",
+}
+
+
+def _chat_completions_url(base_url: str | None, provider: str = "zai") -> str:
+    clean_base = (base_url or "").strip().rstrip("/")
+    if not clean_base:
+        clean_base = _PROVIDER_DEFAULT_BASE_URLS.get(provider.strip().lower(), "")
+    return f"{clean_base}/{ENDPOINT}" if clean_base else ENDPOINT
 
 
 def _error_bytes(body: object) -> bytes:
@@ -300,6 +309,18 @@ class _GatewayCapability(AbstractCapability[Any]):
 
     async def on_model_request_error(self, ctx: Any, *, request_context: Any, error: Exception) -> Any:
         del ctx, request_context
+        if isinstance(error, ModelConnectionError):
+            wait = self._budget.wait_before_next_transport_error()
+            if wait is None:
+                raise error
+            logger.warning(
+                "model call connection error (%s) on attempt %s; waiting %.1f s",
+                type(error).__name__,
+                self._budget.attempts,
+                wait,
+            )
+            await model_policy.async_sleep(wait)
+            raise RetryModelRequest()
         status = self._captured.status
         if not isinstance(error, SdkModelHTTPError) or status < 400:
             raise error
@@ -340,7 +361,7 @@ def call_provider(
     budget = model_policy.RetryBudget()
     captured = _Captured()
     model_name = str(request_body["model"])
-    request_uri = _chat_completions_url(llm_cfg.base_url)
+    request_uri = _chat_completions_url(llm_cfg.base_url, llm_cfg.provider)
     gateway_cap = _GatewayCapability(
         budget=budget,
         pacer=model_policy.pacer_for(gateway.capacity_environment()),
@@ -356,6 +377,8 @@ def call_provider(
         decoding_version=decoding.decoding_version,
         thinking=decoding.thinking,
         temperature=decoding.temperature,
+        top_p=decoding.top_p,
+        seed=decoding.seed,
         max_tokens=task.max_tokens,
         timeout=float(task.timeout_seconds),
     )
@@ -419,7 +442,7 @@ def _after_failed_run(
             raise ModelCapacityRefused(error.reason, transient=error.transient) from error
         return _answered(captured)
     if isinstance(error, OSError | httpx.HTTPError | httpx2.HTTPError | ModelConnectionError):
-        raise llm.ModelHTTPError(0, f"{SOURCE}: no answer: {type(error).__name__}: {error}") from error
+        raise llm.ModelHTTPError(0, f"{SOURCE}: no answer: {type(error).__name__}") from error
     if error is not None and not isinstance(error, SdkModelHTTPError):
         raise error
     if captured.status >= 400 or captured.parsed is not None:

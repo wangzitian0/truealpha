@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-import httpx
 from infra2_sdk.config import resolve_tier
+from infra2_sdk.http import create_http_client
 
 HttpGet = Callable[[str], tuple[int, str]]
 GitRun = Callable[..., subprocess.CompletedProcess[str]]
@@ -336,12 +336,13 @@ def judge(
 
 
 def _default_http_get(url: str) -> tuple[int, str]:
-    resp = httpx.get(
-        url,
-        headers={"User-Agent": "truealpha-ops-audit/1.0"},
+    with create_http_client(
         timeout=15.0,
+        user_agent="truealpha-ops-audit/1.0",
         follow_redirects=True,
-    )
+        max_attempts=3,
+    ) as client:
+        resp = client.get(url)
     return int(resp.status_code), resp.content.decode("utf-8", errors="replace")
 
 

@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
+from infra2_sdk.telemetry import bind_log_context
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
@@ -100,32 +101,38 @@ class AuditedFastMCP(FastMCP):
         principal_kind = self._request_principal_kind()
         with bind_mcp_principal_kind(principal_kind):
             principal_id = "unauthenticated"
+            ctx_fields = {"mcp_tool": name}
+            if principal_kind is not None:
+                ctx_fields["principal_kind"] = principal_kind.value
             try:
                 authorize_mcp_tool(name, arguments, principal_kind)
                 principal_id = resolve_mcp_access_context().principal_id
-                result = await super().call_tool(name, arguments)
+                with bind_log_context(**ctx_fields, principal_id=principal_id):
+                    result = await super().call_tool(name, arguments)
                 outcome = "ok"
                 return result
             except (ToolError, psycopg.Error) as exc:
                 db_err = exc.__cause__ if isinstance(exc, ToolError) else exc
                 if isinstance(db_err, psycopg.Error):
-                    logger.warning(
-                        "mcp tool database error: tool=%s error=%s",
-                        name,
-                        redact_postgres_exception(
-                            db_err,
-                            database_url=settings.database_url,
-                            connect_timeout_seconds=settings.database_connect_timeout_seconds,
-                        ),
-                    )
+                    with bind_log_context(**ctx_fields, principal_id=principal_id):
+                        logger.warning(
+                            "mcp tool database error: tool=%s error=%s",
+                            name,
+                            redact_postgres_exception(
+                                db_err,
+                                database_url=settings.database_url,
+                                connect_timeout_seconds=settings.database_connect_timeout_seconds,
+                            ),
+                        )
                     raise ToolError(MART_READ_FAILED_MESSAGE) from None
                 raise
             finally:
                 elapsed_ms = round((datetime.now(UTC) - started).total_seconds() * 1000)
-                logger.info(
-                    "mcp tool call: tool=%s principal=%s outcome=%s duration_ms=%d",
-                    name,
-                    principal_id,
-                    outcome,
-                    elapsed_ms,
-                )
+                with bind_log_context(**ctx_fields, principal_id=principal_id):
+                    logger.info(
+                        "mcp tool call: tool=%s principal=%s outcome=%s duration_ms=%d",
+                        name,
+                        principal_id,
+                        outcome,
+                        elapsed_ms,
+                    )

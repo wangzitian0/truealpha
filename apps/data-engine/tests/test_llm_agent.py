@@ -310,3 +310,40 @@ def test_invoke_validate_decision_marks_invalid_before_persist_and_skips_poisone
     assert calls == 2
     assert third.replayed is True
     assert third.decision["outcome"] == "accepted"
+
+
+def test_chat_completions_url_respects_provider_and_retries_model_connection_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from data_engine.config import Settings
+    from pydantic_ai.exceptions import ModelConnectionError
+
+    assert Settings(_env_file=None).llm_base_url == ""
+    assert llm_agent._chat_completions_url(None, "openai") == "https://api.openai.com/v1/chat.completions"
+    assert llm_agent._chat_completions_url(None, "openrouter") == "https://openrouter.ai/api/v1/chat.completions"
+    assert llm_agent._chat_completions_url(None, "zai") == "https://api.z.ai/api/coding/paas/v4/chat.completions"
+
+    spec = model_policy.retry_spec().model_copy(
+        update={"max_attempts": 3, "deadline_seconds": 30.0, "base_delay_seconds": 0.1, "jitter_percent": 0}
+    )
+    budget = model_policy.RetryBudget(spec=spec)
+    budget.begin_attempt()
+    cap = llm_agent._GatewayCapability(
+        budget=budget,
+        pacer=None,
+        identity=FetchKey("zhipu", "chat.completions", "symbol:TEST", "2026-12-09"),
+        caller="test",
+        request_uri="https://api.openai.com/v1/chat/completions",
+        request_params={},
+        default_model="gpt-4o",
+        answer_required=True,
+        captured=llm_agent._Captured(),
+    )
+    sleeps: list[float] = []
+    monkeypatch.setattr(model_policy, "sleep", sleeps.append)
+    monkeypatch.setattr(model_policy, "jitter", lambda: 0.0)
+    with pytest.raises(RetryModelRequest):
+        asyncio.run(
+            cap.on_model_request_error(None, request_context=None, error=ModelConnectionError("gpt-4o", "conn reset"))
+        )
+    assert len(sleeps) == 1

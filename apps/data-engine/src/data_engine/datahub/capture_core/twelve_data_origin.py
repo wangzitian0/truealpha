@@ -413,7 +413,7 @@ class TwelveDataQuoteFetcher:
 
         def fetch(identity: FetchKey) -> bytes:
             self._requests += 1
-            with create_http_client(timeout=20.0, max_attempts=1) as client:
+            with create_http_client(timeout=20.0, max_attempts=1, propagate_trace=False) as client:
                 response = gateway.http_get(
                     client,
                     "twelvedata",

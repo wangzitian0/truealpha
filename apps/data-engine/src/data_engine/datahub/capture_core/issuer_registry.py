@@ -169,8 +169,7 @@ def resolve_issuer_classifications(ciks: Mapping[str, int]) -> RegistryReading:
     classifications: dict[int, IssuerClassification] = {}
     unavailable: dict[int, str] = {}
     failed_in_a_row = 0
-    with sec.client() as http:
-        http.timeout = httpx.Timeout(REGISTRY_READ_TIMEOUT_SECONDS)
+    with sec.client(timeout=REGISTRY_READ_TIMEOUT_SECONDS) as http:
         for cik in sorted(set(ciks.values())):
             read = _read_submissions(
                 cik, http, attempts=1 if failed_in_a_row >= REGISTRY_OUTAGE_AFTER else REGISTRY_ATTEMPTS

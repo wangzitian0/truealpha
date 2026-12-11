@@ -1506,3 +1506,87 @@ def test_xhs_card_html_uses_subject_key_and_fails_closed_without_fallback(call_l
                     ).encode(),
                 ),
             )
+
+
+def test_http_post_defaults_retry_non_idempotent_false_and_record_call_redacts_exc(call_ledger) -> None:
+    client = _Client(_Response(b"", 429), _Response(b"ok", 200))
+    resp = gateway.http_post(
+        client,
+        "openfigi",
+        "mapping",
+        "https://api.openfigi.com/v3/mapping",
+        identity=_key("openfigi", "mapping"),
+        caller="test",
+        max_attempts=3,
+        retry_statuses=(429,),
+        sleep=lambda _s: None,
+    )
+    assert resp.status_code == 429
+    assert len(call_ledger) == 1
+
+    with pytest.raises(httpx.HTTPError):
+        with gateway.record_call(
+            "twelvedata",
+            "time_series",
+            identity=_key("twelvedata", "time_series"),
+            caller="test",
+        ):
+            raise httpx.HTTPError(
+                "Client error '401' for url 'https://api.twelvedata.com/time_series?apikey=LEAKED_KEY_999&symbol=AAPL'"
+            )
+    assert "LEAKED_KEY_999" not in (call_ledger[-1].error or "")
+    assert "[REDACTED]" in (call_ledger[-1].error or "")
+
+
+def test_sec_client_disables_trace_propagation_and_holdings_enrichment_isolates_openfigi(monkeypatch) -> None:
+    from data_engine.datahub.capture_core import holdings_enrichment
+    from data_engine.sources import openfigi, sec
+
+    created_kwargs: list[dict[str, object]] = []
+    closed: list[str] = []
+
+    class _TrackedClient:
+        def __init__(self, label: str) -> None:
+            self._label = label
+
+        def __enter__(self) -> _TrackedClient:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            closed.append(self._label)
+
+    monkeypatch.setattr(
+        sec,
+        "create_http_client",
+        lambda **kwargs: created_kwargs.append({"where": "sec", **kwargs}) or _TrackedClient("sec"),
+    )
+    with sec.client(user_agent="TrueAlphaTest/1.0 contact@example.invalid"):
+        pass
+    assert created_kwargs[0]["propagate_trace"] is False
+    assert closed == ["sec"]
+
+    seen_clients: list[str] = []
+    monkeypatch.setattr(
+        holdings_enrichment,
+        "create_http_client",
+        lambda **kwargs: created_kwargs.append({"where": "openfigi", **kwargs}) or _TrackedClient("openfigi"),
+    )
+    monkeypatch.setattr(openfigi, "map_isins", lambda client, isins, **_kw: seen_clients.append(client._label) or {})
+    monkeypatch.setattr(holdings_enrichment, "_scan_isin_batches", lambda *_a, **_kw: {})
+    monkeypatch.setattr(holdings_enrichment, "_isin_needs_enrichment", lambda *_a, **_kw: True)
+
+    class _FakeCur:
+        def fetchall(self):
+            return [("US0378331005",)]
+
+    class _FakeConn:
+        def execute(self, *_a, **_kw):
+            return _FakeCur()
+
+    holdings_enrichment.enrich_holding_identities(
+        _FakeConn(), http=_TrackedClient("sec-shared"), isins=["US0378331005"]
+    )
+    assert seen_clients == ["openfigi"]
+    assert created_kwargs[-1]["propagate_trace"] is False
+    assert "headers" not in created_kwargs[-1]
+    assert "openfigi" in closed

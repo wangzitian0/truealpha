@@ -244,7 +244,7 @@ def test_the_entrypoint_waits_for_secrets_then_execs_the_command(tmp_path: Path)
         name: "x"
         for name in (
             "CAPTURE_APPROVED_BY CONFIGURATION_SHA256 ENVIRONMENT GIT_COMMIT_SHA "
-            "IMAGE_DIGEST RELEASE_ID S3_ENDPOINT SEC_USER_AGENT"
+            "IMAGE_DIGEST RELEASE_ID S3_ACCESS_KEY S3_ENDPOINT S3_SECRET_KEY SEC_USER_AGENT"
         ).split()
     }
     ok = subprocess.run(

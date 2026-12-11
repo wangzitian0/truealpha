@@ -186,21 +186,40 @@ _s3_lock = threading.Lock()
 _s3_settings_cache: tuple[tuple[Any, ...], S3] | None = None
 
 
+def _hash_s3_key_part(value: str | None) -> str:
+    return hashlib.sha256((value or "").encode("utf-8")).hexdigest()
+
+
 def _s3_client() -> Any:
     global _s3_settings_cache
     key = (
-        settings.s3_endpoint,
+        _hash_s3_key_part(settings.s3_endpoint),
         settings.s3_bucket,
-        settings.s3_access_key,
-        settings.s3_secret_key.get_secret_value(),
+        _hash_s3_key_part(settings.s3_access_key),
+        _hash_s3_key_part(settings.s3_secret_key.get_secret_value()),
         settings.s3_region,
         settings.s3_connect_timeout_seconds,
     )
+    old_s3: S3 | None = None
     with _s3_lock:
         if _s3_settings_cache is None or _s3_settings_cache[0] != key:
+            if _s3_settings_cache is not None:
+                old_s3 = _s3_settings_cache[1]
             _s3_settings_cache = (key, settings.to_s3_settings())
         s3_cfg = _s3_settings_cache[1]
+    if old_s3 is not None:
+        old_s3.close()
     return s3_cfg.client()
+
+
+def close_s3_client() -> None:
+    """Close and clear the cached S3 settings client."""
+    global _s3_settings_cache
+    with _s3_lock:
+        cached = _s3_settings_cache
+        _s3_settings_cache = None
+    if cached is not None:
+        cached[1].close()
 
 
 def _put_s3_bytes(principal_id: str, data: bytes, content_type: str) -> tuple[str, str, int]:

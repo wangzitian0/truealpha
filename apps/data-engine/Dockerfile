@@ -57,7 +57,7 @@ RUN apt-get update \
 # does not pull it again at each release (#1975).
 COPY --from=deps /app/.venv /app/.venv
 COPY --from=build /venv-overlay/ /app/.venv/
-ENV PATH="/app/.venv/bin:$PATH"
+ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
 
 # Dagster run/event/schedule metadata lives in the environment's Postgres
 # `dagster` schema (README: "the dagster schema"), reached through
@@ -67,7 +67,7 @@ ENV PATH="/app/.venv/bin:$PATH"
 # path holding dagster.yaml, while dagster.yaml sends the local artifact base
 # dir to the persistent /var/lib/dagster mount.
 ENV DAGSTER_HOME=/opt/dagster
-RUN mkdir -p /opt/dagster /var/lib/dagster
+RUN mkdir -p /opt/dagster /var/lib/dagster && chown -R 10001:10001 /opt/dagster /var/lib/dagster
 COPY apps/data-engine/dagster.yaml /opt/dagster/dagster.yaml
 
 # The environment contract this image ships (#784, #759). Two readers, one file, at the
@@ -96,6 +96,8 @@ COPY db/apply_migrations.sh ./db/apply_migrations.sh
 # bind mount from the infra2 checkout is needed. The bytes equal the infra2 copy: the script reads
 # only /secrets/.env and `apps/data-engine/required-env.generated.json` under WORKDIR /app.
 COPY --chmod=0755 apps/data-engine/dagster-entrypoint.sh /app/dagster-entrypoint.sh
+
+USER 10001:10001
 
 # Default to the webserver role; the compose pins each role's command explicitly.
 EXPOSE 3001

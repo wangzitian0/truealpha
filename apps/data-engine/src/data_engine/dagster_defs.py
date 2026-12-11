@@ -3,9 +3,10 @@
 import logging
 
 import dagster as dg
+from infra2_sdk.config import EnvironmentManifest
 from infra2_sdk.telemetry import Telemetry
 
-from data_engine.config import settings
+from data_engine.config import Settings, settings
 from data_engine.lanes import LANE_MODULES, lane_definitions
 from data_engine.lanes.capture import (
     CANARY_JOB_NAME,
@@ -89,7 +90,11 @@ __all__ = [
     "topt_live_schedule",
 ]
 
-Telemetry.init("truealpha", log_level=logging.INFO)
+_TELEMETRY = Telemetry.init(
+    "truealpha",
+    manifest=EnvironmentManifest.from_model(Settings, source="apps/data-engine"),
+    log_level=logging.INFO,
+)
 
 
 def with_in_process_executor(definitions: dg.Definitions) -> dg.Definitions:

@@ -43,7 +43,7 @@ def _ensure_smoke_s3_bucket() -> Any:
 
 def test_library_documents_s3_roundtrip_and_rls_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify real S3 upload/readback, Postgres RLS owner isolation, tombstone delete, and MCP document flow."""
-    library_service._s3_client_cache = None
+    library_service._s3_settings_cache = None
     try:
         with smoke_app_service_db(monkeypatch, "llm_s3_smoke") as ctx:
             s3_client = _ensure_smoke_s3_bucket()
@@ -116,4 +116,4 @@ def test_library_documents_s3_roundtrip_and_rls_isolation(monkeypatch: pytest.Mo
             mcp_detail = call_mcp_tool(mcp, "library_document_detail", {"request": {"document_id": mcp_doc_id}})
             assert mcp_detail["latest_content"] == mcp_content
     finally:
-        library_service._s3_client_cache = None
+        library_service._s3_settings_cache = None

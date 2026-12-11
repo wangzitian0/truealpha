@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from infra2_sdk.http import create_http_client
 from truealpha_contracts.models import DataSource
 
 from data_engine import raw_store
@@ -108,6 +110,7 @@ def enrich_holding_identities(
     *,
     api_key: str = "",
     http=None,
+    openfigi_http=None,
     ticker_cik: dict[str, int] | None = None,
     now: datetime | None = None,
     store=None,
@@ -131,7 +134,6 @@ def enrich_holding_identities(
     missing = [isin for isin in minted if isin not in found]
     fetched = 0
     if missing:
-        client = http or sec.client()
 
         def persist_batch(batch: list[str], results) -> None:
             fetch_id = raw_store.insert_json_fetch(
@@ -146,7 +148,13 @@ def enrich_holding_identities(
             for isin in batch:
                 provenance[isin] = (raw_store.raw_ref(fetch_id), at)
 
-        mapping.update(openfigi.map_isins(client, missing, api_key=api_key, on_batch=persist_batch))
+        client_cm = (
+            nullcontext(openfigi_http)
+            if openfigi_http is not None
+            else create_http_client(timeout=30.0, max_attempts=1, propagate_trace=False)
+        )
+        with client_cm as openfigi_client:
+            mapping.update(openfigi.map_isins(openfigi_client, missing, api_key=api_key, on_batch=persist_batch))
         fetched = len(missing)
 
     index: dict[str, int] | None = ticker_cik
@@ -184,7 +192,8 @@ def enrich_holding_identities(
         _record_id(inst_uuid, "openfigi", "isin", isin)
         _record_id(inst_uuid, "openfigi-listing", "ticker", ticker)
         if index is None:
-            index = sec.ticker_cik_index(http) if http is not None else sec.ticker_cik_index()
+            with nullcontext(http) if http is not None else sec.client() as sec_client:
+                index = sec.ticker_cik_index(sec_client)
         cik = index.get(ticker)
         if cik is None:
             unmapped += 1

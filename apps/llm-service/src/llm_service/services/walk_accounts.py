@@ -14,6 +14,9 @@ from typing import Any
 import bcrypt
 import psycopg
 from infra2_sdk.config import EnvironmentTier
+from infra2_sdk.storage import Postgres
+
+_ORIG_PSYCOPG_CONNECT = psycopg.connect
 
 WALK_TENANT_ID = "tenant:preview-walk"
 MIN_PASSWORD_LENGTH = 12
@@ -40,7 +43,15 @@ def ensure_walk_accounts(settings: Any, *, connect: Any = psycopg.connect) -> in
     password = settings.ta_password.get_secret_value().encode("utf-8")
     hashed = bcrypt.hashpw(password, bcrypt.gensalt(rounds=10)).decode("ascii")
     # A Preview DATABASE_URL is the owner of its own database (db/apply_migrations.sh).
-    with connect(settings.database_url, connect_timeout=settings.database_connect_timeout_seconds) as conn:
+    conn_cm = (
+        Postgres(
+            url=settings.database_url,
+            connect_timeout=float(settings.database_connect_timeout_seconds),
+        ).connect()
+        if connect is _ORIG_PSYCOPG_CONNECT and psycopg.connect is _ORIG_PSYCOPG_CONNECT
+        else connect(settings.database_url, connect_timeout=settings.database_connect_timeout_seconds)
+    )
+    with conn_cm as conn:
         conn.execute("insert into app.tenants (tenant_id) values (%s) on conflict do nothing", (WALK_TENANT_ID,))
         for principal_id, email, kind in rows:
             conn.execute(

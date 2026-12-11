@@ -160,6 +160,13 @@ class S3RawObjectStore:
             self._client = self.s3_settings.client()
         return self._client
 
+    def close(self) -> None:
+        if self._s3_settings is not None:
+            self._s3_settings.close()
+            self._s3_settings = None
+        if not self._has_injected_client:
+            self._client = None
+
     def _require_endpoint(self) -> None:
         if self._has_injected_client:
             return

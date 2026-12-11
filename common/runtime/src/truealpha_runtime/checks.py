@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import threading
 import time
 from collections.abc import Callable
 
@@ -46,9 +48,11 @@ class DatabaseCheck:
         def _check() -> ProbeResult:
             with pooled_connection(
                 self.settings.database_url,
-                connect_timeout=self.settings.database_connect_timeout_seconds,
+                connect_timeout=min(int(self.settings.database_connect_timeout_seconds), 2),
+                pool_timeout=1.5,
                 use_dict_row=False,
             ) as connection:
+                connection.execute("set local statement_timeout = '1500ms'")
                 connection.execute("select 1").fetchone()
             return ProbeResult(
                 name=self.name,
@@ -89,11 +93,13 @@ class GraphStoreCheck:
         def _check() -> ProbeResult:
             with pooled_connection(
                 self.settings.database_url,
-                connect_timeout=self.settings.database_connect_timeout_seconds,
+                connect_timeout=min(int(self.settings.database_connect_timeout_seconds), 2),
+                pool_timeout=1.5,
                 use_dict_row=False,
             ) as connection:
                 if self._role is not None:
                     connection.execute(f"set local role {self._role}")  # noqa: S608 — role checked against closed literal set
+                connection.execute("set local statement_timeout = '1500ms'")
                 row = connection.execute(
                     "select to_regclass('staging.entities'), to_regclass('staging.entity_aliases'), "
                     "to_regclass('staging.entity_relations')"
@@ -127,6 +133,10 @@ class GraphStoreCheck:
         return self.probe()
 
 
+def _secret_digest(value: str | None) -> str:
+    return hashlib.sha256((value or "").encode("utf-8")).hexdigest()
+
+
 class ObjectStorageCheck:
     name = "object_storage"
 
@@ -134,27 +144,61 @@ class ObjectStorageCheck:
         self.settings = settings
         self._injected_store = store
         self._store: S3RawObjectStore | None = None
-        self._store_key: tuple[str | None, str, str, str] | None = None
+        self._store_key: tuple[str, str, str, str] | None = None
+        self._s3_cfg: S3 | None = None
+        self._lock = threading.Lock()
 
-    def _get_store(self) -> S3RawObjectStore:
+    def _get_store(self) -> tuple[S3RawObjectStore, S3 | None]:
         if self._injected_store is not None:
-            return self._injected_store
+            return self._injected_store, None
         key = (
-            self.settings.s3_endpoint,
-            self.settings.s3_access_key,
-            self.settings.s3_secret_key.get_secret_value(),
+            _secret_digest(self.settings.s3_endpoint),
+            _secret_digest(self.settings.s3_access_key),
+            _secret_digest(self.settings.s3_secret_key.get_secret_value()),
             self.settings.s3_bucket,
         )
-        if self._store is None or self._store_key != key:
-            self._store = S3RawObjectStore(self.settings)
-            self._store_key = key
-        return self._store
+        with self._lock:
+            if self._store is None or self._store_key != key:
+                old_store = self._store
+                old_s3 = self._s3_cfg
+                self._store = S3RawObjectStore(self.settings)
+                self._store_key = key
+                self._s3_cfg = None
+                if old_s3 is not None:
+                    old_s3.close()
+                if old_store is not None:
+                    close_fn = getattr(old_store, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+            store = self._store
+            if self._s3_cfg is None and not getattr(store, "_has_injected_client", False):
+                store._require_endpoint()
+                timeout_budget = float(self.settings.s3_connect_timeout_seconds)
+                self._s3_cfg = self.settings.to_s3_settings(
+                    connect_timeout=min(timeout_budget, 1.5),
+                    read_timeout=min(timeout_budget, 1.0),
+                )
+            return store, self._s3_cfg
+
+    def close(self) -> None:
+        with self._lock:
+            old_store = self._store
+            old_s3 = self._s3_cfg
+            self._store = None
+            self._store_key = None
+            self._s3_cfg = None
+        if old_s3 is not None:
+            old_s3.close()
+        if old_store is not None:
+            close_fn = getattr(old_store, "close", None)
+            if callable(close_fn):
+                close_fn()
 
     def probe(self) -> ProbeResult:
         def _check() -> ProbeResult:
-            store = self._get_store()
+            store, probe_s3 = self._get_store()
             store._require_endpoint()
-            s3_cfg = store.s3_settings
+            s3_cfg = probe_s3 if probe_s3 is not None else store.s3_settings
             if isinstance(s3_cfg, S3) and not store._has_injected_client:
                 return s3_cfg.probe(name=self.name)
             started = time.perf_counter()

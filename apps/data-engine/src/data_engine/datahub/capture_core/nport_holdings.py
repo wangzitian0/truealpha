@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -43,10 +44,10 @@ class HoldingsOutcome:
 
 
 def capture_fund_holdings(connection, etf_ticker: str, *, http=None) -> HoldingsOutcome:
-    client = http or sec.client()
-    cik, series_id = nport.fund_series(client, etf_ticker)
-    accession, filing_date = nport.latest_nport_accession(client, series_id)
-    xml = nport.fetch_nport_xml(client, cik, accession)
+    with nullcontext(http) if http is not None else sec.client() as client:
+        cik, series_id = nport.fund_series(client, etf_ticker)
+        accession, filing_date = nport.latest_nport_accession(client, series_id)
+        xml = nport.fetch_nport_xml(client, cik, accession)
     info, all_holdings = nport.parse_nport(xml)
     filing_dt = datetime.fromisoformat(filing_date).replace(tzinfo=UTC)
 

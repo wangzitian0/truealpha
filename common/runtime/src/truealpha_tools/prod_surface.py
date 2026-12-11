@@ -10,10 +10,12 @@ import sys
 import time
 import urllib.parse
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack, nullcontext
 from functools import partial
 
 import httpx
 from infra2_sdk.http import create_http_client
+from infra2_sdk.telemetry import redact
 
 HttpGet = Callable[[str], tuple[int, str]]
 HttpRequest = Callable[[str, str, dict[str, str], bytes | None], tuple[int, dict[str, str], str]]
@@ -46,12 +48,20 @@ def hard_end_seconds(retry_timeout_seconds: float) -> float:
     return max(0.0, retry_timeout_seconds) + HARD_END_MARGIN_SECONDS
 
 
-def _fetch_one(url: str, timeout: float) -> tuple[int, str, str]:
+def _fetch_one(url: str, timeout: float, *, client: httpx.Client | None = None) -> tuple[int, str, str]:
     """Send one GET and follow no redirect. Return (status, Location header, body)."""
     headers = {"Accept": "application/json, text/html", "User-Agent": "truealpha-ops-audit/1.0"}
-    with create_http_client(follow_redirects=False, timeout=timeout, max_attempts=1) as client:
-        resp = client.get(url, headers=headers)
+    client_cm = (
+        nullcontext(client)
+        if client is not None
+        else create_http_client(follow_redirects=False, timeout=timeout, max_attempts=1)
+    )
+    with client_cm as active:
+        resp = active.get(url, headers=headers, timeout=timeout)
     return int(resp.status_code), resp.headers.get("location") or "", resp.content.decode("utf-8", errors="replace")
+
+
+_ORIG_FETCH_ONE = _fetch_one
 
 
 def default_http_get(
@@ -59,6 +69,7 @@ def default_http_get(
     timeout: float = HTTP_TIMEOUT_SECONDS,
     hard_end: float | None = None,
     now_fn: Callable[[], float] = time.monotonic,
+    client: httpx.Client | None = None,
 ) -> HttpGet:
     """Return an HTTP GET helper that follows redirects and returns (status, body).
 
@@ -78,9 +89,13 @@ def default_http_get(
             if left <= 0:
                 return 0, "no time left before the hard end of the check"
             try:
-                status, location, body = _fetch_one(url, left)
+                status, location, body = (
+                    _fetch_one(url, left)
+                    if client is None or _fetch_one is not _ORIG_FETCH_ONE
+                    else _fetch_one(url, left, client=client)
+                )
             except (httpx.HTTPError, OSError) as exc:
-                return 0, str(exc) or type(exc).__name__
+                return 0, redact(str(exc) or type(exc).__name__)
             if status not in _REDIRECT_STATUSES or not location:
                 break
             location = urllib.parse.quote(location, encoding="iso-8859-1", safe=string.punctuation)
@@ -106,6 +121,7 @@ def default_http_request(
     timeout: float = HTTP_TIMEOUT_SECONDS,
     hard_end: float | None = None,
     now_fn: Callable[[], float] = time.monotonic,
+    client: httpx.Client | None = None,
 ) -> HttpRequest:
     """Return an HTTP request helper that does not follow redirects and returns (status, headers, body)."""
 
@@ -125,11 +141,16 @@ def default_http_request(
             return 0, {}, "no time left before the hard end of the check"
         req_headers = {"User-Agent": "truealpha-ops-audit/1.0", **headers}
         try:
-            with create_http_client(follow_redirects=False, timeout=left, max_attempts=1) as client:
-                resp = client.request(method, url, headers=req_headers, content=body)
+            client_cm = (
+                nullcontext(client)
+                if client is not None
+                else create_http_client(follow_redirects=False, timeout=left, max_attempts=1)
+            )
+            with client_cm as active:
+                resp = active.request(method, url, headers=req_headers, content=body, timeout=left)
             return int(resp.status_code), _collect_headers(resp.headers), resp.content.decode("utf-8", errors="replace")
         except (httpx.HTTPError, OSError) as exc:
-            return 0, {}, str(exc) or type(exc).__name__
+            return 0, {}, redact(str(exc) or type(exc).__name__)
 
     return _request
 
@@ -283,6 +304,7 @@ def _poll_until_clear(
         remaining = deadline - now_fn()
         if remaining <= 0:
             break
+        print(f"prod_surface: waiting ({redact(problems[0])})", flush=True)
         sleep_fn(min(interval, remaining) if interval > 0 else 0.0)
         problems = probe()
     return problems
@@ -301,6 +323,7 @@ def verify_prod_surface(
     auth_password: str = "",
     mcp_token: str = "",
     check_auth_mcp: bool = False,
+    check_mcp_unauth: bool = False,
     http_request: HttpRequest | None = None,
 ) -> list[str]:
     """Verify /api/health metadata, Next.js SSR / and /login endpoints, and optional auth/MCP seams.
@@ -316,36 +339,48 @@ def verify_prod_surface(
     start = now_fn()
     deadline = start + max(0.0, retry_timeout_seconds)
     hard_end = start + hard_end_seconds(retry_timeout_seconds)
-    getter = http_get or default_http_get(hard_end=hard_end, now_fn=now_fn)
 
-    problems = _poll_until_clear(
-        partial(_probe_health_once, f"{base}/api/health", expected, getter),
-        deadline=deadline,
-        interval=retry_interval_seconds,
-        now_fn=now_fn,
-        sleep_fn=sleep_fn,
-    )
-
-    for path in WEB_ROUTES:
-        url = f"{base}{path}"
-        problems.extend(
-            _poll_until_clear(
-                partial(_probe_web_route_once, url, getter),
-                deadline=deadline,
-                interval=retry_interval_seconds,
-                now_fn=now_fn,
-                sleep_fn=sleep_fn,
+    with ExitStack() as stack:
+        shared_client = (
+            stack.enter_context(
+                create_http_client(follow_redirects=False, timeout=HTTP_TIMEOUT_SECONDS, max_attempts=1)
             )
+            if http_get is None or http_request is None
+            else None
+        )
+        getter = http_get or default_http_get(hard_end=hard_end, now_fn=now_fn, client=shared_client)
+
+        problems = _poll_until_clear(
+            partial(_probe_health_once, f"{base}/api/health", expected, getter),
+            deadline=deadline,
+            interval=retry_interval_seconds,
+            now_fn=now_fn,
+            sleep_fn=sleep_fn,
         )
 
-    email = auth_email.strip()
-    if check_auth_mcp or (email and auth_password):
-        if not email or not auth_password:
-            problems.append("TA_EMAIL and TA_PASSWORD are required when --check-auth-mcp is enabled")
-        else:
-            requester = http_request or default_http_request(hard_end=hard_end, now_fn=now_fn)
-            problems.extend(_probe_auth_login(base, email, auth_password, requester))
-            problems.extend(_probe_mcp_initialize(base, mcp_token.strip(), requester))
+        for path in WEB_ROUTES:
+            url = f"{base}{path}"
+            problems.extend(
+                _poll_until_clear(
+                    partial(_probe_web_route_once, url, getter),
+                    deadline=deadline,
+                    interval=retry_interval_seconds,
+                    now_fn=now_fn,
+                    sleep_fn=sleep_fn,
+                )
+            )
+
+        email = auth_email.strip()
+        if check_auth_mcp or (email and auth_password):
+            if not email or not auth_password:
+                problems.append("TA_EMAIL and TA_PASSWORD are required when --check-auth-mcp is enabled")
+            else:
+                requester = http_request or default_http_request(hard_end=hard_end, now_fn=now_fn, client=shared_client)
+                problems.extend(_probe_auth_login(base, email, auth_password, requester))
+                problems.extend(_probe_mcp_initialize(base, mcp_token.strip(), requester))
+        elif check_mcp_unauth:
+            requester = http_request or default_http_request(hard_end=hard_end, now_fn=now_fn, client=shared_client)
+            problems.extend(_probe_mcp_initialize(base, "", requester))
 
     return problems
 
@@ -356,6 +391,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--version-ref", default=os.environ.get("APP_VERSION_REF", ""))
     parser.add_argument("--retry-timeout", type=float, default=DEFAULT_RETRY_TIMEOUT_SECONDS)
     parser.add_argument("--check-auth-mcp", action="store_true")
+    parser.add_argument("--check-mcp-unauth", action="store_true")
     parser.add_argument("--auth-email", default=os.environ.get("TA_EMAIL", ""))
     parser.add_argument("--auth-password", default=os.environ.get("TA_PASSWORD", ""))
     parser.add_argument("--mcp-token", default=os.environ.get("MCP_BEARER_TOKEN", ""))
@@ -368,10 +404,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         auth_password=args.auth_password,
         mcp_token=args.mcp_token,
         check_auth_mcp=args.check_auth_mcp,
+        check_mcp_unauth=args.check_mcp_unauth,
     )
     if problems:
         for problem in problems:
-            print(f"prod_surface check failed: {problem}", file=sys.stderr)
+            print(f"prod_surface check failed: {redact(problem)}", file=sys.stderr)
         return 1
     print(f"prod_surface: ok ({args.app_url.rstrip('/')})")
     return 0

@@ -19,11 +19,10 @@ from truealpha_contracts.confidence_bands import confidence_band, confidence_ban
 from truealpha_contracts.environment_contract import UTILIZATION_CEILING, load_environment_contract
 from truealpha_contracts.universes import id_prefix_like, job_name
 from truealpha_runtime.backtest_trigger import enqueue_pipeline_trigger
-from truealpha_runtime.checks import ObjectStorageCheck
 from truealpha_runtime.research_cards import CardKind
 
 from llm_service.config import settings
-from llm_service.services._db import with_app_runtime, with_ops_reader
+from llm_service.services._db import get_object_storage_check, with_app_runtime, with_ops_reader
 from llm_service.services._mart import normalize_peg_convention, normalize_ranking_universe
 
 _IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9:._-]{1,128}$")
@@ -1032,7 +1031,7 @@ def get_ops_overview(*, database_url: str | None = None) -> OpsOverviewResponse:
                 }
             )
         if pg_row is not None and (settings.s3_endpoint or "").strip():
-            s3_res = ObjectStorageCheck(settings).probe()
+            s3_res = get_object_storage_check(settings).probe()
             deps.append(
                 {
                     "name": s3_res.name,

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { firstNonEmpty } from "@/client/telemetry";
 import { AppChrome } from "@/components/app-chrome";
 import { BrowserTelemetry } from "@/components/browser-telemetry";
 import { HydrationMarker } from "@/components/hydration-marker";
@@ -20,11 +21,12 @@ export default function RootLayout({
 }) {
   // Read dynamically at request time so Next.js 16 never inlines NEXT_PUBLIC_* during build.
   const env = process.env;
-  const openpanelEnvironment = env["OPENPANEL_ENVIRONMENT"] ?? env["ENVIRONMENT"] ?? "dev";
+  const openpanelEnvironment = firstNonEmpty(env["OPENPANEL_ENVIRONMENT"], env["ENVIRONMENT"]) ?? "local_dev";
   const otelEnvironment =
-    env["NEXT_PUBLIC_DEPLOYMENT_ENVIRONMENT"] ?? env["ENVIRONMENT"] ?? "dev";
-  const gitSha = env["NEXT_PUBLIC_GIT_SHA"] ?? env["GIT_COMMIT_SHA"] ?? "unknown";
-  const serviceName = env["OTEL_SERVICE_NAME"] ?? "truealpha-app-web";
+    firstNonEmpty(env["NEXT_PUBLIC_DEPLOYMENT_ENVIRONMENT"], env["ENVIRONMENT"]) ?? "local_dev";
+  const gitSha = firstNonEmpty(env["NEXT_PUBLIC_GIT_SHA"], env["GIT_COMMIT_SHA"]) ?? "unknown";
+  const serviceName = firstNonEmpty(env["OTEL_SERVICE_NAME"]) ?? "truealpha-app-web";
+  const serviceVersion = firstNonEmpty(env["SERVICE_VERSION"]) ?? "";
   return (
     <html lang="en">
       <body className="bg-background text-foreground antialiased min-h-screen flex flex-col">
@@ -53,6 +55,7 @@ export default function RootLayout({
           otelEnvironment={otelEnvironment}
           gitSha={gitSha}
           serviceName={serviceName}
+          serviceVersion={serviceVersion}
         />
         <HydrationMarker />
       </body>

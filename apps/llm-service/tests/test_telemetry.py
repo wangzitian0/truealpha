@@ -213,3 +213,51 @@ def test_login_emits_openpanel_track_event_and_noop_when_unconfigured(monkeypatc
     resp = TestClient(app).post("/api/v1/auth/login", json={"email": "u@example.com", "password": "pw"})
     assert resp.status_code == 200
     assert seen == [("auth_login", {"principal_kind": "member"}, "p-1")]
+
+
+def test_async_deps_generator_propagates_bind_log_context_into_sync_routes(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import logging
+
+    from fastapi import Depends, FastAPI
+    from fastapi.testclient import TestClient
+    from infra2_sdk.telemetry import Telemetry
+    from llm_service.api.v1 import _deps
+    from llm_service.services import auth_service
+    from truealpha_runtime.access import PrincipalKind
+
+    root_logger = logging.getLogger()
+    saved_handlers = list(root_logger.handlers)
+    saved_level = root_logger.level
+    mini = FastAPI()
+
+    @mini.get("/sync-route")
+    def _sync_route(_principal: object = Depends(_deps.require_principal)) -> dict[str, bool]:
+        logging.getLogger("llm_service.test_ctx").info("inside sync route")
+        return {"ok": True}
+
+    monkeypatch.setattr(
+        auth_service,
+        "resolve_principal_from_token",
+        lambda *_a, **_kw: auth_service.PrincipalRecord(
+            principal_id="principal:ctx-test",
+            tenant_id="tenant:ctx-test",
+            principal_kind=PrincipalKind.MEMBER,
+        ),
+    )
+    Telemetry.init("truealpha.test", log_level=logging.INFO)
+    capsys.readouterr()
+    try:
+        resp = TestClient(mini).get("/sync-route", headers={"Authorization": "Bearer tok"})
+        assert resp.status_code == 200
+        lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+        matched = [entry for entry in lines if entry.get("message") == "inside sync route"]
+        assert len(matched) == 1
+        assert matched[0]["principal_id"] == "principal:ctx-test"
+        assert matched[0]["tenant_id"] == "tenant:ctx-test"
+        assert matched[0]["principal_kind"] == "member"
+    finally:
+        root_logger.handlers[:] = saved_handlers
+        root_logger.setLevel(saved_level)

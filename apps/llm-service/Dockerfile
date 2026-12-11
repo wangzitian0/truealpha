@@ -46,7 +46,7 @@ WORKDIR /app
 # the psql layer. The first layer and the psql layer keep their digests while the build cache
 # holds the `deps` stage, so a deployment host does not pull them again at each release (#1975).
 COPY --from=deps /app/.venv /app/.venv
-ENV PATH="/app/.venv/bin:$PATH"
+ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
 # psql: apply_migrations.sh below shells out to it (same `-v ON_ERROR_STOP=1 -f`
 # semantics as Makefile's db-migrate target and ci-db.yml — proven, not reinvented).
 RUN apt-get update \
@@ -64,10 +64,11 @@ COPY db/apply_migrations.sh ./db/apply_migrations.sh
 # (#759, llm_service.main.ENV_MANIFEST_PATH): the repository path under /app, the working
 # directory the entrypoint already relies on for ./db/apply_migrations.sh.
 COPY apps/llm-service/required-env.generated.json ./apps/llm-service/required-env.generated.json
+USER 65532:65532
 EXPOSE 8000
 # NOTE: infra2's compose overrides this CMD with an inline entrypoint, so what
 # runs in staging/production is NOT this line. Proxy-header and root-path
 # handling therefore lives in the app (llm_service/main.py) where it ships with
 # the code — a first attempt put uvicorn flags here, merged, deployed, and
 # changed nothing.
-CMD ["sh", "-c", "sh ./db/apply_migrations.sh && exec uvicorn llm_service.main:app --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "sh ./db/apply_migrations.sh && exec python -m llm_service.main"]

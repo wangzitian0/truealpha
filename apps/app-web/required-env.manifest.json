@@ -143,6 +143,16 @@
       "description": "Deployment environment reported to OpenPanel."
     },
     {
+      "field": "otel_service_name",
+      "env": "OTEL_SERVICE_NAME",
+      "required": false,
+      "has_default": true,
+      "sensitive": false,
+      "empty_ok": false,
+      "group": "telemetry",
+      "description": "Service name attached to browser OTel spans."
+    },
+    {
       "field": "next_public_otel_exporter_otlp_endpoint",
       "env": "NEXT_PUBLIC_OTEL_EXPORTER_OTLP_ENDPOINT",
       "required": false,

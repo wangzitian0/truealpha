@@ -7,21 +7,24 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
-from infra2_sdk.config import EnvironmentManifest, assert_env
-from infra2_sdk.service import init_service
+from infra2_sdk.config import EnvironmentField, EnvironmentManifest, assert_env
+from infra2_sdk.service import init_service, serve
+from infra2_sdk.telemetry import redact
 from starlette.types import ASGIApp, Receive, Scope, Send
 from truealpha_contracts.environment_contract import load_environment_contract
-from truealpha_runtime.checks import DatabaseCheck, GraphStoreCheck, ObjectStorageCheck, redact_postgres_exception
+from truealpha_runtime.checks import DatabaseCheck, GraphStoreCheck, redact_postgres_exception
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from llm_service.api.v1 import admin, auth, entities, library, panel, strategy
-from llm_service.config import settings
+from llm_service.config import Settings, settings
 from llm_service.mcp import build_mcp_server
 from llm_service.mcp_auth import BearerTokenGate
-from llm_service.services._db import close_pools, with_ops_reader
+from llm_service.services._db import close_object_storage_check, close_pools, get_object_storage_check, with_ops_reader
+from llm_service.services.library_service import close_s3_client
 from llm_service.services.walk_accounts import ensure_walk_accounts
 
 logger = logging.getLogger(__name__)
@@ -46,8 +49,11 @@ _DEPLOYED_REQUIRED_ENVS = frozenset(
         "ENVIRONMENT",
         "GIT_COMMIT_SHA",
         "CONFIGURATION_SHA256",
+        "DATABASE_URL",
         "SECRET_KEY",
         "S3_ENDPOINT",
+        "S3_ACCESS_KEY",
+        "S3_SECRET_KEY",
         "MCP_BEARER_TOKEN",
     }
 )
@@ -86,7 +92,11 @@ def refuse_to_boot_on_a_missing_environment() -> None:
         manifest = manifest.model_copy(
             update={
                 "fields": tuple(
-                    f.model_copy(update={"required": True}) if f.env in _DEPLOYED_REQUIRED_ENVS else f
+                    EnvironmentField.model_validate(
+                        {**f.model_dump(), "required": True, "empty_ok": False, "has_default": False}
+                    )
+                    if f.env in _DEPLOYED_REQUIRED_ENVS
+                    else f
                     for f in manifest.fields
                 )
             }
@@ -103,6 +113,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
         async with _mcp_runtime.lifespan():
             yield
     finally:
+        close_object_storage_check()
+        close_s3_client()
         close_pools()
 
 
@@ -121,6 +133,25 @@ async def _database_unavailable_handler(_request: Request, exc: psycopg.Error) -
         ),
     )
     return JSONResponse(status_code=503, content={"detail": "database_unavailable"})
+
+
+def _redact_s3_exception(exc: Exception) -> str:
+    secrets = tuple(
+        v
+        for v in (
+            settings.s3_access_key.strip(),
+            settings.s3_secret_key.get_secret_value().strip(),
+        )
+        if v
+    )
+    return redact(exc, extra_secrets=secrets)
+
+
+@app.exception_handler(BotoCoreError)
+@app.exception_handler(ClientError)
+async def _object_storage_unavailable_handler(_request: Request, exc: Exception) -> JSONResponse:
+    logger.warning("object storage unavailable on request: %s", _redact_s3_exception(exc))
+    return JSONResponse(status_code=503, content={"detail": "object_storage_unavailable"})
 
 
 @app.api_route("/mcp", methods=["GET", "POST", "DELETE"], include_in_schema=False)
@@ -257,7 +288,12 @@ def _data_engine_facts() -> tuple[str, str, list[dict[str, Any]] | str, list[dic
             vrd = _read_health_fact(cur, NIGHTLY_VERDICTS_SQL, lambda c: _nightly_verdicts(c, contract), "unknown")
             return sha, digest, ptr, vrd
 
-        git_sha, image_digest, pointers, verdicts = with_ops_reader(_collect)
+        git_sha, image_digest, pointers, verdicts = with_ops_reader(
+            _collect,
+            statement_timeout="1500ms",
+            connect_timeout=2,
+            pool_timeout=1.5,
+        )
     except degraded_errors as exc:
         logger.warning(
             "health database unavailable: %s",
@@ -287,15 +323,14 @@ app.include_router(library.router)
 app.include_router(auth.router)
 app.include_router(admin.router)
 
-# Replace FastMCP's default Rich stderr handler so init_service installs SDK stdout JSON logging.
-logging.getLogger().handlers.clear()
 init_service(
     app,
     "truealpha-llm-service",
+    manifest=EnvironmentManifest.from_model(Settings, source="apps/llm-service"),
     checks={
         "database": DatabaseCheck(settings),
         "graph_store": GraphStoreCheck(settings, role="app_ops_reader"),
-        "object_storage": ObjectStorageCheck(settings),
+        "object_storage": get_object_storage_check(settings),
     },
     health_extra=_data_engine_health_extra,
     check_timeout_seconds=3.0,
@@ -307,3 +342,7 @@ for route in app.routes:
         route.tags = ["system"]
         route.operation_id = _SYSTEM_PROBES[route.path]
 app.openapi_schema = None
+
+
+if __name__ == "__main__":  # pragma: no cover
+    serve(app, timeout_keep_alive=120)

@@ -10,19 +10,23 @@ set -a
 . "$secrets_file"
 set +a
 
-export DAGSTER_POSTGRES_URL="${DATABASE_URL}?options=-csearch_path%3Ddagster"
+case "$DATABASE_URL" in
+    *\?*) export DAGSTER_POSTGRES_URL="${DATABASE_URL}&options=-csearch_path%3Ddagster" ;;
+    *)    export DAGSTER_POSTGRES_URL="${DATABASE_URL}?options=-csearch_path%3Ddagster" ;;
+esac
 
 # Boot validation (#1210). Refuse to start when the process lacks a deployed-required variable
 # or any variable marked required in the manifest. Checks names only and never prints values.
 python -c "
-from infra2_sdk.config import EnvironmentManifest, assert_env
+from infra2_sdk.config import EnvironmentField, EnvironmentManifest, assert_env
 DEPLOYED_REQUIRED = frozenset({
-    'ENVIRONMENT', 'GIT_COMMIT_SHA', 'S3_ENDPOINT', 'RELEASE_ID',
-    'IMAGE_DIGEST', 'CONFIGURATION_SHA256', 'CAPTURE_APPROVED_BY', 'SEC_USER_AGENT',
+    'ENVIRONMENT', 'GIT_COMMIT_SHA', 'DATABASE_URL', 'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY',
+    'RELEASE_ID', 'IMAGE_DIGEST', 'CONFIGURATION_SHA256', 'CAPTURE_APPROVED_BY', 'SEC_USER_AGENT',
 })
 m = EnvironmentManifest.from_file('apps/data-engine/required-env.generated.json')
 m = m.model_copy(update={'fields': tuple(
-    f.model_copy(update={'required': True}) if f.env in DEPLOYED_REQUIRED else f
+    EnvironmentField.model_validate({**f.model_dump(), 'required': True, 'empty_ok': False, 'has_default': False})
+    if f.env in DEPLOYED_REQUIRED else f
     for f in m.fields
 )})
 assert_env(m)
@@ -37,8 +41,8 @@ db_url = (os.environ.get('DATABASE_URL') or '').strip()
 if git_sha and db_url:
     image_digest = (os.environ.get('IMAGE_DIGEST') or '').strip()
     try:
-        import psycopg
-        with psycopg.connect(db_url, connect_timeout=3, autocommit=True) as conn:
+        from infra2_sdk.storage import Postgres
+        with Postgres(url=db_url, connect_timeout=3.0).connect(autocommit=True) as conn:
             conn.execute(
                 'insert into ops.data_engine_boot_heartbeats (git_sha, image_digest) values (%s, %s)',
                 (git_sha, image_digest),

@@ -67,6 +67,9 @@ export function getBackendBaseUrl(): string {
 export interface RequestOpts {
   cookieHeader?: string;
   authorization?: string;
+  requestId?: string;
+  traceparent?: string;
+  tracestate?: string;
 }
 
 type FetchFn = typeof fetch;
@@ -76,11 +79,14 @@ export function __setApiFetch(fn: FetchFn | null): void {
 }
 
 export async function apiRequest<T>(path: string, init: RequestInit & RequestOpts = {}): Promise<T> {
-  const { cookieHeader, authorization, ...rest } = init;
+  const { cookieHeader, authorization, requestId, traceparent, tracestate, ...rest } = init;
   const headers = new Headers(rest.headers);
   if (!headers.has("content-type") && rest.body !== undefined) headers.set("content-type", "application/json");
   if (cookieHeader) headers.set("cookie", cookieHeader);
   if (authorization) headers.set("authorization", authorization);
+  if (requestId && !headers.has("x-request-id")) headers.set("x-request-id", requestId);
+  if (traceparent && !headers.has("traceparent")) headers.set("traceparent", traceparent);
+  if (tracestate && !headers.has("tracestate")) headers.set("tracestate", tracestate);
   const res = await (fetchOverride ?? fetch)(`${getBackendBaseUrl()}${path}`, { ...rest, headers, credentials: "include", cache: "no-store" });
   if (!res.ok) {
     let detail = res.statusText;
