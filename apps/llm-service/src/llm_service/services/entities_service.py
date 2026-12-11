@@ -27,8 +27,10 @@ from llm_service.services._mart import (
     EntityDisplayItem,
     HeadFreshnessMixin,
     StrategyDecisionItemDto,
+    external_issuer_id_for_row,
     load_entity_display_items_from_cursor,
     normalize_peg_convention,
+    public_display_map,
     resolve_decision_availability,
     resolve_governed_head_meta,
     served_run_predicate,
@@ -403,7 +405,8 @@ def _fetch_issuer_display_map_from_cursor(
     out: dict[str, EntityDisplayItem] = {}
     for row in cur.fetchall():
         iid = str(row["issuer_id"])
-        item = _entity_display_item_from_parts(iid, str(row.get("ticker") or "").strip(), row.get("display_name"))
+        public_id = legacy_by_entity.get(iid) or external_issuer_id_for_row(row)
+        item = _entity_display_item_from_parts(public_id, str(row.get("ticker") or "").strip(), row.get("display_name"))
         for idx, key in enumerate(_display_keys_for_row(row)):
             _set_preferred_display_item(out, key, item, force_equal=(idx == 0))
         if leg := legacy_by_entity.get(iid):
@@ -804,7 +807,7 @@ def get_entity_detail(
             themes=themes,
             analyst_ratings=ratings,
             supply_chain_exposure=supply,
-            display_map=display_map,
+            display_map=public_display_map(display_map),
         )
 
     return with_mart_readonly(_q, database_url=database_url)
