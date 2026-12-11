@@ -148,11 +148,52 @@ def test_semantic_critic_respects_call_cap_and_collects_defects(monkeypatch: pyt
         max_calls=15,
         transport=transport,
     )
+    # First item is zero_yield but critic verdict is "defect"; add a second ok zero_yield check below.
     assert result.invariant_id == "llm-semantic-critic"
     assert result.kind == "fact"
     assert result.population <= 15
     assert result.violation_count == 2
     assert len(transport.calls) == result.population
+
+
+def test_semantic_critic_queries_card_json_and_does_not_force_zero_yield_ok_as_defect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(llm, "is_configured", lambda: True)
+    monkeypatch.setattr(llm.settings, "llm_api_key", "test-key")
+    monkeypatch.setattr(llm.settings, "llm_base_url", "https://example.invalid/v1")
+    monkeypatch.setattr(gateway, "capacity_environment", lambda: "staging")
+
+    seen_sql: list[str] = []
+
+    class _SqlConn(_FakeConn):
+        def execute(self, sql: str, params: tuple[Any, ...] = ()) -> _FakeConn:
+            seen_sql.append(" ".join(sql.split()))
+            return super().execute(sql, params)
+
+    conn = _SqlConn(
+        {
+            "zero_yield_samples": [("0000320193-26-000001", '{"prompt":"extract"}', '{"outcome":"accepted"}')],
+            "card_samples": [("AAPL", "company", "model_glm", '{"headline":"Gross profit up"}')],
+        }
+    )
+    zero_tasks = [llm_semantic_audit.TaskYieldRow("company_guidance", 4, 4, 0, 0, 0, True)]
+    transport = _FakeTransport(
+        [
+            json.dumps({"verdict": "ok", "category": None, "diagnosis": "Intentional refusal on partial text."}),
+            json.dumps({"verdict": "ok", "category": None, "diagnosis": "Consistent card JSON."}),
+        ]
+    )
+    result = llm_semantic_audit.run_semantic_critic(
+        conn,
+        zero_tasks,
+        now=datetime(2026, 12, 8, 12, 0, tzinfo=UTC),
+        max_calls=15,
+        transport=transport,
+    )
+    assert result.violation_count == 0
+    assert any("card_json::text" in stmt for stmt in seen_sql)
+    assert not any("left(html" in stmt for stmt in seen_sql)
 
 
 def test_run_non_blocking_persists_fact_and_verdict_and_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:

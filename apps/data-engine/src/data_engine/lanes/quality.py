@@ -73,6 +73,7 @@ CONFIDENCE_REPORT_VERDICT = "datahub_confidence_report"
 MODEL_KEY_HEALTH_VERDICT = "model_key_health"
 JOB_RUN_HEALTH_VERDICT = "job_run_health"
 TOPT_BASELINE_VERDICT = "topt_baseline"
+LLM_SEMANTIC_AUDIT_VERDICT = llm_semantic_audit.VERDICT_NAME
 NIGHTLY_VERDICTS: tuple[str, ...] = (
     OUTPUT_INVARIANTS_VERDICT,
     REPORT_SURFACE_VERDICT,
@@ -80,6 +81,7 @@ NIGHTLY_VERDICTS: tuple[str, ...] = (
     MODEL_KEY_HEALTH_VERDICT,
     JOB_RUN_HEALTH_VERDICT,
     TOPT_BASELINE_VERDICT,
+    LLM_SEMANTIC_AUDIT_VERDICT,
 )
 
 
@@ -110,10 +112,20 @@ def run_output_invariants(context: dg.OpExecutionContext) -> str:
         outcome.failed = exit_code != 0
         if outcome.failed:
             context.log.warning("output invariants: exit %s — recorded critical failure (#1647, #2010)", exit_code)
-    try:
-        llm_semantic_audit.run_non_blocking(dagster_run_id=context.run_id)
-    except Exception as exc:
-        context.log.warning("llm semantic audit failed non-blockingly: %s", exc)
+    with _op_verdict(context, LLM_SEMANTIC_AUDIT_VERDICT) as audit_outcome:
+        try:
+            audit_results = llm_semantic_audit.run_non_blocking(dagster_run_id=context.run_id, record_verdict=False)
+            if len(audit_results) == 2:
+                yield_res, critic_res = audit_results
+                audit_outcome.summary = (
+                    f"tasks={yield_res.population} zero_yield={yield_res.violation_count} "
+                    f"critic_sampled={critic_res.population} critic_flagged={critic_res.violation_count}"
+                )
+            else:
+                audit_outcome.summary = "llm_semantic_audit skipped or empty (non-blocking)"
+        except Exception as exc:  # noqa: BLE001
+            context.log.warning("llm semantic audit failed non-blockingly: %s", exc)
+            audit_outcome.summary = f"non-blocking skip: {type(exc).__name__}"
     return report.getvalue()
 
 

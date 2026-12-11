@@ -1336,3 +1336,30 @@ def test_new_oracle_coverage_and_supply_chain_critical_invariants_against_real_d
     conn.execute(sc_sql, (run_id, "issuer:cik:0000723125"))
     code_sc, out_sc = _parity_verdict(conn, capsys, "supply-chain-id-joinable")
     assert code_sc == 1 and "issuer:cik:0000723125" in out_sc
+
+
+def test_fund_virtual_company_nonzero_confidence_invariant_registered_critical(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    inv = next(item for item in _module.INVARIANTS if item.id == "fund-virtual-company-nonzero-confidence")
+    assert inv.kind == "critical"
+    assert "valued_weight_pct >= 50" in inv.violations and "confidence <= 0" in inv.violations
+    ok_code = check(
+        "postgresql://unused",
+        invariants=(inv,),
+        connect=lambda _url: _Connection({inv.violations.strip(): [], inv.population.strip(): [(4,)]}),
+    )
+    assert ok_code == 0
+    capsys.readouterr()
+    fail_code = check(
+        "postgresql://unused",
+        invariants=(inv,),
+        connect=lambda _url: _Connection(
+            {
+                inv.violations.strip(): [("run-1", "etf:voo", "available", "82.5", "0.000")],
+                inv.population.strip(): [(4,)],
+            }
+        ),
+    )
+    assert fail_code == 1
+    assert "etf:voo" in capsys.readouterr().err

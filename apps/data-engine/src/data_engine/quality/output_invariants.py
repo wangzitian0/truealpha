@@ -640,6 +640,26 @@ _TEMPLATES: tuple[Invariant, ...] = (
         population="select count(*) from mart.fund_virtual_company",
     ),
     Invariant(
+        id="fund-virtual-company-nonzero-confidence",
+        kind="critical",
+        claim=(
+            "every populated mart.fund_virtual_company row "
+            "(valued_weight_pct >= 50 or availability_status = 'available') has confidence > 0 (#2010)"
+        ),
+        violations="""
+            select run_id, fund_id, availability_status, valued_weight_pct::text, confidence::text
+            from mart.fund_virtual_company
+            where (valued_weight_pct >= 50 or availability_status = 'available')
+              and (confidence is null or confidence <= 0)
+            order by 1, 2
+        """,
+        population="""
+            select count(*)
+            from mart.fund_virtual_company
+            where valued_weight_pct >= 50 or availability_status = 'available'
+        """,
+    ),
+    Invariant(
         id="ledger-runs-in-dagster",
         kind="fact",
         requires_table="dagster.runs",

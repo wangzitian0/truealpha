@@ -9,7 +9,8 @@
     "report_surface_proof": {"cadence_hours": 24, "job": "output_invariants_check", "kind": "critical"},
     "research_cards": {"cadence_hours": 24, "job": "research_card_materialization_pipeline", "kind": "fact"},
     "nightly_backtest": {"cadence_hours": 72, "job": "nightly_backtest_pipeline", "kind": "fact"},
-    "macro_freshness": {"cadence_hours": 24, "job": "macro_data_refresh_pipeline", "kind": "critical"}
+    "macro_freshness": {"cadence_hours": 24, "job": "macro_data_refresh_pipeline", "kind": "critical"},
+    "llm_semantic_audit": {"cadence_hours": 24, "job": "output_invariants_check", "kind": "fact"}
   },
   "per_universe": {
     "datahub_confidence_report": {"cadence_hours": 24, "job": "datahub_confidence_report", "kind": "critical"},
