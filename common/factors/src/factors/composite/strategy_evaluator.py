@@ -239,17 +239,36 @@ def _check_issuer_eligibility(
 ) -> EvaluatedDecision | Decimal:
     assert issuer.issuer_class is not None
     consumed = _consumed_input_keys(metrics, {issuer.issuer_class: tree})
+    defaulted_keys = frozenset(
+        input_key_of(node)
+        for node in required_inputs(tree, issuer.issuer_class, metrics=metrics)
+        if node.default_when_missing is not None
+    )
     required = _required_inputs(definition.valuation_basis, consumed)
     missing = next(
-        (reason for key, reason in required if _resolve_bank_numerator_key(key, issuer.records) not in issuer.records),
+        (
+            reason
+            for key, reason in required
+            if key not in defaulted_keys and _resolve_bank_numerator_key(key, issuer.records) not in issuer.records
+        ),
         None,
     )
     if missing is not None:
         return _excluded(issuer.issuer_id, missing, None, tree.root)
+    active_required = [
+        k
+        for k, _ in required
+        if k not in defaulted_keys or _resolve_bank_numerator_key(k, issuer.records) in issuer.records
+    ]
+    active_consumed = sorted(
+        k
+        for k in consumed
+        if k not in defaulted_keys or _resolve_bank_numerator_key(k, issuer.records) in issuer.records
+    )
     max_age = timedelta(days=definition.eligibility.maximum_input_age_days)
     if has_stale_required_input(
         issuer,
-        [k for k, _ in required],
+        active_required,
         as_of=as_of,
         maximum_age=max_age,
         resolve_key=_resolve_bank_numerator_key,
@@ -257,13 +276,13 @@ def _check_issuer_eligibility(
         return _excluded(issuer.issuer_id, ExclusionReason.STALE_REQUIRED_INPUT, None, tree.root)
     if has_stale_period(
         issuer,
-        sorted(consumed),
+        active_consumed,
         as_of=as_of,
         maximum_age=max_age,
         resolve_key=_resolve_bank_numerator_key,
     ):
         return _excluded(issuer.issuer_id, ExclusionReason.STALE_PERIOD, None, tree.root)
-    conf = min(issuer.records[_resolve_bank_numerator_key(key, issuer.records)][1] for key, _ in required)
+    conf = min(issuer.records[_resolve_bank_numerator_key(key, issuer.records)][1] for key in active_required)
     if definition.eligibility.minimum_confidence is not None and conf < definition.eligibility.minimum_confidence:
         return _excluded(issuer.issuer_id, ExclusionReason.BELOW_CONFIDENCE_FLOOR, conf, tree.root)
     return conf

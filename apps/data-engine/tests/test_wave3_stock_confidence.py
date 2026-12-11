@@ -955,3 +955,47 @@ def test_bank_tce_handles_core_deposit_indefinite_combined_shared_date_and_no_se
     res_none = tangible_common_equity_components(facts_no_sep, cutoff, OperatingBranch.FINANCIAL)
     assert res_none.intangible_basis == "equity_minus_goodwill_no_separate_intangibles"
     assert res_none.intangible_assets is not None and res_none.intangible_assets.value == Decimal("0")
+
+    # 5. Bank never filed Goodwill + has StockholdersEquity (with and without intangibles) -> valid TCE (#2066)
+    facts_no_gw_with_intangibles: dict[str, Any] = {
+        "facts": {
+            "us-gaap": {
+                "StockholdersEquity": _fy_fact(12_000_000_000, end="2025-12-31", filed="2026-02-20"),
+                "CoreDepositIntangibleAssetsNet": _fy_fact(150_000_000, end="2025-12-31", filed="2026-02-20"),
+            }
+        }
+    }
+    res_no_gw_int = tangible_common_equity_components(facts_no_gw_with_intangibles, cutoff, OperatingBranch.FINANCIAL)
+    assert res_no_gw_int.period_end == date(2025, 12, 31)
+    assert res_no_gw_int.stockholders_equity is not None and res_no_gw_int.stockholders_equity.value == Decimal(
+        "12000000000"
+    )
+    assert res_no_gw_int.goodwill is not None and res_no_gw_int.goodwill.value == Decimal("0")
+    assert res_no_gw_int.intangible_assets is not None and res_no_gw_int.intangible_assets.value == Decimal("150000000")
+    assert res_no_gw_int.intangible_basis == "CoreDepositIntangibleAssetsNet"
+
+    facts_no_gw_no_int: dict[str, Any] = {
+        "facts": {
+            "us-gaap": {
+                "StockholdersEquity": _fy_fact(8_000_000_000, end="2025-12-31", filed="2026-02-20"),
+            }
+        }
+    }
+    res_no_gw_plain = tangible_common_equity_components(facts_no_gw_no_int, cutoff, OperatingBranch.FINANCIAL)
+    assert res_no_gw_plain.period_end == date(2025, 12, 31)
+    assert res_no_gw_plain.goodwill is not None and res_no_gw_plain.goodwill.value == Decimal("0")
+    assert res_no_gw_plain.intangible_assets is not None and res_no_gw_plain.intangible_assets.value == Decimal("0")
+    assert res_no_gw_plain.intangible_basis == "equity_no_goodwill_no_separate_intangibles"
+
+    # 6. Stale historical intangibles with never-filed Goodwill still stays None (respects lookback window)
+    facts_no_gw_stale_int: dict[str, Any] = {
+        "facts": {
+            "us-gaap": {
+                "StockholdersEquity": _fy_fact(8_000_000_000, end="2025-12-31", filed="2026-02-20"),
+                "IntangibleAssetsNetExcludingGoodwill": _fy_fact(42_000_000, end="2014-12-31", filed="2015-02-20"),
+            }
+        }
+    }
+    assert (
+        tangible_common_equity_components(facts_no_gw_stale_int, cutoff, OperatingBranch.FINANCIAL).period_end is None
+    )

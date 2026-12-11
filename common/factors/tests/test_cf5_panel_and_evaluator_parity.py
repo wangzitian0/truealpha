@@ -342,3 +342,36 @@ def test_panel_input_metrics_match_registry_unit_family() -> None:
         and spec.unit != METRICS[metric_name].unit_family
     ]
     assert mismatches == []
+
+
+def test_strategy_evaluator_banking_missing_preferred_stock_evaluates_with_zero_default() -> None:
+    """Banking issuers missing `preferred_stock_value` remain eligible in both evaluators with intact min confidence (#2066)."""
+    v0_def = _live_v0_definition()
+    dec_def = _declarative_definition(selection_count=1).model_copy(update={"rank_metric": "gppe_banking_tce_v1"})
+
+    bank = _issuer("issuer:bank_no_pref", issuer_class=IssuerClass.FINANCIAL)
+    records = {k: v for k, v in bank.records.items() if k != "preferred_stock_value"}
+    knowable_at = {k: v for k, v in bank.knowable_at.items() if k != "preferred_stock_value"}
+    bank_no_pref = IssuerInput(
+        issuer_id=bank.issuer_id,
+        records=records,
+        knowable_at=knowable_at,
+        issuer_class=IssuerClass.FINANCIAL,
+    )
+
+    [v0_decision] = evaluate_cutoff(
+        [bank_no_pref], definition=v0_def, cutoff_at=_CUTOFF, risk_free_rate=Decimal("0.04")
+    )
+    assert v0_decision.eligible is True
+    assert v0_decision.outcome is GoldenDecisionOutcome.SELECTED
+    assert v0_decision.labor_efficiency_metric == "gppe_banking_tce_v1"
+    assert v0_decision.capital_adjusted_labor_efficiency == Decimal("96.000000")
+    assert v0_decision.confidence == Decimal("0.9")
+
+    [dec_decision] = evaluate_declarative_cutoff(
+        [bank_no_pref], definition=dec_def, cutoff_at=_CUTOFF, risk_free_rate=Decimal("0.04")
+    )
+    assert dec_decision.eligible is True
+    assert dec_decision.outcome is GoldenDecisionOutcome.SELECTED
+    assert dec_decision.exclusion_reason is None
+    assert dec_decision.confidence == Decimal("0.9")
