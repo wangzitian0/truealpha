@@ -246,7 +246,7 @@ def test_the_nightly_job_records_both_verdicts_green_at_its_tick(monkeypatch, wr
     assert seen_argv and "--require-coverage" in seen_argv[0]
     assert "--persist" in seen_argv[0] and "--dagster-run-id" in seen_argv[0]
     by_name = {row["check"]: row for row in written}
-    assert set(by_name) == {"output_invariants", "report_surface_proof"}
+    assert set(by_name) == {"output_invariants", "report_surface_proof", "llm_semantic_audit"}
     assert all(row["ok"] for row in written)
     assert all(row["ran_at"] == datetime.fromisoformat(TICK) for row in written), "ran_at is the tick"
     assert by_name["output_invariants"]["summary"] == "1 held, 1 fact, 0 empty"
@@ -361,7 +361,7 @@ def test_output_invariants_waits_for_in_flight_ticks_before_running_suite(monkey
     quality.run_output_invariants(dg.build_op_context(run_tags={nightly_verdicts.TICK_TAG: TICK}))
     assert slept == [quality.SURFACE_SETTLE_POLL_SECONDS] * 2
     assert suite_called_when_settled == [True]
-    assert [(row["check"], row["ok"]) for row in written] == [("output_invariants", True)]
+    assert [(row["check"], row["ok"]) for row in written] == [("output_invariants", True), ("llm_semantic_audit", True)]
 
 
 @pytest.mark.parametrize(

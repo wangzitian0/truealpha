@@ -253,7 +253,7 @@ def _collect_critic_candidates(
 
     if _table_exists(connection, "mart.research_card_artifacts"):
         rows = connection.execute(
-            "select subject_key, card_kind, render_mode, left(html, 1600) "
+            "select subject_key, card_kind, render_mode, card_json::text "
             "from mart.research_card_artifacts "
             "where coalesce(render_mode, '') <> 'deterministic_fallback' "
             "order by recorded_at desc limit %s",
@@ -345,9 +345,8 @@ def run_semantic_critic(
             logger.warning("llm_semantic_critic skipped %s (%s): %s", surface, label, exc)
             continue
 
-        is_zero_yield = surface.startswith("zero_yield:")
-        if decision.get("verdict") == "defect" or is_zero_yield:
-            category = str(decision.get("category") or ("zero_yield_diagnosis" if is_zero_yield else "semantic_defect"))
+        if decision.get("verdict") == "defect":
+            category = str(decision.get("category") or "semantic_defect")
             diagnosis = str(decision.get("diagnosis") or "").strip() or "flagged by semantic critic"
             flagged.append([surface, label, category, diagnosis])
 
@@ -367,6 +366,7 @@ def run_non_blocking(
     now: datetime | None = None,
     transport: llm.Transport | None = None,
     connection: Any | None = None,
+    record_verdict: bool = True,
 ) -> list[output_invariants.InvariantResult]:
     """Run yield + sampled critic checks, persist Fact rows, and record ok=True verdict."""
     checked_at = now or datetime.now(UTC)
@@ -392,13 +392,14 @@ def run_non_blocking(
             f"tasks={yield_result.population} zero_yield={yield_result.violation_count} "
             f"critic_sampled={critic_result.population} critic_flagged={critic_result.violation_count}"
         )
-        nightly_verdicts.record(
-            VERDICT_NAME,
-            ran_at=checked_at,
-            ok=True,
-            summary=summary,
-            run_id=dagster_run_id,
-        )
+        if record_verdict:
+            nightly_verdicts.record(
+                VERDICT_NAME,
+                ran_at=checked_at,
+                ok=True,
+                summary=summary,
+                run_id=dagster_run_id,
+            )
         return results
     except Exception as exc:
         logger.warning("llm_semantic_audit failed non-blockingly: %s", exc)
