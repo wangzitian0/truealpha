@@ -34,7 +34,7 @@ _NOT_SCHEDULED = "not_scheduled"
 #: /research/rankings, /trace and /coverage read it.
 _STRATEGY_HEAD_SQL = "select universe_id, target_run_id, strategy_run_id from mart.governed_strategy_run"
 #: `apps/llm-service/src/llm_service/services/entities_service.py` `THEME_LATEST_RUN_SQL`: the newest populated run among
-#: non-canary `mart.served_head` rows (`h.run_id is not null and not starts_with(h.universe_id, 'universe:canary-')`).
+#: consumer-facing `mart.served_head` rows (`h.run_id is not null and sa.served_to = 'consumers'`).
 #: Both the App reader and the proof fail closed when `mart.served_head` has no available head (`themes_verdict`).
 #:
 #: A purity row has a segment partition. The fill row of an issuer without one has none (#1117).
@@ -46,8 +46,9 @@ where p.partition_id is not null
   and p.run_id in (
     select h.run_id
     from mart.served_head h
+    join mart.served_artifact sa on sa.artifact_key = h.artifact_key
     where h.run_id is not null
-      and not starts_with(h.universe_id, 'universe:canary-')
+      and sa.served_to = 'consumers'
   )
 group by run_id
 order by max(cutoff) desc
@@ -80,8 +81,9 @@ _COVERAGE_HEAD_SQL = """
 select distinct on (r.universe_id) r.universe_id, r.run_id, r.payload
 from mart.question_coverage_report r
 join mart.served_head h on h.universe_id = r.universe_id
+join mart.served_artifact sa on sa.artifact_key = h.artifact_key
 where h.factor_id = 'gross_profit_per_employee'
-  and not starts_with(h.universe_id, 'universe:canary-')
+  and sa.served_to = 'consumers'
 order by r.universe_id,
          (r.run_id = coalesce(h.run_id, h.head_run_id)) desc,
          r.created_at desc

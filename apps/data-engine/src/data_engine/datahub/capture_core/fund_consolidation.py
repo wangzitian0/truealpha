@@ -102,8 +102,9 @@ left join lateral (
         or scope.capture_run_id in (
             select sh.run_id
             from mart.served_head sh
+            join mart.served_artifact sa on sa.artifact_key = sh.artifact_key
             where sh.run_id is not null
-              and not starts_with(sh.universe_id, 'universe:canary-')
+              and sa.served_to = 'consumers'
         )
     )
       and d.cutoff_at <= %(cutoff)s

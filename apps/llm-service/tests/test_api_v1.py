@@ -1079,8 +1079,8 @@ def test_request_head_rollback_rejects_unknown_target_run(monkeypatch: pytest.Mo
         )
 
 
-def test_load_wide_panel_maps_canonical_revenue_and_price_aliases(monkeypatch: pytest.MonkeyPatch) -> None:
-    from llm_service.services import panel_service
+def test_load_wide_panel_maps_canonical_revenue_and_price_aliases() -> None:
+    from llm_service.services import _mart, panel_service
 
     class _FakeCur:
         def execute(self, sql: str, params: Any = None) -> None:
@@ -1106,8 +1106,7 @@ def test_load_wide_panel_maps_canonical_revenue_and_price_aliases(monkeypatch: p
                 },
             ]
 
-    monkeypatch.setattr(panel_service, "with_mart_readonly", lambda fn, **_k: fn(_FakeCur()))
-    panel = panel_service._load_wide_panel(panel_service.WIDE_PANEL_INPUT_KEYS)
+    panel = _mart.load_wide_panel_from_cursor(_FakeCur(), panel_service.WIDE_PANEL_INPUT_KEYS)
     row = panel["issuer:cik:0000320193"]
     assert row["revenue_total"].value == "416161000000"
     assert row["revenue_total"].node_key == "revenue_total"

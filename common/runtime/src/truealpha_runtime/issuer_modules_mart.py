@@ -241,7 +241,9 @@ def _module_sql(table: str, alias: str, cols: str, *, where_issuer: str | None =
         f"{alias}.confidence::text as confidence, {alias}.reason_codes, {alias}.extractor, coalesce({alias}.availability_status, 'unavailable') as availability_status, "
         f"coalesce({alias}.source_evidence_status, 'degraded') as source_evidence_status "
         f"from {table} {alias} where {issuer_pred} and {alias}.run_id in ("
-        "select h.run_id from mart.served_head h where h.run_id is not null and not starts_with(h.universe_id, 'universe:canary-')"
+        "select h.run_id from mart.served_head h "
+        "join mart.served_artifact sa on sa.artifact_key = h.artifact_key "
+        "where h.run_id is not null and sa.served_to = 'consumers'"
         ") "
         f"order by ({alias}.availability_status = 'available') desc, {alias}.cutoff desc, {alias}.created_at desc limit 1"
     )

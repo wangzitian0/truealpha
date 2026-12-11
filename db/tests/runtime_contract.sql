@@ -280,9 +280,10 @@ begin
 
     select pg_get_viewdef('mart.governed_strategy_run'::regclass, true) into gov_def;
     if position('served_head' in gov_def) = 0
-       or position('universe:canary-%' in gov_def) = 0
+       or position('served_artifact' in gov_def) = 0
+       or position('consumers' in gov_def) = 0
        or position('run_id is not null' in lower(gov_def)) = 0 then
-        raise exception 'mart.governed_strategy_run must read mart.served_head, exclude canary, and require run_id is not null';
+        raise exception 'mart.governed_strategy_run must read mart.served_head, filter served_to=consumers via mart.served_artifact, and require run_id is not null';
     end if;
 
     insert into ops.head_rollback_requests (

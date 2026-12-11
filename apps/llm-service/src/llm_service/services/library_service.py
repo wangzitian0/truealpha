@@ -473,8 +473,9 @@ def _lookup_governed_card_artifact(
       select a.html, a.render_mode, a.card_json
       from mart.research_card_artifacts a
       join mart.served_head h on h.run_id = a.run_id
+      join mart.served_artifact sa on sa.artifact_key = h.artifact_key
       where h.run_id is not null
-        and not starts_with(h.universe_id, 'universe:canary-')
+        and sa.served_to = 'consumers'
         and a.card_kind = %s
         and a.subject_key = any(%s::text[])
         and a.convention = %s
@@ -589,7 +590,8 @@ def _resolve_etf_cutoff(database_url: str | None) -> datetime | None:
             select max(f.cutoff) as cutoff
             from mart.fund_virtual_company f
             join mart.served_head h on h.run_id = f.run_id
-            where h.run_id is not null and not starts_with(h.universe_id, 'universe:canary-')
+            join mart.served_artifact sa on sa.artifact_key = h.artifact_key
+            where h.run_id is not null and sa.served_to = 'consumers'
             """
         )
         row = cur.fetchone()
