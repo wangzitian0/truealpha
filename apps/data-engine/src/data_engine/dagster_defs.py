@@ -1,6 +1,9 @@
 """Deployable Dagster definitions across all lanes (#27, #731)."""
 
 import logging
+import os
+import sys
+from collections.abc import Mapping, Sequence
 
 import dagster as dg
 from infra2_sdk.config import EnvironmentManifest
@@ -80,6 +83,7 @@ __all__ = [
     "nport_monthly_schedule",
     "pipeline_trigger_sensor",
     "qqq_live_schedule",
+    "record_boot_heartbeat",
     "run_sp500_live_tick",
     "run_topt_live_tick",
     "sp500_live_pipeline_job",
@@ -106,3 +110,38 @@ def build_definitions(environment: str = settings.environment) -> dg.Definitions
 
 
 defs = with_in_process_executor(dg.Definitions.merge(*lane_definitions().values()))
+
+
+def record_boot_heartbeat(
+    *,
+    is_deployed: bool | None = None,
+    environ: Mapping[str, str] | None = None,
+    argv: Sequence[str] | None = None,
+) -> bool:
+    """Persist boot identity only after Dagster definitions load in a deployed server process."""
+    if not (settings.is_deployed if is_deployed is None else is_deployed):
+        return False
+    args = sys.argv if argv is None else argv
+    if any("execute_run" in arg for arg in args):
+        return False
+    env = os.environ if environ is None else environ
+    git_sha = (env.get("GIT_COMMIT_SHA") or "").strip()
+    db_url = (env.get("DATABASE_URL") or "").strip()
+    if not git_sha or git_sha == "unknown" or not db_url:
+        return False
+    image_digest = (env.get("IMAGE_DIGEST") or "").strip()
+    try:
+        from infra2_sdk.storage import Postgres
+
+        with Postgres(url=db_url, connect_timeout=3.0).connect(autocommit=True) as conn:
+            conn.execute(
+                "insert into ops.data_engine_boot_heartbeats (git_sha, image_digest) values (%s, %s)",
+                (git_sha, image_digest),
+            )
+        return True
+    except Exception as exc:  # noqa: BLE001 - boot heartbeat must fail soft on transient DB/migration issues
+        print(f"warning: could not record data-engine boot heartbeat: {type(exc).__name__}", file=sys.stderr)
+        return False
+
+
+record_boot_heartbeat()

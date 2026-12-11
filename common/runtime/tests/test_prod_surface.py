@@ -369,7 +369,7 @@ def test_prod_surface_check_auth_mcp_requires_credentials() -> None:
 
 def test_prod_surface_verifies_api_login_and_mcp_initialize_via_http(monkeypatch: pytest.MonkeyPatch) -> None:
     seen_auth_bodies: list[dict[str, object]] = []
-    seen_mcp_headers: list[str] = []
+    seen_mcp_calls: list[tuple[str, str, str]] = []
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_: object) -> None:
@@ -427,7 +427,10 @@ def test_prod_surface_verifies_api_login_and_mcp_initialize_via_http(monkeypatch
                 return
             if self.path == "/api/mcp/":
                 authz = self.headers.get("Authorization", "")
-                seen_mcp_headers.append(authz)
+                session_hdr = self.headers.get("mcp-session-id", "")
+                rpc = json.loads(raw.decode("utf-8"))
+                method = str(rpc.get("method", ""))
+                seen_mcp_calls.append((method, authz, session_hdr))
                 if authz != "Bearer mcp-secret-123":
                     body = json.dumps({"error": "invalid_token"}).encode("utf-8")
                     self.send_response(401)
@@ -435,16 +438,35 @@ def test_prod_surface_verifies_api_login_and_mcp_initialize_via_http(monkeypatch
                     self.end_headers()
                     self.wfile.write(body)
                     return
-                body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}).encode(
-                    "utf-8"
-                )
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("mcp-session-id", "sess-1")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
+                if method == "initialize":
+                    body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}).encode(
+                        "utf-8"
+                    )
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("mcp-session-id", "sess-1")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if method == "notifications/initialized":
+                    assert session_hdr == "sess-1"
+                    self.send_response(202)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if method == "tools/list":
+                    assert session_hdr == "sess-1"
+                    sse_payload = json.dumps(
+                        {"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "strategy_rankings"}]}}
+                    )
+                    body = f"event: message\ndata: {sse_payload}\n\n".encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
             self.send_response(404)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -458,7 +480,12 @@ def test_prod_surface_verifies_api_login_and_mcp_initialize_via_http(monkeypatch
         monkeypatch.setenv("MCP_BEARER_TOKEN", "mcp-secret-123")
         assert main(["--app-url", base, "--version-ref", "v0.3.8"]) == 0
         assert seen_auth_bodies == [{"email": "ops@example.com", "password": "secret-pw"}]
-        assert seen_mcp_headers == ["", "Bearer mcp-secret-123"]
+        assert seen_mcp_calls == [
+            ("initialize", "", ""),
+            ("initialize", "Bearer mcp-secret-123", ""),
+            ("notifications/initialized", "Bearer mcp-secret-123", "sess-1"),
+            ("tools/list", "Bearer mcp-secret-123", "sess-1"),
+        ]
     finally:
         server.shutdown()
         server.server_close()
@@ -695,3 +722,65 @@ def test_prod_surface_check_mcp_unauth_requires_no_credentials_and_emits_heartbe
         check_mcp_unauth=True,
     )
     assert any("expected 401" in p for p in open_problems)
+
+
+def test_prod_surface_warns_non_blocking_on_stale_pointers_and_red_verdicts(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    base = "https://truealpha.club"
+    getter = _fake_http(
+        {
+            f"{base}/api/health": (
+                200,
+                _healthy_payload(
+                    governed_pointers=[{"universe_id": "topt", "freshness": "stale", "availability": "available"}],
+                    nightly_verdicts=[{"check": "canary_pit", "ok": False, "summary": "failed"}],
+                ),
+            ),
+            f"{base}/": (200, "<html></html>"),
+            f"{base}/login": (200, "<html></html>"),
+        }
+    )
+    problems = verify_prod_surface(base, version_ref="v0.3.8", http_get=getter)
+    assert problems == []
+    out = capsys.readouterr().out
+    assert "warning: stale governed_pointers (topt)" in out
+    assert "warning: red nightly_verdicts (canary_pit)" in out
+
+
+def test_prod_surface_check_mcp_unauth_uses_explicit_token_and_fails_on_empty_tools() -> None:
+    base = "https://truealpha.club"
+    getter = _fake_http(
+        {
+            f"{base}/api/health": (200, _healthy_payload()),
+            f"{base}/": (200, "<html></html>"),
+            f"{base}/login": (200, "<html></html>"),
+        }
+    )
+    seen: list[str] = []
+
+    def _req(method: str, url: str, headers: dict[str, str], body: bytes | None) -> tuple[int, dict[str, str], str]:
+        assert method == "POST" and url == f"{base}/api/mcp/"
+        rpc = json.loads((body or b"{}").decode("utf-8"))
+        rpc_method = str(rpc.get("method", ""))
+        seen.append(rpc_method)
+        if not headers.get("Authorization"):
+            return 401, {}, '{"error":"invalid_token"}'
+        if rpc_method == "initialize":
+            return 200, {"mcp-session-id": "s-42"}, '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}'
+        if rpc_method == "notifications/initialized":
+            return 202, {}, ""
+        if rpc_method == "tools/list":
+            return 200, {}, '{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}'
+        raise AssertionError(f"unexpected method {rpc_method}")
+
+    problems = verify_prod_surface(
+        base,
+        version_ref="v0.3.8",
+        http_get=getter,
+        http_request=_req,
+        mcp_token="explicit-tok",
+        check_mcp_unauth=True,
+    )
+    assert seen == ["initialize", "initialize", "notifications/initialized", "tools/list"]
+    assert any("tools/list returned empty or invalid tools payload" in p for p in problems), problems

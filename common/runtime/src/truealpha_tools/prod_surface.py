@@ -203,8 +203,42 @@ def _probe_auth_login(base: str, email: str, password: str, requester: HttpReque
     return []
 
 
+def _parse_mcp_json_body(body: str) -> dict[str, object] | None:
+    """Parse an MCP HTTP response body encoded as JSON or SSE `data:` framing."""
+    stripped = body.strip()
+    if not stripped:
+        return None
+    try:
+        parsed = json.loads(stripped)
+        return parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        pass
+
+    data_lines: list[str] = []
+    for line in body.splitlines():
+        if line.startswith("data:"):
+            data_lines.append(line[5:].lstrip())
+        elif not line.strip() and data_lines:
+            candidate = "\n".join(data_lines)
+            data_lines.clear()
+            try:
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                continue
+    if data_lines:
+        try:
+            parsed = json.loads("\n".join(data_lines))
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            return None
+    return None
+
+
 def _probe_mcp_initialize(base: str, mcp_token: str, requester: HttpRequest) -> list[str]:
-    """Verify /api/mcp/ fails closed without bearer auth and accepts initialize when a token is provided."""
+    """Verify /api/mcp/ fails closed without bearer auth and serves initialize + tools/list with a token."""
     mcp_url = f"{base}/api/mcp/"
     init_payload = json.dumps(
         {
@@ -230,8 +264,34 @@ def _probe_mcp_initialize(base: str, mcp_token: str, requester: HttpRequest) -> 
         auth_status, auth_resp_headers, auth_body = requester("POST", mcp_url, auth_headers, init_payload)
         if auth_status != 200:
             return [_http_problem(mcp_url, auth_status, auth_body)]
-        if "protocolVersion" not in auth_body and not auth_resp_headers.get("mcp-session-id"):
+        init_data = _parse_mcp_json_body(auth_body)
+        session_id = auth_resp_headers.get("mcp-session-id", "").strip()
+        has_protocol_version = "protocolVersion" in auth_body or (
+            isinstance(init_data, dict)
+            and isinstance(result := init_data.get("result"), dict)
+            and bool(result.get("protocolVersion"))
+        )
+        if not has_protocol_version and not session_id:
             return [f"{mcp_url} initialize returned HTTP 200 without protocolVersion or mcp-session-id"]
+
+        session_headers = {**auth_headers, **({"mcp-session-id": session_id} if session_id else {})}
+        notif_payload = json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode("utf-8")
+        notif_status, _, notif_body = requester("POST", mcp_url, session_headers, notif_payload)
+        if notif_status not in (200, 202, 204):
+            return [_http_problem(mcp_url, notif_status, notif_body)]
+
+        list_payload = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}).encode("utf-8")
+        list_status, _, list_body = requester("POST", mcp_url, session_headers, list_payload)
+        if list_status != 200:
+            return [_http_problem(mcp_url, list_status, list_body)]
+        list_data = _parse_mcp_json_body(list_body)
+        tools = (
+            list_result.get("tools")
+            if isinstance(list_data, dict) and isinstance(list_result := list_data.get("result"), dict)
+            else None
+        )
+        if not isinstance(tools, list) or len(tools) == 0:
+            return [f"{mcp_url} tools/list returned empty or invalid tools payload"]
     return []
 
 
@@ -282,6 +342,24 @@ def _probe_health_once(health_url: str, expected: str, getter: HttpGet) -> list[
     pointers = payload.get("governed_pointers")
     if not isinstance(pointers, list) or len(pointers) == 0:
         problems.append(f"{health_url} governed_pointers must be a non-empty list, got {pointers!r}")
+    else:
+        stale = [
+            str(item.get("universe_id", "unknown"))
+            for item in pointers
+            if isinstance(item, dict) and item.get("freshness") == "stale"
+        ]
+        if stale:
+            print(f"prod_surface: warning: stale governed_pointers ({', '.join(stale)})", flush=True)
+
+    verdicts = payload.get("nightly_verdicts")
+    if isinstance(verdicts, list):
+        failing = [
+            str(item.get("check") or item.get("name") or "unknown")
+            for item in verdicts
+            if isinstance(item, dict) and item.get("ok") is False
+        ]
+        if failing:
+            print(f"prod_surface: warning: red nightly_verdicts ({', '.join(failing)})", flush=True)
 
     return problems
 
@@ -380,7 +458,7 @@ def verify_prod_surface(
                 problems.extend(_probe_mcp_initialize(base, mcp_token.strip(), requester))
         elif check_mcp_unauth:
             requester = http_request or default_http_request(hard_end=hard_end, now_fn=now_fn, client=shared_client)
-            problems.extend(_probe_mcp_initialize(base, "", requester))
+            problems.extend(_probe_mcp_initialize(base, mcp_token.strip(), requester))
 
     return problems
 
