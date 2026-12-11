@@ -28,7 +28,7 @@ def is_deployed_tier(tier: EnvironmentTier) -> bool:
 
 
 def _schema_field(default: Any, group: str, **kw: Any) -> Any:
-    meta_keys = ("empty_ok", "sensitive")
+    meta_keys = ("empty_ok", "sensitive", "required")
     extra: dict[str, Any] = {"group": group, **{k: kw.pop(k) for k in meta_keys if k in kw}}
     return Field(default=default, json_schema_extra=extra, **kw)
 
@@ -38,7 +38,7 @@ def database_url_field() -> Any:
         DEFAULT_DATABASE_URL,
         "postgres",
         sensitive=True,
-        empty_ok=True,
+        required=True,
     )
 
 
@@ -57,8 +57,8 @@ class CoreRuntimeSettings(BaseSettings):
         env_ignore_empty=True,
     )
 
-    environment: str = _schema_field("dev", "runtime")
-    git_commit_sha: str = _schema_field("unknown", "runtime")
+    environment: str = _schema_field("dev", "runtime", required=True)
+    git_commit_sha: str = _schema_field("unknown", "runtime", required=True)
     database_url: str = database_url_field()
     database_connect_timeout_seconds: int = _schema_field(5, "postgres", ge=1, le=60)
 
@@ -81,9 +81,9 @@ class CoreRuntimeSettings(BaseSettings):
 
 
 class RuntimeSettings(CoreRuntimeSettings):
-    s3_endpoint: str | None = _schema_field(None, "s3")
-    s3_access_key: str = _schema_field("", "s3", empty_ok=True, sensitive=True)
-    s3_secret_key: SecretStr = _schema_field(SecretStr(""), "s3", empty_ok=True)
+    s3_endpoint: str | None = _schema_field(None, "s3", required=True)
+    s3_access_key: str = _schema_field("", "s3", sensitive=True, required=True)
+    s3_secret_key: SecretStr = _schema_field(SecretStr(""), "s3", required=True)
     s3_bucket: str = _schema_field("truealpha-raw", "s3")
     s3_region: str = _schema_field("us-east-1", "s3")
     s3_raw_prefix: str = _schema_field("raw", "s3")

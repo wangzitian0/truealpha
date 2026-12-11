@@ -23,16 +23,22 @@ class Settings(RuntimeSettings):
         return CaptureEnvironment(self.environment_tier.value)
 
     # Active release_id contract shared with infra2 20.data_engine.
-    release_id: str = _f("", "release")
-    image_digest: str = _f("", "release")
-    configuration_sha256: str = _f("", "release", validation_alias=RuntimeEnvKey.CONFIGURATION_SHA256.value)
+    release_id: str = _f("", "release", required=True)
+    image_digest: str = _f("", "release", required=True)
+    configuration_sha256: str = _f(
+        "",
+        "release",
+        required=True,
+        validation_alias=RuntimeEnvKey.CONFIGURATION_SHA256.value,
+    )
     capture_approved_by: str = _f(
         "",
         "release",
+        required=True,
         validation_alias="CAPTURE_APPROVED_BY",
     )
     database_url: str = database_url_field()
-    sec_user_agent: str = _f("", "sec")
+    sec_user_agent: str = _f("", "sec", required=True)
     moomoo_opend_host: str = _f("", "moomoo", empty_ok=True)
     moomoo_opend_port: int = _f(0, "moomoo")
     moomoo_kline_origin_enabled: bool = _f(False, "moomoo")

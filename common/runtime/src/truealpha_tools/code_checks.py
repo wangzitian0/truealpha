@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -108,6 +110,30 @@ def run_diff_lint(repo: Path, *, base: str = "origin/main") -> int:
     return 0 if ok else 1
 
 
+def _check_web_process_env(repo: Path) -> bool:
+    """Verify every env key read under apps/app-web/src is declared in required-env.manifest.json."""
+    manifest_path = repo / "apps" / "app-web" / "required-env.manifest.json"
+    declared = {str(field["env"]) for field in json.loads(manifest_path.read_text(encoding="utf-8")).get("fields", ())}
+    missing: list[str] = []
+    pattern = re.compile(r"process\.env\.([A-Z0-9_]+)|env\[([\"'])([A-Z0-9_]+)\2\]")
+    src_root = repo / "apps" / "app-web" / "src"
+    for ts_file in sorted(src_root.rglob("*.ts*")):
+        rel = ts_file.relative_to(repo).as_posix()
+        text = ts_file.read_text(encoding="utf-8")
+        for match in pattern.finditer(text):
+            key = match.group(1) or match.group(3)
+            if key not in declared:
+                missing.append(f"{rel}:{key}")
+    if missing:
+        print(
+            f"  FAIL  app-web process.env missing from required-env.manifest.json: {', '.join(missing)}",
+            file=sys.stderr,
+        )
+        return False
+    print("  ok    app-web process.env keys covered by required-env.manifest.json")
+    return True
+
+
 def run_env_manifests(repo: Path) -> int:
     """Validate service env manifests, web manifest, and runtime-hooks schema via SDK doctor."""
     ok = True
@@ -162,6 +188,13 @@ def run_env_manifests(repo: Path) -> int:
             ],
             cwd=repo,
         )
+    ok &= _check_web_process_env(repo)
+    return 0 if ok else 1
+
+
+def run_web_typecheck(repo: Path) -> int:
+    """Run Next.js typegen + TypeScript typecheck in apps/app-web."""
+    ok = _run("web: typecheck", ["bun", "run", "typecheck"], cwd=repo / "apps" / "app-web")
     return 0 if ok else 1
 
 
@@ -187,12 +220,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     conf_p = sub.add_parser("contract-conformance", help="Check contract conformance artifacts.")
     conf_p.add_argument("--repo", type=Path, default=Path("."))
 
+    web_tc = sub.add_parser("web-typecheck", help="Run apps/app-web tsc typecheck.")
+    web_tc.add_argument("--repo", type=Path, default=Path("."))
+
     args = parser.parse_args(list(argv) if argv is not None else None)
     repo = args.repo.resolve()
     if args.command == "diff-lint":
         return run_diff_lint(repo, base=args.base)
     if args.command == "env-manifests":
         return run_env_manifests(repo)
+    if args.command == "web-typecheck":
+        return run_web_typecheck(repo)
     return run_contract_conformance(repo)
 
 

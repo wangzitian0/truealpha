@@ -19,7 +19,12 @@ class Settings(RuntimeSettings):
     """
 
     # The deployment injects the hash of the configuration it rendered (infra2_sdk shared env).
-    configuration_sha256: str = _schema_field("", "release", validation_alias=RuntimeEnvKey.CONFIGURATION_SHA256.value)
+    configuration_sha256: str = _schema_field(
+        "",
+        "release",
+        required=True,
+        validation_alias=RuntimeEnvKey.CONFIGURATION_SHA256.value,
+    )
     database_url: str = database_url_field()
     app_service_db_password: SecretStr = Field(
         default=SecretStr(""),
@@ -38,7 +43,7 @@ class Settings(RuntimeSettings):
     secret_key: SecretStr = Field(
         default=SecretStr(""),
         description="HS256 session signing key",
-        json_schema_extra={"sensitive": True, "empty_ok": True, "group": "auth"},
+        json_schema_extra={"sensitive": True, "required": True, "group": "auth"},
     )
     access_token_expire_minutes: int = Field(
         default=60 * 24 * 7,
@@ -61,7 +66,7 @@ class Settings(RuntimeSettings):
     mcp_bearer_token: SecretStr | None = Field(
         default=None,
         description="Bearer token that every request to the MCP route must present",
-        json_schema_extra={"empty_ok": True, "group": "mcp"},
+        json_schema_extra={"required": True, "group": "mcp"},
     )
     mcp_readonly_token: SecretStr | None = Field(
         default=None,

@@ -9,7 +9,7 @@
       "group": "runtime",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": false
     },
     {
@@ -20,18 +20,18 @@
       "group": "runtime",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": false
     },
     {
       "description": "",
-      "empty_ok": true,
+      "empty_ok": false,
       "env": "DATABASE_URL",
       "field": "database_url",
       "group": "postgres",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": true
     },
     {
@@ -53,29 +53,29 @@
       "group": "s3",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": false
     },
     {
       "description": "",
-      "empty_ok": true,
+      "empty_ok": false,
       "env": "S3_ACCESS_KEY",
       "field": "s3_access_key",
       "group": "s3",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": true
     },
     {
       "description": "",
-      "empty_ok": true,
+      "empty_ok": false,
       "env": "S3_SECRET_KEY",
       "field": "s3_secret_key",
       "group": "s3",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": true
     },
     {
@@ -130,7 +130,7 @@
       "group": "release",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": false
     },
     {
@@ -141,7 +141,7 @@
       "group": "release",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": false
     },
     {
@@ -152,7 +152,7 @@
       "group": "release",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": false
     },
     {
@@ -163,7 +163,7 @@
       "group": "release",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": false
     },
     {
@@ -174,7 +174,7 @@
       "group": "sec",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": false
     },
     {

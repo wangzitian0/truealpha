@@ -9,7 +9,7 @@
       "group": "runtime",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": false
     },
     {
@@ -20,18 +20,18 @@
       "group": "runtime",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": false
     },
     {
       "description": "",
-      "empty_ok": true,
+      "empty_ok": false,
       "env": "DATABASE_URL",
       "field": "database_url",
       "group": "postgres",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": true
     },
     {
@@ -53,29 +53,29 @@
       "group": "s3",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": false
     },
     {
       "description": "",
-      "empty_ok": true,
+      "empty_ok": false,
       "env": "S3_ACCESS_KEY",
       "field": "s3_access_key",
       "group": "s3",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": true
     },
     {
       "description": "",
-      "empty_ok": true,
+      "empty_ok": false,
       "env": "S3_SECRET_KEY",
       "field": "s3_secret_key",
       "group": "s3",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": true
     },
     {
@@ -130,7 +130,7 @@
       "group": "release",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": false
     },
     {
@@ -157,13 +157,13 @@
     },
     {
       "description": "HS256 session signing key",
-      "empty_ok": true,
+      "empty_ok": false,
       "env": "SECRET_KEY",
       "field": "secret_key",
       "group": "auth",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": true
     },
     {
@@ -190,13 +190,13 @@
     },
     {
       "description": "Bearer token that every request to the MCP route must present",
-      "empty_ok": true,
+      "empty_ok": false,
       "env": "MCP_BEARER_TOKEN",
       "field": "mcp_bearer_token",
       "group": "mcp",
       "has_default": true,
       "preview_exclude": false,
-      "required": false,
+      "required": true,
       "sensitive": true
     },
     {

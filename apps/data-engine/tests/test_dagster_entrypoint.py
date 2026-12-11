@@ -156,13 +156,55 @@ def test_entrypoint_refuses_blank_required_variable(tmp_path):
 
 
 def test_entrypoint_enforces_deployed_required_variable_even_when_manifest_marks_optional(tmp_path):
-    """DEPLOYED_REQUIRED overrides optional manifest fields so deployed containers never boot missing SEC_USER_AGENT."""
-    values = {k: v for k, v in SECRET_VALUES.items() if k != "SEC_USER_AGENT"}
-    result, target_log = _run_entrypoint(
-        tmp_path,
-        declared=list(SECRET_VALUES),
-        values=values,
-        optional_declared=("SEC_USER_AGENT",),
+    """Deployed containers refuse missing required variables even when the field carries a code default."""
+    from infra2_sdk.config import EnvironmentField, EnvironmentManifest
+
+    workdir = tmp_path / "app"
+    workdir.mkdir()
+    manifest = EnvironmentManifest(
+        source="test",
+        fields=tuple(
+            EnvironmentField(
+                field=name.lower(),
+                env=name,
+                required=True,
+                has_default=(name == "SEC_USER_AGENT"),
+                sensitive=(name == "DATABASE_URL"),
+            )
+            for name in SECRET_VALUES
+        ),
+    )
+    mpath = workdir / EXPECTED_MANIFEST_PATH
+    mpath.parent.mkdir(parents=True, exist_ok=True)
+    mpath.write_text(json.dumps(manifest.to_dict()), encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    python_shim = bin_dir / "python"
+    python_shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    python_shim.chmod(0o755)
+    target = bin_dir / "target"
+    target.write_text(TARGET_SCRIPT, encoding="utf-8")
+    target.chmod(0o755)
+    vault_file = tmp_path / "vault-rendered"
+    vault_file.write_text(
+        "".join(f"{k}={v}\n" for k, v in SECRET_VALUES.items() if k != "SEC_USER_AGENT"),
+        encoding="utf-8",
+    )
+    target_log = tmp_path / "target.log"
+    result = subprocess.run(
+        ["sh", str(ENTRYPOINT), str(target), "dagster-daemon", "run"],
+        cwd=workdir,
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "SECRETS_ENV_FILE": str(vault_file),
+            "TARGET_LOG": str(target_log),
+            "ENVIRONMENT": "staging",
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
     )
 
     assert result.returncode != 0
