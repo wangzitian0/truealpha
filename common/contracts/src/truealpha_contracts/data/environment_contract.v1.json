@@ -99,7 +99,7 @@
       "roles": ["strategy", "fund_consolidation"],
       "price_series": true,
       "report_sample": ["listing:xnas:aapl", "listing:xnas:msft", "listing:xnas:nvda", "listing:xnas:amzn", "listing:xnas:googl"],
-      "cron": {"staging": "5 1 * * *", "production": "20 23 * * *"}
+      "cron": {"staging": "5 0 * * *", "production": "20 23 * * *"}
     },
     "sp500": {
       "region": "us",

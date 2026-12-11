@@ -446,7 +446,7 @@ def test_confidence_report_verdict_is_pending_without_comparator_and_red_when_ze
             return None
 
     monkeypatch.setattr(psycopg, "connect", _CommitSink())
-    monkeypatch.setattr(quality, "_await_settled", lambda _context: None)
+    monkeypatch.setattr(quality, "_await_settled", lambda *_a, **_k: None)
     monkeypatch.setattr(quality, "stale_served_heads", lambda *_a, **_k: [])
     monkeypatch.setattr(confidence_report, "persist", lambda *_a, **_k: "datahub-confidence-report:" + "1" * 64)
     monkeypatch.setattr(quality, "record_oracle_outcomes_safely", lambda *_a, **_k: 0)
@@ -732,6 +732,79 @@ def test_the_runs_that_hold_a_universe_are_its_ticks_and_its_report_writers() ->
         {"ops": {"run_standard_backfill": {"config": {"executed_at": TICK}}}},
     )
     assert list(quality.runs_in_flight(instance)) == ["universe-list:qqq"]
+
+
+def test_runs_in_flight_filters_orphaned_runs_and_isolates_by_universe(monkeypatch) -> None:
+    """Orphaned STARTED runs (> ORPHAN_RUN_MAX_AGE or failed worker health) are ignored, and universe scopes waits (#2059)."""
+    from datetime import timedelta
+
+    from dagster._core.launcher import CheckRunHealthResult, WorkerStatus
+    from data_engine.lanes.capture import QQQ_LIVE_JOB_NAME, SP500_LIVE_JOB_NAME, TOPT_LIVE_JOB_NAME
+
+    instance = dg.DagsterInstance.ephemeral()
+    monkeypatch.setattr(settings, "environment", "staging")
+    qqq_run_id = _add_run(instance, QQQ_LIVE_JOB_NAME, dg.DagsterRunStatus.STARTED)
+    sp500_run_id = _add_run(instance, SP500_LIVE_JOB_NAME, dg.DagsterRunStatus.STARTED)
+    topt_run_id = _add_run(instance, TOPT_LIVE_JOB_NAME, dg.DagsterRunStatus.STARTED)
+
+    # Universe isolation: topt ignores qqq and sp500, and exclude_run_id skips self.
+    assert list(quality.runs_in_flight(instance, universe="topt")) == ["topt"]
+    assert quality.runs_in_flight(instance, universe="topt", exclude_run_id=topt_run_id) == {}
+    assert list(quality.runs_in_flight(instance, universe="qqq")) == ["universe-list:qqq"]
+    assert list(quality.runs_in_flight(instance, universe="universe-list:sp500")) == ["universe-list:sp500"]
+
+    # Age-based orphan detection (> ORPHAN_RUN_MAX_AGE) ignores STARTED runs while keeping NOT_STARTED up to IN_FLIGHT_MAX_AGE.
+    pending_topt = _add_run(
+        instance,
+        standards.HEAD_REPORTS_JOB_NAME,
+        dg.DagsterRunStatus.NOT_STARTED,
+        {"ops": {"x": {"config": {"universe": "topt"}}}},
+    )
+    aged = quality.runs_in_flight(instance, now=datetime.now(UTC) + quality.ORPHAN_RUN_MAX_AGE + timedelta(minutes=1))
+    assert aged == {"topt": f"{standards.HEAD_REPORTS_JOB_NAME} run {pending_topt[:8]} is not started"}
+
+    # Worker health orphan detection ignores runs whose worker reports WorkerStatus.FAILED.
+    class _DeadQqqLauncher:
+        supports_check_run_worker_health = True
+
+        def check_run_worker_health(self, run: dg.DagsterRun) -> CheckRunHealthResult:
+            status = WorkerStatus.FAILED if run.run_id == qqq_run_id else WorkerStatus.RUNNING
+            return CheckRunHealthResult(status, "probe")
+
+    monkeypatch.setattr(instance, "_run_launcher", _DeadQqqLauncher())
+    assert list(quality.runs_in_flight(instance, universe="qqq")) == []
+    assert list(quality.runs_in_flight(instance, universe="universe-list:sp500")) == ["universe-list:sp500"]
+    assert sp500_run_id != qqq_run_id
+
+
+def test_await_settled_deduplicates_within_output_invariants_job(monkeypatch) -> None:
+    """Within one output_invariants_check run, _await_settled runs once across its two sequential ops (#2059)."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    calls: list[str | None] = []
+    monkeypatch.setattr(quality.db, "connect", lambda: nullcontext(object()))
+
+    def fake_settling(_conn, _inst, *, now, universe=None, exclude_run_id=None):
+        calls.append(exclude_run_id)
+        return {}
+
+    monkeypatch.setattr(quality, "settling", fake_settling)
+    quality._SETTLED_OUTPUT_INVARIANTS_RUNS.clear()
+    try:
+        log = SimpleNamespace(info=lambda *_a: None, warning=lambda *_a: None)
+        ctx1 = SimpleNamespace(
+            job_name=quality.OUTPUT_INVARIANTS_JOB_NAME, run_id="run-1111", instance=object(), log=log
+        )
+        ctx2 = SimpleNamespace(
+            job_name=quality.OUTPUT_INVARIANTS_JOB_NAME, run_id="run-2222", instance=object(), log=log
+        )
+        quality._await_settled(ctx1)  # type: ignore[arg-type]
+        quality._await_settled(ctx1)  # type: ignore[arg-type]
+        quality._await_settled(ctx2)  # type: ignore[arg-type]
+        assert calls == ["run-1111", "run-2222"]
+    finally:
+        quality._SETTLED_OUTPUT_INVARIANTS_RUNS.clear()
 
 
 # --- the standards lane's daily head reports -------------------------------------------
