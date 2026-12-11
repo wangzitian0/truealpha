@@ -439,7 +439,7 @@
     }
   },
   "lane_schedules": {
-    "nightly_backtest_schedule": "45 21 * * 1-5",
+    "nightly_backtest_schedule": "45 3 * * 2-6",
     "deepen_uncertain_cells_schedule": "15 5 * * 1-5",
     "macro_data_refresh_schedule": "30 20 * * *",
     "market_data_refresh_schedule": "15 21 * * 1-5",

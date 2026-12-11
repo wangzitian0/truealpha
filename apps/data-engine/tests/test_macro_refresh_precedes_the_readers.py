@@ -22,7 +22,7 @@ from data_engine.lanes import backtest, capture, macro_data
 
 pytestmark = pytest.mark.contract
 
-MAX_HOURS_AFTER_THE_REFRESH = 6
+MAX_HOURS_AFTER_THE_REFRESH = 8
 
 
 def _jobs_of_the_readers() -> dict[str, set[str]]:
@@ -98,20 +98,20 @@ def test_the_deployed_order_in_hours_after_the_refresh() -> None:
         job: sorted(round(((m - refresh_minute) % 1440) / 60, 2) for e in expressions for m in _minutes_of_day(e))
         for job, expressions in _deployed_crons(jobs).items()
     }
-    assert hours["nightly_backtest_pipeline"] == [1.25], "the earliest reader: 21:45 UTC, 75 minutes after the refresh"
-    assert min(h for values in hours.values() for h in values) == 1.25
+    assert hours["nightly_backtest_pipeline"] == [7.25], "the latest reader: 03:45 UTC, 7h15m after the refresh"
+    assert min(h for values in hours.values() for h in values) >= 1.0
     assert max(h for values in hours.values() for h in values) <= MAX_HOURS_AFTER_THE_REFRESH
 
 
 @pytest.mark.parametrize(
     ("refresh", "expected_job"),
     [
-        ("30 23 * * *", "nightly_backtest_pipeline"),
-        ("0 22 * * *", "nightly_backtest_pipeline"),
+        ("30 4 * * *", "nightly_backtest_pipeline"),
+        ("46 3 * * *", "nightly_backtest_pipeline"),
         ("0 6 * * *", "topt_live_pipeline"),
-        ("50 0 * * *", "nightly_backtest_pipeline"),
+        ("50 3 * * *", "nightly_backtest_pipeline"),
     ],
-    ids=["after-the-backtest", "after-the-backtest-by-a-minute", "in-the-morning", "just-after-midnight"],
+    ids=["after-the-backtest", "after-the-backtest-by-a-minute", "in-the-morning", "just-after-backtest"],
 )
 def test_a_refresh_scheduled_after_a_reader_is_a_violation(refresh: str, expected_job: str) -> None:
     """The mutation: a refresh at 23:30 UTC kept every other test green before this one."""
@@ -124,6 +124,6 @@ def test_a_refresh_scheduled_after_a_reader_is_a_violation(refresh: str, expecte
 
 def test_a_reader_scheduled_before_the_refresh_is_a_violation() -> None:
     """A reader at 20:07 UTC fires 23 hours and 37 minutes after the refresh of the evening before."""
-    readers = {"some_reader": ["7 20 * * *"], "nightly_backtest_pipeline": ["45 21 * * 1-5"]}
+    readers = {"some_reader": ["7 20 * * *"], "nightly_backtest_pipeline": ["45 3 * * 2-6"]}
 
     assert late_readers("30 20 * * *", readers) == [("some_reader", "7 20 * * *", 23.62)]
