@@ -2738,6 +2738,24 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Diff"
+          },
+          "degraded": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Degraded"
+          },
+          "cached_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached At"
           }
         },
         "type": "object",

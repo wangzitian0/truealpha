@@ -149,6 +149,8 @@ __setApiFetch(async (input) => {
               fact_total: 1,
             },
             validation: [{ check: "plausibility sign checks", verdict: "pass", detail: "0 implausible cells" }],
+            degraded: ["llm_usage"],
+            cached_at: "2026-11-25T01:00:00Z",
             confidence: [
               {
                 universe_id: "universe:topt-us-v1",
@@ -484,6 +486,9 @@ try {
   const dhRich = renderToStaticMarkup(await AdminDatahubPage());
   assertCleanHtml(dhRich, "AdminDatahubPage(rich)");
   for (const needle of [
+    "datahub-degraded-banner",
+    "Degraded DataHub sections (1)",
+    "llm_usage",
     "datahub-summary-strip",
     "Question coverage matrix",
     "Aligned",

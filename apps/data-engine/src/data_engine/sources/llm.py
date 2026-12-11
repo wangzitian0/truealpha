@@ -6,7 +6,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -457,6 +457,24 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def _invocation_scalar_summary(standard: str, decision: Mapping[str, Any]) -> tuple[str | None, bool | None]:
+    has_html = bool(str(decision.get("html") or "").strip()) if standard == "xhs_card" else None
+    outcome = decision.get("outcome")
+    if isinstance(outcome, str) and outcome.strip():
+        return outcome.strip(), has_html
+    if standard == "xhs_card" and not has_html:
+        return "invalid", False
+    verdicts = decision.get("verdicts")
+    partners = decision.get("partners")
+    abstained = (
+        ("value" in decision and decision.get("value") is None)
+        or ("growth_pct" in decision and decision.get("growth_pct") is None)
+        or (isinstance(partners, list) and len(partners) == 0)
+        or (isinstance(verdicts, list) and not any(v is not None and str(v) != "null" for v in verdicts))
+    )
+    return ("abstained" if abstained else "ok"), has_html
+
+
 def invoke(
     connection: Any | None,
     *,
@@ -617,11 +635,13 @@ def invoke(
             served_model,
         )
         if active_conn is not None:
+            decision_outcome, has_html = _invocation_scalar_summary(standard, invocation.decision)
             active_conn.execute(
                 "insert into staging.model_invocations (invocation_id, provider, model, base_url_host, standard, subject_cik, "
                 "subject_key, accession, prompt_version, prompt_sha256, schema_sha256, request_sha256, response_sha256, status_code, "
-                "prompt_tokens, completion_tokens, cost, decision, request, response, started_at, completed_at, served_model) "
-                "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, %s) "
+                "prompt_tokens, completion_tokens, cost, decision, request, response, started_at, completed_at, served_model, "
+                "decision_outcome, has_html) "
+                "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, %s, %s, %s) "
                 "on conflict (invocation_id) do nothing",
                 (
                     invocation.invocation_id,
@@ -647,6 +667,8 @@ def invoke(
                     started_at,
                     completed_at,
                     invocation.served_model,
+                    decision_outcome,
+                    has_html,
                 ),
             )
     if context_limit_exceeded:
