@@ -190,6 +190,14 @@ def open_cells(
 
 
 DeepeningReason = Literal["oracle_disagree", "v1_declined", "low_confidence", "missing_guidance"]
+GUIDANCE_COOLDOWN_DAYS = 100
+_GUIDANCE_FILING_FORMS: tuple[str, ...] = ("8-K", "8-K/A", "10-Q", "10-Q/A", "10-K", "10-K/A", "20-F")
+
+
+def _utc_dt(value: Any) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 @dataclass(frozen=True)
@@ -224,30 +232,90 @@ def deepening_cells(
     missing_guidance_issuers: list[UniverseIssuer] = []
     if has_table(connection, "staging.company_guidance_facts"):
         ciks = sorted(by_cik)
-        present_ciks = {
-            int(row[0])
-            for row in safe_fetchall(
-                connection,
-                "select distinct cik from staging.company_guidance_facts where cik = any(%s) and knowable_at <= %s",
-                (ciks, cutoff),
-            )
-            if row and row[0] is not None
-        }
+        fact_rows = safe_fetchall(
+            connection,
+            "select cik, max(knowable_at) from staging.company_guidance_facts "
+            "where cik = any(%s) and knowable_at <= %s group by cik",
+            (ciks, cutoff),
+        )
+        present_ciks: set[int] = set()
+        latest_guidance_at: dict[int, datetime] = {}
+        for row in fact_rows:
+            if not row or row[0] is None:
+                continue
+            cik_val = int(row[0])
+            present_ciks.add(cik_val)
+            dt_val = _utc_dt(row[1]) if len(row) > 1 else None
+            if dt_val is not None:
+                latest_guidance_at[cik_val] = dt_val
+
+        last_started_at: dict[int, datetime] = {}
         if has_table(connection, "staging.model_invocations"):
             from data_engine.sources.llm import COMPANY_GUIDANCE_TASK
 
+            cooldown_since = cutoff - timedelta(days=GUIDANCE_COOLDOWN_DAYS)
             decided_rows = safe_fetchall(
                 connection,
-                "select distinct subject_cik from staging.model_invocations "
-                "where standard = 'company_guidance' and prompt_sha256 = %s "
-                "and subject_cik = any(%s) and started_at >= %s "
-                "and coalesce(decision->>'outcome', '') in ('accepted', 'abstained')",
-                (COMPANY_GUIDANCE_TASK.prompt_sha256, ciks, cutoff - timedelta(days=30)),
+                "select subject_cik, max(started_at) as last_started, "
+                "max(started_at) filter ("
+                "  where prompt_sha256 = %s and coalesce(decision->>'outcome', '') in ('accepted', 'abstained')"
+                ") as last_decided "
+                "from staging.model_invocations "
+                "where standard = 'company_guidance' and subject_cik = any(%s) and started_at >= %s "
+                "group by subject_cik",
+                (COMPANY_GUIDANCE_TASK.prompt_sha256, ciks, cooldown_since),
             )
             for row in decided_rows:
-                if row and len(row) == 1 and row[0] is not None:
-                    present_ciks.add(int(row[0]))
-        missing_guidance_issuers = [by_cik[cik_int] for cik_int in ciks if cik_int not in present_ciks]
+                if not row or row[0] is None:
+                    continue
+                cik_val = int(row[0])
+                if len(row) == 1:
+                    present_ciks.add(cik_val)
+                    continue
+                started_dt = _utc_dt(row[1])
+                if started_dt is not None:
+                    last_started_at[cik_val] = started_dt
+                decided_dt = _utc_dt(row[2]) if len(row) > 2 else None
+                if decided_dt is not None:
+                    present_ciks.add(cik_val)
+                    existing_dt = latest_guidance_at.get(cik_val)
+                    if existing_dt is None or decided_dt > existing_dt:
+                        latest_guidance_at[cik_val] = decided_dt
+
+        if latest_guidance_at and has_table(connection, "raw.fetches"):
+            cik_strings = sorted({s for c in ciks for s in (str(c), f"{c:010d}")})
+            fetch_rows = safe_fetchall(
+                connection,
+                "select metadata->>'cik', max(source_published_at) "
+                "from raw.fetches "
+                "where source = 'sec' and source_published_at <= %s "
+                "  and coalesce(metadata->>'form', '') = any(%s) "
+                "  and (metadata->>'cik') = any(%s) "
+                "group by metadata->>'cik'",
+                (cutoff, list(_GUIDANCE_FILING_FORMS), cik_strings),
+            )
+            for row in fetch_rows:
+                if not row or len(row) < 2 or not row[0]:
+                    continue
+                raw_cik = str(row[0]).strip()
+                if not raw_cik.isdigit():
+                    continue
+                cik_val = int(raw_cik)
+                filing_dt = _utc_dt(row[1])
+                recorded_dt = latest_guidance_at.get(cik_val)
+                if filing_dt is not None and recorded_dt is not None and filing_dt > recorded_dt:
+                    present_ciks.discard(cik_val)
+
+        missing_guidance_issuers = sorted(
+            (by_cik[cik_int] for cik_int in ciks if cik_int not in present_ciks),
+            key=lambda iss: (
+                last_started_at.get(iss.cik) is not None if iss.cik is not None else False,
+                last_started_at.get(iss.cik) or datetime.min.replace(tzinfo=UTC)
+                if iss.cik is not None
+                else datetime.min.replace(tzinfo=UTC),
+                iss.cik or 0,
+            ),
+        )
 
     guidance_quota = (
         min(len(missing_guidance_issuers), max(1, max_cells // 4))
@@ -256,7 +324,7 @@ def deepening_cells(
     )
     non_guidance_cap = max_cells - guidance_quota
     candidates: list[DeepeningCandidate] = []
-    overflow_low_conf: list[DeepeningCandidate] = []
+    overflow_non_guidance: list[DeepeningCandidate] = []
     seen: set[tuple[str, str]] = set()
 
     def _add(
@@ -299,7 +367,8 @@ def deepening_cells(
                 std,
                 "oracle_disagree",
                 f"oracle_kind={oracle_kind}",
-                limit=max_cells,
+                limit=non_guidance_cap,
+                overflow=overflow_non_guidance,
             )
 
     if len(candidates) < max_cells and has_table(connection, "staging.model_invocations"):
@@ -329,7 +398,8 @@ def deepening_cells(
                 str(std or "employees_total"),
                 "v1_declined",
                 f"model={model_name} accession={accession}",
-                limit=max_cells,
+                limit=non_guidance_cap,
+                overflow=overflow_non_guidance,
             )
 
     if has_table(connection, "mart.cell_confidence"):
@@ -352,7 +422,7 @@ def deepening_cells(
                 f"metric={raw_std}",
                 conf_dec,
                 limit=non_guidance_cap,
-                overflow=overflow_low_conf,
+                overflow=overflow_non_guidance,
             )
 
     for iss in missing_guidance_issuers:
@@ -360,7 +430,7 @@ def deepening_cells(
             break
         _add(iss, "company_guidance", "missing_guidance", "no guidance fact at cutoff")
 
-    for cand in overflow_low_conf:
+    for cand in overflow_non_guidance:
         if len(candidates) >= max_cells:
             break
         key = (cand.issuer.issuer_id, cand.standard)

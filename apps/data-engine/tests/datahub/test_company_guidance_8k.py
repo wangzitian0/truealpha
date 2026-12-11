@@ -275,3 +275,133 @@ def test_strategy_bridge_filters_company_guidance_to_180_days() -> None:
     assert len(sql_params) == 2
     assert COMPANY_GUIDANCE_MAX_AGE_DAYS == 180
     assert (sql_params[0] - sql_params[1]).days == 180
+
+
+def test_deepening_single_run_iterates_topt_and_qqq_under_shared_budget(monkeypatch: Any) -> None:
+    import dagster as dg
+    from data_engine.lanes import deepening as deepening_lane
+
+    monkeypatch.setattr(
+        deepening_lane,
+        "scheduled_universe_names",
+        lambda: ("topt", "universe-list:qqq", "universe-list:sp500", "universe-list:canary"),
+    )
+    assert deepening_lane.resolve_deepening_universes("") == ("topt", "universe-list:qqq")
+
+    class _FakeConn:
+        def commit(self) -> None:
+            return None
+
+        def __enter__(self) -> _FakeConn:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+    seen_calls: list[tuple[str, int]] = []
+
+    def _fake_run(_conn: Any, *, universe: str, token_budget: int, **_k: Any) -> deepening.DeepeningReport:
+        seen_calls.append((universe, token_budget))
+        return deepening.DeepeningReport(
+            universe=universe,
+            cutoff=CUTOFF,
+            candidates=2,
+            resolved=1,
+            deferred=1,
+            tokens_used=600,
+        )
+
+    monkeypatch.setattr(deepening_lane.db, "connect", lambda: _FakeConn())
+    monkeypatch.setattr(deepening_lane, "run_uncertainty_deepening", _fake_run)
+
+    ctx = dg.build_op_context()
+    summary = deepening_lane.run_deepen_uncertain_cells_op(
+        ctx,
+        deepening_lane.DeepeningConfig(executed_at=CUTOFF.isoformat(), token_budget=1000),
+    )
+    assert seen_calls == [("topt", 1000), ("universe-list:qqq", 400)]
+    assert summary == {"candidates": 4, "resolved": 2, "deferred": 2, "tokens_used": 1200}
+
+
+def test_planner_100d_cooldown_raw_fetches_unlock_and_started_at_rotation() -> None:
+    from datetime import timedelta
+
+    iss_recent_abstained = planner.UniverseIssuer("issuer:cik:0000001001", "AAA", "lst:aaa", 1001)
+    iss_early_unlock = planner.UniverseIssuer("issuer:cik:0000001002", "BBB", "lst:bbb", 1002)
+    iss_older_started = planner.UniverseIssuer("issuer:cik:0000001003", "CCC", "lst:ccc", 1003)
+    iss_never_started = planner.UniverseIssuer("issuer:cik:0000001004", "DDD", "lst:ddd", 1004)
+    all_issuers = [iss_recent_abstained, iss_early_unlock, iss_older_started, iss_never_started]
+
+    cooldown_captured: list[Any] = []
+
+    def _sql(sql: str, params: Any) -> _FakeCursor:
+        low = " ".join(sql.lower().split())
+        if "to_regclass" in low:
+            return _FakeCursor(one=(params[0],))
+        if "from staging.company_guidance_facts" in low:
+            return _FakeCursor(rows=[])
+        if "from staging.model_invocations" in low and "group by subject_cik" in low:
+            cooldown_captured.append((sql, params))
+            return _FakeCursor(
+                rows=[
+                    (1001, CUTOFF - timedelta(days=5), CUTOFF - timedelta(days=5)),
+                    (1002, CUTOFF - timedelta(days=20), CUTOFF - timedelta(days=20)),
+                    (1003, CUTOFF - timedelta(days=40), None),
+                ]
+            )
+        if "from raw.fetches" in low:
+            return _FakeCursor(
+                rows=[
+                    ("0000001001", CUTOFF - timedelta(days=10)),
+                    ("0000001002", CUTOFF - timedelta(days=2)),
+                ]
+            )
+        return _FakeCursor(rows=[])
+
+    picked = planner.deepening_cells(_FakeConn(_sql), all_issuers, cutoff=CUTOFF, max_cells=4)
+    assert (CUTOFF - cooldown_captured[0][1][2]).days == planner.GUIDANCE_COOLDOWN_DAYS == 100
+    # 1001 stays in 100d cooldown (filing older than decision); 1004 NULLS FIRST, then 1003, then 1002 (unlocked).
+    assert [c.issuer.cik for c in picked] == [1004, 1003, 1002]
+
+
+def test_guidance_prior_baselines_derives_eps_growth_baseline() -> None:
+    def _sql(sql: str, params: Any) -> _FakeCursor:
+        low = " ".join(sql.lower().split())
+        if "to_regclass" in low:
+            return _FakeCursor(one=(params[0],))
+        if "from mart.metric_node_values" in low:
+            return _FakeCursor(
+                rows=[
+                    ("net_income", Decimal("2000000000")),
+                    ("revenue", Decimal("10000000000")),
+                    ("shares_outstanding", Decimal("500000000")),
+                ]
+            )
+        return _FakeCursor(rows=[])
+
+    baselines = deepening._guidance_prior_baselines(_FakeConn(_sql), "issuer:cik:0000001001", CUTOFF)
+    assert baselines["revenue_growth"] == Decimal("10000000000")
+    assert baselines["net_income_growth"] == Decimal("2000000000")
+    assert baselines["eps_growth"] == Decimal("4.0000")
+
+    text = "Outlook: GAAP EPS is expected to be $4.60 to $5.00 in FY2027."
+    parsed = llm._parse_company_guidance(
+        json.dumps(
+            {
+                "growth_pct": None,
+                "guided_low": 4.6,
+                "guided_high": 5.0,
+                "guided_unit": "per_share",
+                "prior_base_value": None,
+                "metric_basis": "eps_growth",
+                "fiscal_period": "FY2027",
+                "evidence_quote": "GAAP EPS is expected to be $4.60 to $5.00 in FY2027.",
+                "reason": "midpoint against derived EPS baseline",
+            }
+        ),
+        text,
+        prior_baselines=baselines,
+        reference_year=2026,
+    )
+    assert parsed["outcome"] == "accepted"
+    assert parsed["growth_pct"] == "20.00"

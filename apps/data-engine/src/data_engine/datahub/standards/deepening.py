@@ -106,16 +106,22 @@ def _guidance_prior_baselines(connection: Any, issuer_id: str, cutoff: datetime)
         connection,
         "select distinct on (node_key) node_key, value "
         "from mart.metric_node_values "
-        "where issuer_id = %s and node_key in ('revenue', 'net_income') "
+        "where issuer_id = %s and node_key in ('revenue', 'net_income', 'shares_outstanding') "
         "  and value is not null and value > 0 and recorded_at <= %s "
         "order by node_key, period desc, recorded_at desc",
         (issuer_id, cutoff),
     )
-    key_map = {"revenue": "revenue_growth", "net_income": "net_income_growth"}
-    baselines: dict[str, Decimal] = {}
+    raw_vals: dict[str, Decimal] = {}
     for row in rows:
-        if len(row) >= 2 and row[0] in key_map and row[1] is not None:
-            baselines[key_map[str(row[0])]] = Decimal(str(row[1]))
+        if len(row) >= 2 and row[0] is not None and row[1] is not None:
+            raw_vals[str(row[0])] = Decimal(str(row[1]))
+    baselines: dict[str, Decimal] = {}
+    if "revenue" in raw_vals:
+        baselines["revenue_growth"] = raw_vals["revenue"]
+    if "net_income" in raw_vals:
+        baselines["net_income_growth"] = raw_vals["net_income"]
+    if "net_income" in raw_vals and "shares_outstanding" in raw_vals and raw_vals["shares_outstanding"] > 0:
+        baselines["eps_growth"] = (raw_vals["net_income"] / raw_vals["shares_outstanding"]).quantize(Decimal("0.0001"))
     return baselines
 
 

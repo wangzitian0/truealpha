@@ -469,18 +469,42 @@ def test_select_deepening_candidates_reserves_guidance_slots_and_backfills() -> 
     assert backfill_reasons.count("missing_guidance") == 1
     assert backfill_reasons.count("low_confidence") == 7
 
-    # Higher-priority oracle_disagree + v1_declined must never be displaced by missing_guidance.
+    # Missing guidance reserves slots against high-priority oracle_disagree + v1_declined via non_guidance_cap (#2068).
     def _resolve_high_priority(sql: str, params: Any) -> _DummyCursor:
         low = " ".join(sql.lower().split())
         if "to_regclass" in low:
             target = params[0] if params else sql.split("'")[1]
             return _DummyCursor((target,))
+        if "from staging.company_guidance_facts" in low:
+            return _DummyCursor(rows=[(1000 + i,) for i in range(10)])
         if "from mart.oracle_outcomes" in low:
             return _DummyCursor(rows=[(f"lst:{i}", "headcount", "sec_10k") for i in range(5)])
-        if "from staging.model_invocations" in low:
+        if "from staging.model_invocations" in low and "v1_declined" not in low and "coalesce(decision" in low:
             return _DummyCursor(rows=[(1005 + i, "supply_chain", "glm", "acc") for i in range(3)])
         return _DummyCursor(rows=[])
 
-    high_prio = deepening_cells(_FakeConn(_resolve_high_priority), issuers, cutoff=CUTOFF, max_cells=8)
+    # When no guidance is missing (10/12 already recorded, wait 1010 & 1011 missing), 2 guidance slots are reserved.
+    reserved = deepening_cells(_FakeConn(_resolve_high_priority), issuers, cutoff=CUTOFF, max_cells=8)
+    assert len(reserved) == 8
+    reserved_reasons = [c.reason for c in reserved]
+    assert reserved_reasons.count("oracle_disagree") == 5
+    assert reserved_reasons.count("v1_declined") == 1
+    assert reserved_reasons.count("missing_guidance") == 2
+
+    # When ALL guidance facts are present, overflow fills all 8 slots with oracle_disagree + v1_declined.
+    def _resolve_no_missing(sql: str, params: Any) -> _DummyCursor:
+        low = " ".join(sql.lower().split())
+        if "to_regclass" in low:
+            target = params[0] if params else sql.split("'")[1]
+            return _DummyCursor((target,))
+        if "from staging.company_guidance_facts" in low:
+            return _DummyCursor(rows=[(1000 + i,) for i in range(12)])
+        if "from mart.oracle_outcomes" in low:
+            return _DummyCursor(rows=[(f"lst:{i}", "headcount", "sec_10k") for i in range(5)])
+        if "from staging.model_invocations" in low and "coalesce(decision" in low:
+            return _DummyCursor(rows=[(1005 + i, "supply_chain", "glm", "acc") for i in range(3)])
+        return _DummyCursor(rows=[])
+
+    high_prio = deepening_cells(_FakeConn(_resolve_no_missing), issuers, cutoff=CUTOFF, max_cells=8)
     assert len(high_prio) == 8
     assert [c.reason for c in high_prio] == ["oracle_disagree"] * 5 + ["v1_declined"] * 3
