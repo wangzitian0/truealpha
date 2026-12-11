@@ -20,7 +20,7 @@ def redact_postgres_exception(exc: Exception, *, database_url: str, connect_time
         postgres = Postgres(url=database_url, connect_timeout=float(connect_timeout_seconds))
     except Exception:  # noqa: BLE001
         return type(exc).__name__
-    return redact(exc, extra_secrets=(postgres.url,))
+    return redact(exc, extra_secrets=(postgres.url, postgres.dsn))
 
 
 def _run_probe(name: str, fn: Callable[[], ProbeResult], on_error: Callable[[Exception], str]) -> ProbeResult:

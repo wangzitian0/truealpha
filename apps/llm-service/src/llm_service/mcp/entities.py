@@ -9,6 +9,7 @@ import psycopg
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict
+from truealpha_runtime.checks import redact_postgres_exception
 from truealpha_runtime.issuer_modules_mart import (
     AnalystRatings,
     IssuerModuleReader,
@@ -16,6 +17,7 @@ from truealpha_runtime.issuer_modules_mart import (
     SupplyChainExposure,
 )
 
+from llm_service.config import settings
 from llm_service.mcp._policy import _TOOL_POLICIES, MART_READ_FAILED_MESSAGE, _ToolModel, logger
 from llm_service.services.auth_service import resolve_mcp_access_context
 from llm_service.services.entities_service import (
@@ -76,8 +78,12 @@ def _injected_module_row[T: (SupplyChainExposure, AnalystRatings)](
 ) -> T | IssuerModuleUnavailable:
     try:
         row = read(issuer_id)
-    except psycopg.Error:
-        logger.exception("%s: the mart read failed", tool_name)
+    except psycopg.Error as exc:
+        logger.error(
+            "%s: the mart read failed: %s",
+            tool_name,
+            redact_postgres_exception(exc, database_url=settings.database_url),
+        )
         raise ToolError(MART_READ_FAILED_MESSAGE) from None
     return row if isinstance(row, expected_type) else IssuerModuleUnavailable(issuer_id=issuer_id, module=module_name)
 

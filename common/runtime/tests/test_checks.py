@@ -343,3 +343,24 @@ def test_cli_ensure_bucket_exits_one_when_the_store_refuses(
     assert cli_main(["ensure-bucket"]) == 1
     assert _RecordingStore.calls == ["truealpha-raw"]
     assert "cannot access or create bucket" in capsys.readouterr().out
+
+
+def test_redact_postgres_exception_scrubs_url_and_normalized_dsn(monkeypatch: pytest.MonkeyPatch) -> None:
+    from truealpha_runtime import checks as checks_mod
+
+    class _FakePostgres:
+        url = "postgresql://svc:raw-url-secret@db:5432/app"
+        dsn = "postgresql://svc:norm-dsn-secret@db:5432/app?connect_timeout=5"
+
+        def __init__(self, *, url: str, connect_timeout: float) -> None:
+            del url, connect_timeout
+
+    monkeypatch.setattr(checks_mod, "Postgres", _FakePostgres)
+    exc = RuntimeError(
+        "connect failed for postgresql://svc:raw-url-secret@db:5432/app (pw1=raw-url-secret, norm_tok norm-dsn-secret)"
+    )
+    scrubbed = checks_mod.redact_postgres_exception(exc, database_url="postgresql://svc:raw-url-secret@db:5432/app")
+    assert "raw-url-secret" not in scrubbed
+    assert "norm-dsn-secret" not in scrubbed
+    assert "postgresql://db:5432/app" in scrubbed
+    assert "[REDACTED]" in scrubbed
