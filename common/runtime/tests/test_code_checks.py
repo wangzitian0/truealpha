@@ -58,3 +58,60 @@ def test_check_web_env_manifest_rejects_undeclared_process_env(
     src.write_text("export const y = process.env.UNDECLARED_VAR;\n", encoding="utf-8")
     assert code_checks._check_web_process_env(tmp_path) is False
     assert "UNDECLARED_VAR" in capsys.readouterr().err
+
+
+def _init_repo_with_web(tmp_path: Path) -> Path:
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
+    web_file = tmp_path / "apps" / "app-web" / "src" / "index.ts"
+    web_file.parent.mkdir(parents=True)
+    web_file.write_text("export const ok = 1;\n", encoding="utf-8")
+    (tmp_path / "apps" / "app-web" / "node_modules").mkdir(parents=True)
+    (tmp_path / "README.md").write_text("init\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md", "apps/app-web/src/index.ts"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+    return web_file
+
+
+def test_run_web_typecheck_skips_when_only_non_web_files_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _init_repo_with_web(tmp_path)
+    (tmp_path / "README.md").write_text("python-only change\n", encoding="utf-8")
+    monkeypatch.setattr(code_checks.shutil, "which", lambda _name: (_ for _ in ()).throw(AssertionError("bun called")))
+
+    assert code_checks.run_web_typecheck(tmp_path, base="HEAD") == 0
+    assert "skipped" in capsys.readouterr().out
+
+
+def test_run_web_typecheck_runs_on_deleted_or_moved_web_file_and_all_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web_file = _init_repo_with_web(tmp_path)
+    monkeypatch.setattr(code_checks.shutil, "which", lambda _name: "/usr/bin/bun")
+    calls: list[tuple[list[str], Path]] = []
+
+    def _fake_run(label: str, argv: list[str], *, cwd: Path) -> bool:
+        del label
+        calls.append((list(argv), cwd))
+        return True
+
+    monkeypatch.setattr(code_checks, "_run", _fake_run)
+
+    # Deleted file under apps/app-web/ must trigger typecheck.
+    web_file.unlink()
+    assert code_checks.run_web_typecheck(tmp_path, base="HEAD") == 0
+    assert len(calls) == 1
+
+    # Moved-out file under apps/app-web/ must still trigger typecheck (--no-renames).
+    subprocess.run(["git", "checkout", "--", "apps/app-web/src/index.ts"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "mv", "apps/app-web/src/index.ts", "README_MOVED.ts"], cwd=tmp_path, check=True)
+    assert code_checks.run_web_typecheck(tmp_path, base="HEAD") == 0
+    assert len(calls) == 2
+
+    # Missing base ref or --all must fall back to full check instead of skipping.
+    subprocess.run(["git", "reset", "--hard", "HEAD"], cwd=tmp_path, check=True, capture_output=True)
+    assert code_checks.run_web_typecheck(tmp_path, base="missing-ref") == 0
+    assert code_checks.run_web_typecheck(tmp_path, base="HEAD", all_files=True) == 0
+    assert len(calls) == 4

@@ -11,8 +11,6 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-import yaml
-
 CONFORMANCE_SCRIPTS: tuple[str, ...] = (
     "common/contracts/conformance/export_environment_contract.py",
     "common/contracts/conformance/export_strategy_definitions.py",
@@ -54,21 +52,26 @@ def _git_lines(repo: Path, *args: str) -> list[str]:
     return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
 
 
-def collect_changed_files(repo: Path, base: str) -> list[str]:
-    """Return sorted existing paths modified against ``base``, staged, unstaged, or untracked."""
+def collect_changed_files(repo: Path, base: str, *, include_deleted: bool = False) -> list[str]:
+    """Return sorted paths modified against ``base``, staged, unstaged, or untracked."""
     candidates: set[str] = set()
+    diff_flags = ("--no-renames",) if include_deleted else ()
     for git_args in (
-        ("diff", "--name-only", f"{base}...HEAD"),
-        ("diff", "--name-only"),
-        ("diff", "--cached", "--name-only"),
+        ("diff", *diff_flags, "--name-only", f"{base}...HEAD"),
+        ("diff", *diff_flags, "--name-only"),
+        ("diff", *diff_flags, "--cached", "--name-only"),
         ("ls-files", "--others", "--exclude-standard"),
     ):
         candidates.update(_git_lines(repo, *git_args))
+    if include_deleted:
+        return sorted(candidates)
     return sorted(rel for rel in candidates if (repo / rel).is_file())
 
 
 def run_diff_lint(repo: Path, *, base: str = "origin/main") -> int:
     """Run fast syntax and lint checks across files changed relative to ``base``."""
+    import yaml
+
     verify = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", base],
         cwd=repo,
@@ -119,7 +122,6 @@ _NO_TRADE_API_PATTERN = f"{_TRADE_CTX}|(^|[^[:alnum:]_])({_TRADE_OPS})([^[:alnum
 _NO_TRADE_API_EXCLUDES: tuple[str, ...] = (
     ":(exclude)AGENTS.md",
     ":(exclude)init.md",
-    ":(exclude).github/workflows/security-gate.yml",
     ":(exclude).pre-commit-config.yaml",
 )
 _WEB_SRC_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
@@ -233,8 +235,24 @@ def run_env_manifests(repo: Path) -> int:
     return 0 if ok else 1
 
 
-def run_web_typecheck(repo: Path) -> int:
-    """Run Next.js typegen + TypeScript typecheck in apps/app-web."""
+def _has_valid_diff_base(repo: Path, base: str) -> bool:
+    for git_args in (
+        ("git", "rev-parse", "--verify", "--quiet", base),
+        ("git", "merge-base", base, "HEAD"),
+    ):
+        proc = subprocess.run(list(git_args), cwd=repo, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            return False
+    return True
+
+
+def run_web_typecheck(repo: Path, *, base: str = "origin/main", all_files: bool = False) -> int:
+    """Run Next.js typegen + TypeScript typecheck in apps/app-web (diff-scoped unless all_files)."""
+    if not all_files and _has_valid_diff_base(repo, base):
+        changed = collect_changed_files(repo, base, include_deleted=True)
+        if not any(path.startswith("apps/app-web/") for path in changed):
+            print(f"  ok    web: typecheck skipped (no apps/app-web/ changes vs {base})")
+            return 0
     web_dir = repo / "apps" / "app-web"
     bun_bin = shutil.which("bun")
     if not bun_bin:
@@ -276,6 +294,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     trade_p.add_argument("--repo", type=Path, default=Path("."))
 
     web_tc = sub.add_parser("web-typecheck", help="Run apps/app-web tsc typecheck.")
+    web_tc.add_argument("--base", default="origin/main")
+    web_tc.add_argument("--all", action="store_true", dest="all_files")
     web_tc.add_argument("--repo", type=Path, default=Path("."))
 
     args = parser.parse_args(list(argv) if argv is not None else None)
@@ -287,7 +307,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "no-trade-api":
         return run_no_trade_api(repo)
     if args.command == "web-typecheck":
-        return run_web_typecheck(repo)
+        return run_web_typecheck(repo, base=args.base, all_files=args.all_files)
     return run_contract_conformance(repo)
 
 
