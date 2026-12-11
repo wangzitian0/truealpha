@@ -308,6 +308,7 @@ init_service(
     health_extra=_data_engine_health_extra,
     check_timeout_seconds=3.0,
     cache_seconds=5.0,
+    include_api_health=True,
 )
 
 for route in app.routes:
