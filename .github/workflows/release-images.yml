@@ -198,9 +198,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -208,25 +205,48 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Promote candidate ${{ matrix.image }} to release tags
+      - name: Promote candidate images to release tags
         env:
-          IMAGE_REPOSITORY: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          MATRIX_JSON: ${{ needs.plan.outputs.matrix }}
+          OWNER: ${{ github.repository_owner }}
           IS_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
         run: |
           set -euo pipefail
-          repo_lc="$(printf '%s' "$IMAGE_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          inspect_digest() {
+            docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}' 2>/dev/null
+          }
           short_sha="$(printf '%s' "$GITHUB_SHA" | tr '[:upper:]' '[:lower:]' | cut -c1-7)"
-          source_ref="${repo_lc}:ci-sha-${short_sha}"
-          if ! docker buildx imagetools inspect "$source_ref" >/dev/null 2>&1; then
-            echo "::error::${source_ref} is not published; build must push candidate first" >&2
-            exit 1
-          fi
-          tag_args=(--tag "${repo_lc}:sha-${short_sha}" --tag "${repo_lc}:${short_sha}")
-          if [ "$IS_DEFAULT_BRANCH" = "true" ]; then
-            tag_args+=(--tag "${repo_lc}:latest")
-          fi
-          docker buildx imagetools create "${tag_args[@]}" "$source_ref"
-          docker buildx imagetools inspect "${repo_lc}:sha-${short_sha}" >/dev/null
+          while IFS= read -r image; do
+            [ -n "$image" ] || continue
+            repo_lc="$(printf 'ghcr.io/%s/%s' "$OWNER" "$image" | tr '[:upper:]' '[:lower:]')"
+            source_ref="${repo_lc}:ci-sha-${short_sha}"
+            source_digest="$(inspect_digest "$source_ref" || true)"
+            if [ -z "$source_digest" ]; then
+              echo "::error::${source_ref} is not published; build must push candidate first" >&2
+              exit 1
+            fi
+            short_ref="${repo_lc}:${short_sha}"
+            tag_args=(--tag "${repo_lc}:sha-${short_sha}")
+            if existing_digest="$(inspect_digest "$short_ref")"; then
+              if [ -z "$existing_digest" ] || [ "$existing_digest" != "$source_digest" ]; then
+                echo "::error::${short_ref} already points to ${existing_digest:-unknown}, expected ${source_digest}" >&2
+                exit 1
+              fi
+              echo "${short_ref} already points to ${source_digest}; skipping duplicate write-once tag"
+            else
+              tag_args+=(--tag "$short_ref")
+            fi
+            if [ "$IS_DEFAULT_BRANCH" = "true" ]; then
+              tag_args+=(--tag "${repo_lc}:latest")
+            fi
+            docker buildx imagetools create "${tag_args[@]}" "$source_ref"
+            docker buildx imagetools inspect "${repo_lc}:sha-${short_sha}" >/dev/null
+            published_short="$(inspect_digest "$short_ref" || true)"
+            if [ "$published_short" != "$source_digest" ]; then
+              echo "::error::${short_ref} digest mismatch (${published_short:-missing} != ${source_digest})" >&2
+              exit 1
+            fi
+          done < <(jq -r '.include[].image' <<< "$MATRIX_JSON")
 
   # A release tag gets the bytes that main published and the preview gate tested (#1878).
   # A rebuild here gave the tag a new, untested digest and moved the sha tag to it.
@@ -238,9 +258,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -248,28 +265,37 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Point ${{ github.ref_name }} at the main image of ${{ github.sha }}
+      - name: Point ${{ github.ref_name }} at the main images of ${{ github.sha }}
         env:
-          IMAGE_REPOSITORY: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          MATRIX_JSON: ${{ needs.plan.outputs.matrix }}
+          OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
-          repo_lc="$(printf '%s' "$IMAGE_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
           short_sha="$(printf '%s' "$GITHUB_SHA" | tr '[:upper:]' '[:lower:]' | cut -c1-7)"
-          source_ref="${repo_lc}:sha-${short_sha}"
-          target_ref="${repo_lc}:${GITHUB_REF_NAME}"
-          found=""
-          for attempt in $(seq 1 20); do
-            if docker buildx imagetools inspect "$source_ref" >/dev/null 2>&1; then
-              found=1
+          mapfile -t pending < <(jq -r '.include[].image' <<< "$MATRIX_JSON")
+          deadline=$(( $(date +%s) + 600 ))
+          while (( ${#pending[@]} > 0 )); do
+            still_pending=()
+            for image in "${pending[@]}"; do
+              repo_lc="$(printf 'ghcr.io/%s/%s' "$OWNER" "$image" | tr '[:upper:]' '[:lower:]')"
+              source_ref="${repo_lc}:sha-${short_sha}"
+              target_ref="${repo_lc}:${GITHUB_REF_NAME}"
+              if docker buildx imagetools inspect "$source_ref" >/dev/null 2>&1; then
+                docker buildx imagetools create --tag "$target_ref" "$source_ref"
+                docker buildx imagetools inspect "$target_ref" >/dev/null
+              else
+                still_pending+=("$image")
+              fi
+            done
+            pending=(${still_pending[@]+"${still_pending[@]}"})
+            if (( ${#pending[@]} == 0 )); then
               break
             fi
-            if [ "$attempt" -lt 20 ]; then
-              sleep 30
+            now=$(date +%s)
+            if (( now >= deadline )); then
+              echo "::error::timed out waiting for main images (${pending[*]}): sha-${short_sha} not published" >&2
+              exit 1
             fi
+            rem=$(( deadline - now ))
+            sleep $(( rem < 30 ? rem : 30 ))
           done
-          if [ -z "$found" ]; then
-            echo "::error::${source_ref} is not published; main must publish it first" >&2
-            exit 1
-          fi
-          docker buildx imagetools create --tag "$target_ref" "$source_ref"
-          docker buildx imagetools inspect "$target_ref" >/dev/null
