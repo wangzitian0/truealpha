@@ -323,13 +323,14 @@ def test_peg_section_surfaces_stored_peg_reason_codes() -> None:
     """#1851: PEG report section exposes stored peg_reason_codes when PEG is absent and falls back cleanly."""
     from decimal import Decimal
 
+    from truealpha_contracts.strategy import DecisionOutcome
     from truealpha_runtime.research_report_mart import PEG_NOT_RECORDED, _peg_section
-    from truealpha_runtime.strategy_run import StrategyRunDecision, StrategyRunOutcome
+    from truealpha_runtime.strategy_run import StrategyRunDecision
 
     with_reason = StrategyRunDecision(
         issuer_id="issuer:test-peg-reason",
         cutoff_at=_CUTOFF,
-        outcome=StrategyRunOutcome.SELECTED,
+        outcome=DecisionOutcome.SELECTED,
         eligible=True,
         peg=None,
         peg_reason_codes=("loss_year_in_growth_window",),
@@ -339,7 +340,7 @@ def test_peg_section_surfaces_stored_peg_reason_codes() -> None:
     without_reason = StrategyRunDecision(
         issuer_id="issuer:test-peg-empty",
         cutoff_at=_CUTOFF,
-        outcome=StrategyRunOutcome.SELECTED,
+        outcome=DecisionOutcome.SELECTED,
         eligible=True,
         peg=None,
         peg_reason_codes=(),
@@ -349,7 +350,7 @@ def test_peg_section_surfaces_stored_peg_reason_codes() -> None:
     with_peg = StrategyRunDecision(
         issuer_id="issuer:test-peg-ok",
         cutoff_at=_CUTOFF,
-        outcome=StrategyRunOutcome.SELECTED,
+        outcome=DecisionOutcome.SELECTED,
         eligible=True,
         peg=Decimal("1.5"),
         peg_reason_codes=("cagr_years:3",),

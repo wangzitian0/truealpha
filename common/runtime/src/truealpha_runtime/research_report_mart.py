@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from truealpha_contracts.common import FrozenModel
 from truealpha_contracts.confidence_bands import confidence_band
 from truealpha_contracts.execution import AvailabilityStatus
+from truealpha_contracts.strategy import DecisionOutcome
 from truealpha_contracts.universes import id_prefix_like, universes_with_role
 
 from truealpha_runtime.access import AccessContext
@@ -34,7 +35,6 @@ from truealpha_runtime.research_report import (
 )
 from truealpha_runtime.strategy_run import (
     StrategyRunDecision,
-    StrategyRunOutcome,
     StrategyRunReadRepository,
     StrategyRunReport,
 )
@@ -86,7 +86,7 @@ def _opt_str(value: Any) -> str | None:
 def _decision_availability(d: StrategyRunDecision) -> AvailabilityStatus:
     if d.availability_status is AvailabilityStatus.NOT_APPLICABLE:
         return AvailabilityStatus.NOT_APPLICABLE
-    if d.outcome is StrategyRunOutcome.EXCLUDED:
+    if d.outcome is DecisionOutcome.EXCLUDED:
         return (
             AvailabilityStatus.LOW_CONFIDENCE
             if d.exclusion_reason == "below_confidence_floor"
@@ -172,7 +172,7 @@ def _strategy_summary_section(d: StrategyRunDecision, source: str, corpus_sha256
     reasons = (
         (d.exclusion_reason,)
         if d.exclusion_reason is not None
-        else (("missing_audited_gross_profit_or_coordinate_join",) if d.outcome is StrategyRunOutcome.EXCLUDED else ())
+        else (("missing_audited_gross_profit_or_coordinate_join",) if d.outcome is DecisionOutcome.EXCLUDED else ())
     )
     return _decision_section(
         d,

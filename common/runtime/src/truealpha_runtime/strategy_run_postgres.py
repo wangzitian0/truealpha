@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 from pydantic import ValidationError
 from truealpha_contracts.execution import AvailabilityStatus
 from truealpha_contracts.research import ValuationTier
+from truealpha_contracts.strategy import DecisionOutcome
 from truealpha_contracts.universes import id_prefix_like, universes_with_role
 
 from truealpha_runtime.access import AccessContext
@@ -18,7 +19,6 @@ from truealpha_runtime.db_pool import pooled_connection
 from truealpha_runtime.strategy_run import (
     StrategyRunDecision,
     StrategyRunDefinition,
-    StrategyRunOutcome,
     StrategyRunReport,
     StrategyRunUnavailable,
 )
@@ -328,7 +328,7 @@ def _decision_from_row(row: dict[str, Any], *, convention: str = "historical_cag
             data
             | {
                 "cutoff_at": data["cutoff_at"].astimezone(UTC),
-                "outcome": StrategyRunOutcome(data["outcome"]),
+                "outcome": DecisionOutcome(data["outcome"]),
                 "tier": ValuationTier(data["tier"]) if data["tier"] is not None else None,
                 "availability_status": (
                     AvailabilityStatus(data["availability_status"])

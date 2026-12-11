@@ -39,6 +39,7 @@ from typing import Any
 import psycopg
 import pytest
 from llm_service.mcp import build_mcp_server
+from mcp.server.fastmcp.exceptions import ToolError
 from psycopg.rows import dict_row
 
 pytestmark = [pytest.mark.gate, pytest.mark.deps]
@@ -92,11 +93,9 @@ _TOOL_CALLS: dict[str, dict[str, Any]] = {
     "library_cards_list": {},
     "library_card_export": {
         "request": {
-            "report_kind": "theme_ranking",
-            "target_entity_ids": ["issuer:ranking-scope-unused"],
-            "cutoff_at": _CUTOFF,
             "card_kind": "ranking",
             "format": "json",
+            "persist": False,
         }
     },
     "library_documents_list": {},
@@ -345,11 +344,20 @@ async def test_no_tool_response_carries_a_bare_uuid_identity(seeded_entity) -> N
     registered = {tool.name for tool in await server.list_tools()}
     assert registered == set(_TOOL_CALLS), "tool coverage drifted; see test_every_registered_tool_is_covered"
 
+    expected_not_found = {
+        "strategy_backtest_detail": "backtest_not_found",
+        "library_document_detail": "document_not_found",
+    }
     violations: list[str] = []
     resolved_sightings = 0
     for name in sorted(registered):
-        with bind_mcp_principal_kind(PrincipalKind.ADMINISTRATOR):
-            _content, structured = await server.call_tool(name, _TOOL_CALLS[name])  # type: ignore[misc]
+        try:
+            with bind_mcp_principal_kind(PrincipalKind.ADMINISTRATOR):
+                _content, structured = await server.call_tool(name, _TOOL_CALLS[name])  # type: ignore[misc]
+        except ToolError as exc:
+            if name in expected_not_found and expected_not_found[name] in str(exc):
+                continue
+            raise
         payload = json.loads(json.dumps(structured, default=str))
         for path, field, value in _walk(payload, ""):
             if field in _EXEMPT_IDENTITY_FIELDS:

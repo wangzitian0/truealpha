@@ -599,9 +599,9 @@ def test_panel_coverage_pools_connection_and_skips_provenance_for_all(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from llm_service.services import panel_service
+    from truealpha_contracts.strategy import DecisionOutcome
     from truealpha_runtime.strategy_run import (
         StrategyRunDecision,
-        StrategyRunOutcome,
         StrategyRunReport,
     )
     from truealpha_runtime.strategy_run_postgres import PostgresStrategyRunRepository
@@ -630,7 +630,7 @@ def test_panel_coverage_pools_connection_and_skips_provenance_for_all(
             StrategyRunDecision(
                 issuer_id="issuer:cik:0000320193",
                 cutoff_at=datetime(2026, 6, 30, tzinfo=UTC),
-                outcome=StrategyRunOutcome.SELECTED,
+                outcome=DecisionOutcome.SELECTED,
                 eligible=True,
             ),
         ),

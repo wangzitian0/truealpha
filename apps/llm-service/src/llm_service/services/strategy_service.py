@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import inspect
 from decimal import Decimal
 from typing import Any
 
@@ -247,45 +246,6 @@ def _decision_to_dto(
     )
 
 
-def _load_strategy_provenance(
-    strategy_run_id: str | None, *, database_url: str | None = None
-) -> dict[str, dict[str, Any]]:
-    if not strategy_run_id:
-        return {}
-    return with_mart_readonly(lambda cur: read_strategy_provenance(cur, strategy_run_id), database_url=database_url)
-
-
-def call_strategy_repository(
-    repo: Any,
-    *,
-    strategy_id: str,
-    context: AccessContext,
-    universe: str | None = None,
-    convention: str | None = None,
-) -> StrategyRunReport | StrategyRunUnavailable:
-    params = inspect.signature(repo.get_latest).parameters
-    kwargs: dict[str, Any] = {"strategy_id": strategy_id, "context": context}
-    if "universe" in params:
-        kwargs["universe"] = universe
-    if "convention" in params:
-        kwargs["convention"] = convention
-    return repo.get_latest(**kwargs)
-
-
-def _load_strategy_report(
-    context: AccessContext,
-    *,
-    strategy_id: str = DASHBOARD_STRATEGY_ID,
-    universe: str | None = None,
-    convention: str | None = None,
-    database_url: str | None = None,
-) -> StrategyRunReport | StrategyRunUnavailable:
-    repo = PostgresStrategyRunRepository(database_url=database_url or settings.database_url)
-    return call_strategy_repository(
-        repo, strategy_id=strategy_id, context=context, universe=universe, convention=convention
-    )
-
-
 def get_rankings(
     context: AccessContext,
     *,
@@ -486,7 +446,6 @@ __all__ = [
     "TriggerBacktestRequest",
     "TriggerBacktestResponse",
     "backtest_run_limitations",
-    "call_strategy_repository",
     "get_backtest_detail",
     "get_rankings",
     "list_backtest_runs",
