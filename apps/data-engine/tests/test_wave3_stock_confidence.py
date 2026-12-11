@@ -999,3 +999,139 @@ def test_bank_tce_handles_core_deposit_indefinite_combined_shared_date_and_no_se
     assert (
         tangible_common_equity_components(facts_no_gw_stale_int, cutoff, OperatingBranch.FINANCIAL).period_end is None
     )
+
+
+def test_vendor_oracle_datetime_cutoff_respects_accession_knowable_instant() -> None:
+    """vendor_oracle uses knowable_instant(ACCESSION, filed) <= cutoff for datetime cutoffs (#2060)."""
+    from datetime import timedelta
+
+    from data_engine.datahub.capture_core.source_registrations import AsOfAxis, knowable_instant
+    from data_engine.quality import vendor_oracle
+
+    filed_day = date(2026, 2, 20)
+    accession_instant = knowable_instant(AsOfAxis.ACCESSION, filed_day)
+    facts: dict[str, Any] = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": _fy_fact(67_357_000_000, end="2025-12-31", filed=filed_day.isoformat()),
+            }
+        }
+    }
+
+    assert vendor_oracle.revenue(facts, accession_instant - timedelta(seconds=1)) is None
+    at_accession = vendor_oracle.revenue(facts, accession_instant)
+    assert at_accession is not None and at_accession.value == Decimal("67357000000")
+    by_date = vendor_oracle.revenue(facts, filed_day)
+    assert by_date is not None and by_date.value == Decimal("67357000000")
+
+
+def test_oracle_observation_fetch_sql_excludes_failover_and_passes_exact_cutoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """independent_parse_outcomes excludes served_by_failover rows and preserves exact datetime cutoff (#2060)."""
+    from decimal import Decimal
+
+    from data_engine.datahub import oracle_outcomes
+    from factors.snapshot_inputs import (
+        CellQualityInput,
+        CoreSnapshotInput,
+        MarketValueComponent,
+        MetricAvailability,
+        MetricFreshness,
+        MetricInput,
+        OperatingBranch,
+    )
+
+    sql_lower = oracle_outcomes._OBSERVATION_FETCH_SQL.lower()
+    assert "served_by_failover" in sql_lower and "is null" in sql_lower
+
+    filed_day = date(2026, 2, 20)
+    exact_cutoff = datetime(2026, 2, 20, 12, 0, tzinfo=UTC)
+    facts: dict[str, Any] = {
+        "facts": {
+            "us-gaap": {
+                "Revenues": _fy_fact(10_000_000_000, end="2025-12-31", filed=filed_day.isoformat()),
+            }
+        }
+    }
+    obs_ids = tuple(f"normalized-observation:{ch * 64}" for ch in ("0", "1", "2", "3"))
+    knowable = datetime(2026, 2, 20, 10, 0, tzinfo=UTC)
+
+    class _FakeResult:
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            return [(obs_ids[0], 42, "USD")]
+
+    class _FakeConnection:
+        def execute(self, *_args: object, **_kwargs: object) -> _FakeResult:
+            return _FakeResult()
+
+    monkeypatch.setattr(oracle_outcomes, "stored_document", lambda _conn, _fetch_id: facts)
+
+    rev_metric = MetricInput(
+        input_id=obs_ids[0],
+        metric="revenue",
+        value=Decimal("10000000000"),
+        confidence=Decimal("0.9"),
+        knowable_at=knowable,
+        freshness=MetricFreshness.FRESH,
+        availability=MetricAvailability.AVAILABLE,
+    )
+    price_metric = MetricInput(
+        input_id=obs_ids[1],
+        metric="market_price",
+        value=Decimal("100"),
+        confidence=Decimal("0.9"),
+        knowable_at=knowable,
+        freshness=MetricFreshness.FRESH,
+        availability=MetricAvailability.AVAILABLE,
+    )
+    shares_metric = MetricInput(
+        input_id=obs_ids[2],
+        metric="shares_outstanding",
+        value=Decimal("1000000"),
+        confidence=Decimal("0.9"),
+        knowable_at=knowable,
+        freshness=MetricFreshness.FRESH,
+        availability=MetricAvailability.AVAILABLE,
+    )
+    factor_input = CoreSnapshotInput(
+        snapshot_id="topt-core-snapshot:" + ("1" * 64),
+        run_id="capture-run:" + ("2" * 64),
+        release_manifest_id="release-manifest:" + ("3" * 64),
+        universe_id="topt",
+        universe_version="1",
+        universe_sha256="4" * 64,
+        cutoff=exact_cutoff,
+        issuer_id="issuer:test",
+        instrument_id="security:test",
+        listing_id="listing:test",
+        operating_branch=OperatingBranch.NON_FINANCIAL,
+        observation_ids=obs_ids,
+        cell_inputs=tuple(
+            CellQualityInput(
+                input_id=obs_id,
+                confidence=Decimal("0.9"),
+                knowable_at=knowable,
+                freshness=MetricFreshness.FRESH,
+            )
+            for obs_id in obs_ids
+        ),
+        gross_profit=None,
+        total_assets=None,
+        headcount=None,
+        revenue=rev_metric,
+        pre_provision_profit=None,
+        market_value_components=(
+            MarketValueComponent(
+                instrument_id="security:test",
+                listing_id="listing:test",
+                market_price=price_metric,
+                shares_outstanding=shares_metric,
+            ),
+        ),
+    )
+    outcomes = oracle_outcomes.independent_parse_outcomes(_FakeConnection(), exact_cutoff, [factor_input])  # type: ignore[arg-type]
+    rev_outcome = next(o for o in outcomes if o.field == "revenue")
+    assert rev_outcome.result == oracle_outcomes.NOT_COMPARABLE
+    assert rev_outcome.reason == oracle_outcomes.NO_ORACLE_VALUE
+    assert rev_outcome.period == "2026-02-20"

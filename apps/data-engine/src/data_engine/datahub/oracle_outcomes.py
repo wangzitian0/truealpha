@@ -29,7 +29,7 @@ from data_engine.quality import vendor_oracle
 
 INDEPENDENT_COMPARATOR = "independent_parse_annual_figures"
 INDEPENDENT_KIND = "independent_parse"
-INDEPENDENT_PARSERS: dict[str, Callable[[dict[str, Any], date], vendor_oracle.VendorFact | None]] = {
+INDEPENDENT_PARSERS: dict[str, Callable[[dict[str, Any], date | datetime], vendor_oracle.VendorFact | None]] = {
     "revenue": vendor_oracle.revenue,
     "gross_profit": vendor_oracle.gross_profit,
     "total_assets": vendor_oracle.total_assets,
@@ -64,7 +64,9 @@ _OBSERVATION_FETCH_SQL = (
     "from staging.capture_normalized_observations observation "
     "join raw.capture_source_vintages vintage on vintage.source_vintage_id = observation.source_vintage_id "
     "left join staging.capture_observation_payloads payload on payload.observation_id = observation.observation_id "
-    "where observation.observation_id = any(%s) and vintage.raw_fetch_id is not null"
+    "where observation.observation_id = any(%s) "
+    "and vintage.raw_fetch_id is not null "
+    "and payload.normalized_payload ->> 'served_by_failover' is null"
 )
 _INSERT_SQL = (
     "insert into mart.oracle_outcomes "
@@ -131,7 +133,7 @@ def compare_independent_parse(
     field: str,
     facts: dict[str, Any] | None,
     *,
-    cutoff: date,
+    cutoff: date | datetime,
     tolerance: Decimal,
     currency: str | None = INDEPENDENT_UNIT,
 ) -> Outcome:
@@ -151,7 +153,8 @@ def compare_independent_parse(
     reason: str | None = None
     res = NOT_COMPARABLE
     if witness is None:
-        period, reason = cutoff.isoformat(), NO_DOCUMENT if facts is None else NO_ORACLE_VALUE
+        cutoff_day = cutoff.astimezone(UTC).date() if isinstance(cutoff, datetime) else cutoff
+        period, reason = cutoff_day.isoformat(), NO_DOCUMENT if facts is None else NO_ORACLE_VALUE
     else:
         period, oracle_val, knowable = (
             witness.period_end.isoformat(),
@@ -208,7 +211,6 @@ def independent_parse_outcomes(
     fetch_of = {row[0]: row[1] for row in fetch_rows}
     currency_of = {row[0]: row[2] for row in fetch_rows}
     tolerance = load_oracle_policy().relative_tolerance(INDEPENDENT_COMPARATOR)
-    day = cutoff.astimezone(UTC).date()
     outcomes: list[Outcome] = []
     for fi in factor_inputs:
         obs = observations[fi.issuer_id]
@@ -216,7 +218,7 @@ def independent_parse_outcomes(
         currency = None if obs is None else currency_of.get(obs)
         facts = None if fetch_id is None else stored_document(connection, fetch_id)
         outcomes.extend(
-            compare_independent_parse(fi, f, facts, cutoff=day, tolerance=tolerance, currency=currency)
+            compare_independent_parse(fi, f, facts, cutoff=cutoff, tolerance=tolerance, currency=currency)
             for f in INDEPENDENT_PARSERS
         )
     return outcomes
