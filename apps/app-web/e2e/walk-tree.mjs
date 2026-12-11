@@ -25,7 +25,15 @@ const BASE = process.env.APP_URL;
 const EMAIL = process.env.TA_EMAIL;
 const PASSWORD = process.env.TA_PASSWORD;
 const MEMBER_EMAIL = process.env.TA_MEMBER_EMAIL;
-const DATA_STATE = process.env.TA_DATA_STATE || "populated";
+const isPreviewHost = (() => {
+  if (process.env.ENVIRONMENT === "preview") return true;
+  try {
+    return Boolean(BASE && new URL(BASE).hostname.startsWith("pr-"));
+  } catch {
+    return false;
+  }
+})();
+const DATA_STATE = process.env.TA_DATA_STATE || (isPreviewHost ? "empty" : "populated");
 if (!BASE || !EMAIL || !PASSWORD) {
   console.error("APP_URL, TA_EMAIL, TA_PASSWORD are required");
   process.exit(2);
@@ -106,11 +114,14 @@ async function assertNoVisibleRawIds(page, path, problems) {
   if (match) problems.push(`visible raw id: ${match[0]}`);
 }
 
-/** Log research table row counts as non-blocking operational facts. */
-async function logResearchRowCount(page, path, role) {
+/** Log research table row counts and require non-empty tables in populated mode (#2011). */
+async function logResearchRowCount(page, path, role, problems) {
   if (!["/research/rankings", "/research/coverage"].includes(path)) return;
   const rowCount = await page.locator("tbody tr").count();
   console.log(`  fact [${role}] ${path} (${DATA_STATE}): ${rowCount} table row(s)`);
+  if (DATA_STATE === "populated" && rowCount === 0) {
+    problems.push(`${path} rendered 0 table rows in populated mode`);
+  }
 }
 
 /** Claim-ceiling banner remains present on strategy rankings output. */
@@ -193,7 +204,7 @@ async function assertDynamicDetailRenders(page, path, problems, spec) {
     return;
   }
   if (found.kind === "empty") {
-    console.log(`  fact [${spec.name}]: ${spec.listPath} rendered empty notice, skipping dynamic detail walk`);
+    problems.push(`${spec.name}: ${spec.listPath} rendered empty notice in populated mode`);
     return;
   }
 
@@ -252,7 +263,7 @@ async function checkRoute(page, path, role, pageErrors) {
   await assertNoReadError(page, path, problems);
   await assertNoValueLeaks(page, path, problems);
   await assertNoVisibleRawIds(page, path, problems);
-  await logResearchRowCount(page, path, role);
+  await logResearchRowCount(page, path, role, problems);
   await assertClaimCeiling(page, path, problems);
   await assertOperateChromeMembership(page, path, problems, role);
   await assertWorldSwitch(page, path, problems, role);
@@ -267,15 +278,36 @@ async function checkRoute(page, path, role, pageErrors) {
 }
 
 /** Walk every discovered live static route under one already-authenticated identity. */
-async function walkRoutes(role, context, pageErrors) {
-  for (const warmPath of ["/research/coverage", "/research/rankings", "/research/themes"]) {
-    try {
-      await context.request.get(`${BASE}${warmPath}`, { timeout: 15000 });
-    } catch {
-      // Best-effort warm-up; checkRoute performs authoritative assertions.
+async function walkRoutes(role, context, pageErrors, { warmUp = false } = {}) {
+  if (warmUp) {
+    for (const warmPath of ["/research/coverage", "/research/rankings", "/research/themes"]) {
+      try {
+        await context.request.get(`${BASE}${warmPath}`, { timeout: 15000 });
+      } catch {
+        // Best-effort warm-up; checkRoute performs authoritative assertions.
+      }
     }
   }
   const page = await context.newPage();
+  page.on("response", (res) => {
+    const status = res.status();
+    if (status < 400) return;
+    let reqPath = "";
+    try {
+      reqPath = new URL(res.url()).pathname;
+    } catch {
+      return;
+    }
+    if (!reqPath.startsWith("/api/v1/")) return;
+    if (role !== "administrator" && reqPath.startsWith("/api/v1/admin") && status === 403) return;
+    let pagePath = "/";
+    try {
+      pagePath = new URL(page.url()).pathname;
+    } catch {
+      // Ignore about:blank/invalid page URL.
+    }
+    pageErrors.record(`HTTP ${status} on ${reqPath}`, pagePath);
+  });
   page.on("pageerror", (error) => {
     pageErrors.record(error.message || String(error), new URL(page.url()).pathname);
   });
@@ -313,12 +345,10 @@ try {
     identities.push({ role: "member", email: MEMBER_EMAIL, password: PASSWORD });
   }
   sessions = await preflightIdentities(browser, identities, { base: BASE });
-  const roleFailures = await Promise.all(
-    sessions.map((session) =>
-      walkRoutes(session.role, session.context, createPageErrorLedger()),
-    ),
-  );
-  failures += roleFailures.reduce((sum, count) => sum + count, 0);
+  for (let i = 0; i < sessions.length; i += 1) {
+    const session = sessions[i];
+    failures += await walkRoutes(session.role, session.context, createPageErrorLedger(), { warmUp: i === 0 });
+  }
   failures += await walkSignOutJourney(browser, { base: BASE, email: EMAIL, password: PASSWORD, gotoStable });
 } finally {
   await browser.close();
