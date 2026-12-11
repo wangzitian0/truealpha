@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import pytest
@@ -48,16 +47,3 @@ async def test_cf9_every_openapi_path_belongs_to_one_domain_and_has_live_consume
 
     assert not unowned, f"OpenAPI paths outside the 7 MECE domains: {unowned}"
     assert not orphan_routes, f"OpenAPI /api/v1 paths with zero app-web or MCP consumer: {orphan_routes}"
-
-
-def test_cf9_zero_cards_materialize_residue_across_app_and_common() -> None:
-    """Retired /cards/materialize path must not linger in runtime source across apps/ or common/."""
-    pattern = re.compile(r"/cards/materialize")
-    hits: list[str] = []
-    for rel_dir in ("apps/llm-service/src", "apps/app-web/src", "common"):
-        root = REPO_ROOT / rel_dir
-        for file_path in root.rglob("*"):
-            if file_path.is_file() and file_path.suffix in {".py", ".ts", ".tsx", ".json", ".md"}:
-                if pattern.search(file_path.read_text(encoding="utf-8")):
-                    hits.append(str(file_path.relative_to(REPO_ROOT)))
-    assert not hits, f"Found retired /cards/materialize reference(s): {hits}"

@@ -119,14 +119,19 @@ def test_health_reports_the_deployed_git_sha() -> None:
     from truealpha_runtime.testing import run_python_probe
 
     probe = (
-        "import json\n"
+        "import json, psycopg\n"
         "from fastapi.testclient import TestClient\n"
         "from llm_service.main import app\n"
-        "print(json.dumps(TestClient(app).get('/health').json()))\n"
+        "def _offline(*_a, **_k):\n"
+        "    raise psycopg.OperationalError('no ambient database in unit test')\n"
+        "psycopg.connect = _offline\n"
+        "print('HEALTH_JSON:' + json.dumps(TestClient(app).get('/health').json()))\n"
     )
     res = run_python_probe(probe, {"GIT_COMMIT_SHA": "abc1234", "SERVICE_VERSION": "abc1234"})
     assert res.returncode == 0, res.stderr
-    payload = json.loads(res.stdout.splitlines()[-1])
+    health_lines = [line for line in res.stdout.splitlines() if line.startswith("HEALTH_JSON:")]
+    assert health_lines, res.stdout
+    payload = json.loads(health_lines[-1].removeprefix("HEALTH_JSON:"))
     assert payload["status"] in {"healthy", "degraded"}
     assert payload["git_sha"] == "abc1234"
     assert payload["version"] == "abc1234"
