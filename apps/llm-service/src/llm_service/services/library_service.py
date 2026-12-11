@@ -742,6 +742,7 @@ def list_research_cards(
                 a.recorded_at as recorded_ts
               from mart.research_card_artifacts a
               join mart.served_head h on h.run_id = a.run_id
+              join mart.served_artifact sa on sa.artifact_key = h.artifact_key
               left join lateral (
                 select ei.legacy_id from mart.entity_identity ei
                 where ei.entity_id::text = a.subject_key
@@ -749,9 +750,9 @@ def list_research_cards(
                 limit 1
               ) ei on true
               where h.run_id is not null
-                and not starts_with(h.universe_id, 'universe:canary-')
+                and sa.served_to = 'consumers'
                 and (%s::text is null or a.card_kind = %s)
-                and (%s::boolean or a.universe = any(%s::text[]) or a.universe like %s)
+                and (%s::boolean or a.universe = any(%s::text[]) or a.universe like %s or h.universe_id like %s)
               order by a.card_kind, a.subject_key, a.convention,
                        h.advanced_at desc, h.sequence desc, a.recorded_at desc, a.run_id desc
             )
@@ -761,7 +762,7 @@ def list_research_cards(
             order by recorded_ts desc, card_id asc
             limit %s offset %s
             """,
-            (norm_kind, norm_kind, wildcard_univ, univ_candidates, univ_prefix, clamped, safe_offset),
+            (norm_kind, norm_kind, wildcard_univ, univ_candidates, univ_prefix, univ_prefix, clamped, safe_offset),
         )
         rows = cur.fetchall()
         total = int(rows[0]["total_count"]) if rows else 0

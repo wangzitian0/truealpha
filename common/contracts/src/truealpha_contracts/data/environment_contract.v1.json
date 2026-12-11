@@ -407,6 +407,7 @@
       "job_run_health": {"cadence_hours": 24, "job": "job_run_health_check", "kind": "critical"},
       "topt_baseline": {"cadence_hours": 24, "job": "topt_baseline_check", "kind": "critical"},
       "report_surface_proof": {"cadence_hours": 24, "job": "output_invariants_check", "kind": "critical"},
+      "research_cards": {"cadence_hours": 24, "job": "research_card_materialization_pipeline", "kind": "fact"},
       "nightly_backtest": {"cadence_hours": 72, "job": "nightly_backtest_pipeline", "kind": "fact"},
       "macro_freshness": {"cadence_hours": 24, "job": "macro_data_refresh_pipeline", "kind": "critical"}
     },
@@ -450,6 +451,7 @@
     "standard_backfill_schedule": "7 9 * * 0",
     "standard_history_schedule": "7 9 * * 1",
     "head_reports_schedule": "0 4 * * *",
+    "research_cards_schedule": "30 4 * * *",
     "strategy_history_schedule": "7 20 * * 1-5",
     "universe_refresh_schedule": "7 8 * * 6",
     "sp500_universe_refresh_schedule": "37 8 * * 6"

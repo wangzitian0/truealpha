@@ -242,10 +242,11 @@ def test_materialize_head_research_cards_falls_back_to_governed_etf_head_and_rec
         (etf_run, "fund-uuid-1"),
     ]
 
-    # Verify standards.run_question_coverage records a red research_card_materialization verdict when written=0 & failed>0.
+    # Verify standards.run_question_coverage is decoupled from synchronous LLM card generation (#2056).
     from data_engine.datahub import confidence_report, oracle_outcomes, question_coverage
 
     recorded: list[tuple[str, bool | None, str]] = []
+    called_cards: list[str] = []
     monkeypatch.setattr(nightly_verdicts, "is_registered", lambda *_a, **_k: True)
     monkeypatch.setattr(
         nightly_verdicts,
@@ -270,7 +271,9 @@ def test_materialize_head_research_cards_falls_back_to_governed_etf_head_and_rec
     monkeypatch.setattr(
         mod,
         "materialize_head_research_cards",
-        lambda *_a, **_k: {"written": 0, "model_glm": 0, "failed": 4, "skipped_existing": 0},
+        lambda *_a, **_k: (
+            called_cards.append("called") or {"written": 0, "model_glm": 0, "failed": 0, "skipped_existing": 0}
+        ),
     )
 
     class _DummyDbConn:
@@ -291,33 +294,190 @@ def test_materialize_head_research_cards_falls_back_to_governed_etf_head_and_rec
     cfg = standards.StandardBackfillConfig(executed_at="2026-11-30T05:51:00+00:00", universe="topt")
     standards.run_question_coverage(ctx, cfg, "{}")
 
+    assert called_cards == []
     assert len(recorded) == 1
-    name, ok, summary = recorded[0]
-    assert name == "question_coverage@topt"
-    assert ok is False
-    assert "research_card_materialization written=0" in summary
-    assert "failed=4" in summary
+    assert recorded[0][0] == "question_coverage@topt"
+    assert recorded[0][1] is True
 
-    # >10% failure rate even with written > 0 fails the verdict (#2010).
+
+def test_cards_lane_records_research_cards_verdict_and_schedule(monkeypatch: Any) -> None:
+    """lanes/cards owns full-head card materialization, independent research_cards verdict, and formal Dagster schedule (#2056)."""
+    import dagster as dg
+    from data_engine.lanes import cards
+    from data_engine.quality import nightly_verdicts
+
+    recorded: list[tuple[str, bool | None, str]] = []
+    monkeypatch.setattr(nightly_verdicts, "is_registered", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        nightly_verdicts,
+        "record",
+        lambda name, *, ran_at, ok, summary, run_id: recorded.append((name, ok, summary)),
+    )
+
+    class _Conn:
+        def __enter__(self) -> _Conn:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+        def commit(self) -> None:
+            return None
+
+    monkeypatch.setattr(cards.db, "connect", lambda: _Conn())
+    cutoff_iso = "2026-11-30T04:30:00+00:00"
+    ctx = dg.build_op_context()
+    full_cfg = cards.CardMaterializationConfig(executed_at=cutoff_iso, subject_key="*", universe="topt")
+
+    # 1. No governed served head -> pending verdict (ok=None)
+    monkeypatch.setattr(cards, "_resolve_head_for_cards", lambda *_a, **_k: None)
+    cards.run_research_card_materialization_op(ctx, full_cfg)
+    assert recorded == [("research_cards", None, "no governed served head")]
+
+    monkeypatch.setattr(
+        cards,
+        "_resolve_head_for_cards",
+        lambda *_a, **_k: ("capture-run:" + "a" * 64, datetime(2026, 9, 30, 0, 0, tzinfo=UTC)),
+    )
+    monkeypatch.setattr(cards, "fallback_existing_count", lambda *_a, **_k: 2)
+
+    # 2. written=0 & failed>0 -> red verdict
     recorded.clear()
     monkeypatch.setattr(
-        mod,
+        cards,
+        "materialize_head_research_cards",
+        lambda *_a, **_k: {"written": 0, "model_glm": 0, "failed": 4, "skipped_existing": 0},
+    )
+    cards.run_research_card_materialization_op(ctx, full_cfg)
+    assert recorded[0][0] == "research_cards" and recorded[0][1] is False
+    assert "written=0" in recorded[0][2] and "failed=4" in recorded[0][2] and "legacy_fallback=2" in recorded[0][2]
+
+    # 3. >10% failure rate -> red verdict
+    recorded.clear()
+    monkeypatch.setattr(
+        cards,
         "materialize_head_research_cards",
         lambda *_a, **_k: {"written": 8, "model_glm": 8, "failed": 2, "skipped_existing": 0},
     )
-    standards.run_question_coverage(ctx, cfg, "{}")
+    cards.run_research_card_materialization_op(ctx, full_cfg)
     assert recorded[0][1] is False
     assert "failure rate 2/10 (20.0% > 10.0%)" in recorded[0][2]
 
-    # <=10% failure rate stays green.
+    # 4. <=10% failure rate -> green verdict
     recorded.clear()
     monkeypatch.setattr(
-        mod,
+        cards,
         "materialize_head_research_cards",
         lambda *_a, **_k: {"written": 19, "model_glm": 19, "failed": 1, "skipped_existing": 0},
     )
-    standards.run_question_coverage(ctx, cfg, "{}")
+    cards.run_research_card_materialization_op(ctx, full_cfg)
     assert recorded[0][1] is True
+
+    # 5. Single-card manual trigger does NOT overwrite nightly research_cards verdict
+    recorded.clear()
+    monkeypatch.setattr(
+        cards,
+        "materialize_single_research_card",
+        lambda *_a, **_k: {"written": 1, "model_glm": 1, "failed": 0, "skipped_existing": 0},
+    )
+    single_cfg = cards.CardMaterializationConfig(executed_at=cutoff_iso, card_kind="company", subject_key="NVDA")
+    cards.run_research_card_materialization_op(ctx, single_cfg)
+    assert recorded == []
+
+    # 6. Formal Dagster schedule emits full-head RunRequest per scheduled universe
+    sched = cards._build_research_cards_schedule("staging")
+    tick = datetime(2026, 11, 30, 4, 30, tzinfo=UTC)
+    reqs = list(sched.evaluate_tick(dg.build_schedule_context(scheduled_execution_time=tick)).run_requests)
+    assert reqs
+    assert all(
+        req.run_config["ops"]["run_research_card_materialization_op"]["config"]["subject_key"] == "*" for req in reqs
+    )
+
+
+def test_strategy_summary_pagination_verify_card_html_and_build_card_prompt(monkeypatch: Any) -> None:
+    """STRATEGY_SUMMARY paginates to poster capacity while preserving strategy_context and ticker in build_card_prompt (#2056)."""
+    import json
+
+    from truealpha_runtime.research_cards import StrategyContext, build_card_prompt, verify_card_html
+
+    cutoff = datetime(2026, 9, 30, 0, 0, tzinfo=UTC)
+    subjects = tuple(
+        CardSubject(
+            subject_id=f"issuer:{i}",
+            display_name=f"T{i} · Company {i}",
+            ticker=f"T{i}",
+            rank=i + 1,
+            availability=AvailabilityStatus.AVAILABLE,
+            claim_class=ClaimClass.RESEARCH_HYPOTHESIS,
+            metrics=(),
+        )
+        for i in range(10)
+    )
+    raw_summary = mod.ResearchCard(
+        card_kind=CardKind.STRATEGY_SUMMARY,
+        title="Large Model Value Strategy Summary",
+        cutoff_at=cutoff,
+        generated_from_report_id="report:summary",
+        research_risk_note="Research output only.",
+        source_attribution="TrueAlpha",
+        subjects=subjects,
+        strategy_context=StrategyContext(
+            strategy_id="large_model_value_v0",
+            definition_version="1.1.0",
+            valuation_basis="price_to_gross_profit",
+            selection_count=5,
+            total_universe_count=10,
+            selected_count=5,
+            ranked_beyond_selection_count=2,
+            rejected_above_band_count=1,
+            excluded_count=2,
+        ),
+    )
+    prompt = build_card_prompt(raw_summary)
+    prompt_payload = json.loads(prompt.split("INPUT_RESEARCH_CARD_JSON:\n", 1)[1])
+    assert prompt_payload["strategy_context"]["total_universe_count"] == 10
+    assert prompt_payload["subjects"][0]["ticker"] == "T0"
+
+    captured_cards: list[mod.ResearchCard] = []
+    monkeypatch.setattr(mod, "MartResearchReadRepository", lambda **_k: object())
+    monkeypatch.setattr(
+        mod,
+        "build_research_report",
+        lambda _r, _repo, **_k: SimpleNamespace(report_id="report:summary", cutoff_at=cutoff, subjects=(), sections=()),
+    )
+    monkeypatch.setattr(mod, "build_card", lambda _rep, _kind: raw_summary)
+    monkeypatch.setattr(mod, "build_strategy_context_from_report", lambda _r, **_k: raw_summary.strategy_context)
+    monkeypatch.setattr(mod, "enrich_card_metadata", lambda card, _r, **_k: card)
+    monkeypatch.setattr(
+        mod,
+        "_materialize_card_list",
+        lambda _conn, items, **_k: (
+            captured_cards.extend(c for _, _, c in items)
+            or {"written": len(items), "model_glm": len(items), "failed": 0, "skipped_existing": 0}
+        ),
+    )
+
+    out = mod.materialize_single_research_card(
+        SimpleNamespace(),  # type: ignore[arg-type]
+        run_id="capture-run:" + "e" * 64,
+        cutoff=cutoff,
+        card_kind=CardKind.STRATEGY_SUMMARY,
+        subject_key="theme:large_model_value",
+    )
+    assert out["written"] == 1
+    assert len(captured_cards) == 1
+    bounded = captured_cards[0]
+    assert len(bounded.subjects) == 4
+    assert bounded.strategy_context is not None and bounded.strategy_context.selected_count == 5
+
+    ok_html = (
+        "<!DOCTYPE html><html><body style='width:1080px;height:1440px'>"
+        f"<p>{cutoff.date().isoformat()}</p>"
+        + "".join(f"<span>{s.display_name}</span>" for s in bounded.subjects)
+        + "</body></html>"
+    )
+    ok, violations = verify_card_html(bounded, ok_html)
+    assert ok is True, violations
 
 
 def test_materialize_single_research_card_default_coverage_and_sensor_dispatch(monkeypatch: Any) -> None:

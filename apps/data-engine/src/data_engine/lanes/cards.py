@@ -1,21 +1,31 @@
-"""On-demand Xiaohongshu card materialization lane (#44)."""
+"""On-demand & scheduled Xiaohongshu card materialization lane (#44, #2056)."""
 
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
 import dagster as dg
+from truealpha_contracts.environment_contract import load_environment_contract
 from truealpha_contracts.universes import id_prefix_like
 from truealpha_runtime.research_cards import CardKind
 
 from data_engine import db
+from data_engine.config import settings
 from data_engine.datahub.research_card_artifacts import (
+    fallback_existing_count,
     materialize_head_research_cards,
     materialize_single_research_card,
 )
+from data_engine.environment_universes import contract_schedule_status, scheduled_universe_names
 from data_engine.external_op import external_op
-from data_engine.quality.nightly_verdicts import tick_from_config
+from data_engine.quality.nightly_verdicts import tick_from_config, verdict
+from data_engine.run_launcher import UNIVERSE_TAG
 
 CARD_MATERIALIZATION_JOB_NAME = "research_card_materialization_pipeline"
+RESEARCH_CARDS_VERDICT = "research_cards"
+NIGHTLY_VERDICTS: tuple[str, ...] = (RESEARCH_CARDS_VERDICT,)
+RESEARCH_CARDS_CRON = load_environment_contract().lane_cron("research_cards_schedule")
+XHS_CARD_FAILURE_RATE_CEILING = 0.10
 
 
 class CardMaterializationConfig(dg.Config):
@@ -49,10 +59,11 @@ def _resolve_head_for_cards(connection: Any, *, universe: str, run_id: str | Non
     row = connection.execute(
         "select h.run_id, coalesce(c.cutoff, h.advanced_at) "
         "from mart.served_head h "
+        "join mart.served_artifact sa on sa.artifact_key = h.artifact_key "
         "left join raw.capture_runs r on r.run_id = h.run_id "
         "left join raw.capture_campaigns c on c.campaign_id = r.campaign_id "
         "where h.run_id is not null "
-        "and not starts_with(h.universe_id, 'universe:canary-') "
+        "and sa.served_to = 'consumers' "
         "and (%s::text is null or h.universe_id like %s) "
         "order by h.advanced_at desc nulls last, h.sequence desc nulls last "
         "limit 1",
@@ -70,10 +81,23 @@ def run_research_card_materialization_op(
 ) -> dict[str, int]:
     fallback_cutoff = tick_from_config(config.executed_at)
     clean_subject = (config.subject_key or "").strip() or "theme:large_model_value"
-    with db.connect() as connection:
+    verdict_cm = (
+        verdict(
+            RESEARCH_CARDS_VERDICT,
+            registered=NIGHTLY_VERDICTS,
+            run_id=context.run_id,
+            tick=fallback_cutoff,
+        )
+        if clean_subject == "*"
+        else nullcontext(None)
+    )
+    with verdict_cm as outcome, db.connect() as connection:
         resolved = _resolve_head_for_cards(connection, universe=config.universe, run_id=config.run_id)
         if resolved is None:
             context.log.warning("research_card_materialization: no governed served head found")
+            if outcome is not None:
+                outcome.pending = True
+                outcome.summary = "no governed served head"
             return {"written": 0, "model_glm": 0, "failed": 0, "skipped_existing": 0}
         target_run_id, target_cutoff = resolved
         effective_cutoff = target_cutoff or fallback_cutoff
@@ -85,6 +109,29 @@ def run_research_card_materialization_op(
                 universe=config.universe,
                 convention=config.convention,
             )
+            fallback_cards = int(fallback_existing_count(connection, run_id=target_run_id) or 0)
+            connection.commit()
+            if outcome is not None:
+                w = int(counts.get("written", 0))
+                m = int(counts.get("model_glm", 0))
+                s = int(counts.get("skipped_existing", 0))
+                f = int(counts.get("failed", 0))
+                attempted = w + f
+                fallback_note = f", legacy_fallback={fallback_cards}" if fallback_cards > 0 else ""
+                if f > 0 and w == 0:
+                    outcome.failed = True
+                    outcome.summary = (
+                        f"written=0, model_glm={m}, skipped={s}, failed={f}{fallback_note} for {target_run_id}"
+                    )
+                elif attempted > 0 and (f / attempted) > XHS_CARD_FAILURE_RATE_CEILING:
+                    outcome.failed = True
+                    outcome.summary = (
+                        f"failure rate {f}/{attempted} ({f * 100.0 / attempted:.1f}% > "
+                        f"{XHS_CARD_FAILURE_RATE_CEILING * 100.0:.1f}%), written={w}, model_glm={m}, "
+                        f"skipped={s}{fallback_note}"
+                    )
+                else:
+                    outcome.summary = f"written={w}, model_glm={m}, skipped={s}, failed={f}{fallback_note}"
         else:
             kind = CardKind(config.card_kind)
             counts = materialize_single_research_card(
@@ -96,7 +143,7 @@ def run_research_card_materialization_op(
                 convention=config.convention,
                 universe=config.universe,
             )
-        connection.commit()
+            connection.commit()
     context.log.info(
         "research_card_materialization (%s %s @ %s): %s",
         config.card_kind,
@@ -112,4 +159,47 @@ def research_card_materialization_pipeline_job() -> None:
     run_research_card_materialization_op()
 
 
-defs = dg.Definitions(jobs=[research_card_materialization_pipeline_job])
+def _build_research_cards_schedule(environment: str = settings.environment) -> dg.ScheduleDefinition:
+    @dg.schedule(
+        name="research_cards_schedule",
+        job=research_card_materialization_pipeline_job,
+        cron_schedule=RESEARCH_CARDS_CRON,
+        execution_timezone="UTC",
+        default_status=contract_schedule_status(environment),
+    )
+    def _schedule(context: dg.ScheduleEvaluationContext) -> list[dg.RunRequest]:
+        tick = context.scheduled_execution_time.isoformat()
+        universes = (
+            scheduled_universe_names() if environment == settings.environment else scheduled_universe_names(environment)
+        )
+        return [
+            dg.RunRequest(
+                run_key=f"research-cards:{universe}:{tick}",
+                run_config=dg.RunConfig(
+                    ops={
+                        "run_research_card_materialization_op": CardMaterializationConfig(
+                            executed_at=tick,
+                            subject_key="*",
+                            universe=universe,
+                        )
+                    }
+                ),
+                tags={UNIVERSE_TAG: universe},
+            )
+            for universe in universes
+        ]
+
+    return _schedule
+
+
+research_cards_schedule = _build_research_cards_schedule(settings.environment)
+
+
+def build_definitions(environment: str = settings.environment) -> dg.Definitions:
+    schedule = (
+        research_cards_schedule if environment == settings.environment else _build_research_cards_schedule(environment)
+    )
+    return dg.Definitions(jobs=[research_card_materialization_pipeline_job], schedules=[schedule])
+
+
+defs = build_definitions()
