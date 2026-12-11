@@ -1135,3 +1135,69 @@ def test_oracle_observation_fetch_sql_excludes_failover_and_passes_exact_cutoff(
     assert rev_outcome.result == oracle_outcomes.NOT_COMPARABLE
     assert rev_outcome.reason == oracle_outcomes.NO_ORACLE_VALUE
     assert rev_outcome.period == "2026-02-20"
+
+
+def test_ifrs_full_usd_resolution_and_eur_currency_honesty() -> None:
+    """USD ifrs-full filers resolve GP/Revenue/Assets while EUR 20-F filers report currency=EUR and CURRENCY_MISMATCH (#1606)."""
+    from data_engine.datahub.capture_core.materialization import _price_in_financial_currency
+    from data_engine.datahub.capture_core.sec_financial_adapter import build_bundle
+    from factors.snapshot_inputs import CoreReasonCode, OperatingBranch
+
+    cutoff = date(2026, 4, 1)
+
+    def _eur_fy_fact(val: int, *, end: str, filed: str) -> dict[str, Any]:
+        return {
+            "units": {
+                "EUR": [
+                    {
+                        "val": val,
+                        "start": f"{end[:4]}-01-01",
+                        "end": end,
+                        "filed": filed,
+                        "accn": "000111111126000099",
+                        "form": "20-F",
+                        "fp": "FY",
+                    }
+                ]
+            }
+        }
+
+    tri_facts: dict[str, Any] = {
+        "facts": {
+            "ifrs-full": {
+                "Revenue": _fy_fact(7_500_000_000, end="2025-12-31", filed="2026-03-01"),
+                "CostOfSales": _fy_fact(3_000_000_000, end="2025-12-31", filed="2026-03-01"),
+                "GrossProfit": _fy_fact(4_500_000_000, end="2025-12-31", filed="2026-03-01"),
+                "Assets": _fy_fact(20_000_000_000, end="2025-12-31", filed="2026-03-01"),
+            }
+        }
+    }
+    tri_bundle = build_bundle(tri_facts, cutoff, OperatingBranch.NON_FINANCIAL)
+    assert tri_bundle.currency == "USD"
+    assert tri_bundle.revenue == Decimal("7500000000")
+    assert tri_bundle.gross_profit == Decimal("4500000000")
+    assert tri_bundle.total_assets == Decimal("20000000000")
+
+    asml_facts: dict[str, Any] = {
+        "facts": {
+            "ifrs-full": {
+                "Revenue": _eur_fy_fact(28_000_000_000, end="2025-12-31", filed="2026-02-15"),
+                "CostOfSales": _eur_fy_fact(13_500_000_000, end="2025-12-31", filed="2026-02-15"),
+                "GrossProfit": _eur_fy_fact(14_500_000_000, end="2025-12-31", filed="2026-02-15"),
+                "Assets": _eur_fy_fact(45_000_000_000, end="2025-12-31", filed="2026-02-15"),
+            }
+        }
+    }
+    asml_bundle = build_bundle(asml_facts, cutoff, OperatingBranch.NON_FINANCIAL)
+    assert asml_bundle.currency == "EUR"
+    assert asml_bundle.revenue is None
+    assert asml_bundle.gross_profit is None
+    assert asml_bundle.total_assets is None
+
+    price_val, price_reason = _price_in_financial_currency(
+        "listing:xnas:asml",
+        asml_bundle.currency or "USD",
+        type("Price", (), {"currency": "USD", "close": Decimal("900.0")})(),
+    )
+    assert price_val is None
+    assert price_reason is CoreReasonCode.CURRENCY_MISMATCH
