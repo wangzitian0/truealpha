@@ -28,12 +28,12 @@ EXPECTED_CELL_CHECKS = {
     "ci.pre": ["env_manifests", "contract_conformance", "ruff_lint", "mypy"],
     "ci.post": ["env_manifests", "contract_conformance", "ruff_lint", "mypy"],
     "preview.operation": ["smoke"],
-    "preview.post": ["walk_tree"],
+    "preview.post": ["health", "walk_tree"],
     "staging.operation": ["smoke"],
-    "staging.post": ["walk_tree"],
+    "staging.post": ["health", "walk_tree"],
     "prod.operation": ["smoke"],
-    "prod.post": ["prod_surface"],
-    "scheduled_audit": ["nightly_verdicts"],
+    "prod.post": ["health", "prod_surface"],
+    "scheduled_audit": ["health", "nightly_verdicts"],
 }
 
 
@@ -112,7 +112,7 @@ def test_runtime_hooks_manifest_refuses_schema_2_and_shell_chains() -> None:
     with_chain["checks"][0]["argv"] = ["sh", "-c", "first && second"]
     assert _chained_checks(RuntimeHooksManifest.model_validate(with_chain)) == [with_chain["checks"][0]["id"]]
 
-    with_empty_checks = {**raw, "checks": []}
+    with_empty_checks = {**raw, "inherit": None, "checks": []}
     with pytest.raises(ValueError, match="at least one check"):
         RuntimeHooksManifest.model_validate(with_empty_checks)
 

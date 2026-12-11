@@ -9,7 +9,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import yaml
-from infra2_sdk.config import EnvironmentManifest
 
 CONFORMANCE_SCRIPTS: tuple[str, ...] = (
     "common/contracts/conformance/export_environment_contract.py",
@@ -110,7 +109,7 @@ def run_diff_lint(repo: Path, *, base: str = "origin/main") -> int:
 
 
 def run_env_manifests(repo: Path) -> int:
-    """Validate service env manifests, web manifest offline, and runtime-hooks schema."""
+    """Validate service env manifests, web manifest, and runtime-hooks schema via SDK doctor."""
     ok = True
     ok &= _run(
         "env manifest: data-engine",
@@ -142,18 +141,27 @@ def run_env_manifests(repo: Path) -> int:
         ],
         cwd=repo,
     )
-    web_manifest = repo / "apps" / "app-web" / "required-env.manifest.json"
-    errs = EnvironmentManifest.from_file(web_manifest).validate_offline()
-    if errs:
-        print(f"  FAIL  env manifest: app-web ({errs})")
-        ok = False
-    else:
-        print("  ok    env manifest: app-web")
-    ok &= _run(
-        "runtime-hooks manifest",
-        [sys.executable, "-m", "infra2_sdk.delivery", "check-hooks", "runtime-hooks.manifest.json"],
-        cwd=repo,
-    )
+    for label, manifest_rel in (
+        ("data-engine", "apps/data-engine/required-env.generated.json"),
+        ("llm-service", "apps/llm-service/required-env.generated.json"),
+        ("app-web", "apps/app-web/required-env.manifest.json"),
+    ):
+        ok &= _run(
+            f"delivery doctor: {label}",
+            [
+                sys.executable,
+                "-m",
+                "infra2_sdk.delivery",
+                "doctor",
+                "--cwd",
+                ".",
+                "--env-manifest",
+                manifest_rel,
+                "--hooks-manifest",
+                "runtime-hooks.manifest.json",
+            ],
+            cwd=repo,
+        )
     return 0 if ok else 1
 
 

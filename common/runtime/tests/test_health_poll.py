@@ -114,9 +114,10 @@ def test_delivery_poll_cli_sends_non_urllib_user_agent_and_checks_version() -> N
 def test_runtime_hooks_manifest_smoke_and_cells() -> None:
     manifest = RuntimeHooksManifest.from_file(_REPO_ROOT / "runtime-hooks.manifest.json")
     by_id = {row.id: row for row in manifest.checks}
-    assert "health" not in by_id
     assert by_id["smoke"].resolve_cells() == ("preview.operation", "staging.operation", "prod.operation")
+    assert by_id["health"].resolve_cells() == ("preview.post", "staging.post", "prod.post", "scheduled_audit")
     assert by_id["nightly_verdicts"].resolve_cells() == ("scheduled_audit",)
     assert "infra2_sdk.delivery poll" in " ".join(by_id["smoke"].argv)
+    assert "infra2_sdk.delivery poll" in " ".join(by_id["health"].argv)
     assert "truealpha_tools.nightly_verdicts" in " ".join(by_id["nightly_verdicts"].argv)
     assert by_id["nightly_verdicts"].bootstrap == ""
