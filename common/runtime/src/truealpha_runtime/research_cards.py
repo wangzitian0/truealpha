@@ -307,10 +307,14 @@ def build_card_prompt(card: ResearchCard) -> str:
         "cutoff_date": card.cutoff_at.date().isoformat(),
         "research_risk_note": card.research_risk_note,
         "source_attribution": card.source_attribution,
+        "strategy_context": card.strategy_context.model_dump(mode="json")
+        if card.strategy_context is not None
+        else None,
         "subjects": [
             {
                 "subject_id": s.subject_id,
                 "display_name": s.display_name,
+                "ticker": s.ticker,
                 "rank": s.rank,
                 "availability": s.availability.value,
                 "claim_class": s.claim_class.value,

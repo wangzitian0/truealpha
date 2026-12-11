@@ -194,19 +194,36 @@ def _materialize_card_list(
     }
 
 
-def fallback_existing_count(connection: Connection[Any]) -> int:
-    """Count legacy deterministic_fallback artifacts still residing in `mart.research_card_artifacts`."""
+def fallback_existing_count(connection: Connection[Any], *, run_id: str | None = None) -> int:
+    """Count legacy deterministic_fallback artifacts still residing in active consumer `mart.served_head`."""
     if not hasattr(connection, "execute"):
         return 0
     try:
         row = connection.execute(
-            "select count(*)::int from mart.research_card_artifacts where render_mode = 'deterministic_fallback'"
+            """
+            select count(*)::int
+            from mart.research_card_artifacts a
+            join mart.served_head h on h.run_id = a.run_id
+            join mart.served_artifact sa on sa.artifact_key = h.artifact_key
+            where a.render_mode = 'deterministic_fallback'
+              and h.run_id is not null
+              and sa.served_to = 'consumers'
+              and (%s::text is null or a.run_id = %s)
+            """,
+            (run_id, run_id),
         ).fetchone()
     except Exception:  # noqa: BLE001
         return 0
     if row is None:
         return 0
     return int(row[0] if isinstance(row, tuple) else row.get("count", 0))
+
+
+def _first_card_page(card: ResearchCard) -> ResearchCard:
+    if card.card_kind not in (CardKind.RANKING, CardKind.STRATEGY_SUMMARY):
+        return card
+    pages = paginate_card_series(card)
+    return pages[0] if pages else card
 
 
 def _single_card_report_spec(
@@ -278,10 +295,7 @@ def materialize_single_research_card(
         else None
     )
     card = enrich_card_metadata(card, report, strategy_context=strategy_ctx)
-    if card_kind is CardKind.RANKING:
-        pages = paginate_card_series(card)
-        if pages:
-            card = pages[0]
+    card = _first_card_page(card)
     return _materialize_card_list(
         connection,
         [(run_id, effective_subject, card)],
@@ -326,14 +340,13 @@ def materialize_head_research_cards(
     ranking_card = build_card(ranking_report, CardKind.RANKING)
     ranking_ctx = build_strategy_context_from_report(ranking_report, strategy_id=strategy_id)
     ranking_card = enrich_card_metadata(ranking_card, ranking_report, strategy_context=ranking_ctx)
-    ranking_pages = paginate_card_series(ranking_card)
-    if ranking_pages:
-        ranking_card = ranking_pages[0]
+    ranking_card = _first_card_page(ranking_card)
     cards_to_generate.append((run_id, "theme:large_model_value", ranking_card))
 
     if include_strategy_summary:
         summary_card = build_card(ranking_report, CardKind.STRATEGY_SUMMARY)
         summary_card = enrich_card_metadata(summary_card, ranking_report, strategy_context=ranking_ctx)
+        summary_card = _first_card_page(summary_card)
         cards_to_generate.append((run_id, "theme:large_model_value", summary_card))
 
     top_subject_ids = [s.subject_id for s in ranking_report.subjects[:max_entities] if s.subject_id]
@@ -371,7 +384,8 @@ def materialize_head_research_cards(
             select f.run_id
             from mart.fund_virtual_company f
             join mart.served_head h on h.run_id = f.run_id
-            where h.run_id is not null and not starts_with(h.universe_id, 'universe:canary-')
+            join mart.served_artifact sa on sa.artifact_key = h.artifact_key
+            where h.run_id is not null and sa.served_to = 'consumers'
             order by f.cutoff desc nulls last, h.advanced_at desc nulls last, h.sequence desc nulls last, f.run_id desc
             limit 1
             """

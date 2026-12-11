@@ -7,6 +7,7 @@
     "job_run_health": {"cadence_hours": 24, "job": "job_run_health_check", "kind": "critical"},
     "topt_baseline": {"cadence_hours": 24, "job": "topt_baseline_check", "kind": "critical"},
     "report_surface_proof": {"cadence_hours": 24, "job": "output_invariants_check", "kind": "critical"},
+    "research_cards": {"cadence_hours": 24, "job": "research_card_materialization_pipeline", "kind": "fact"},
     "nightly_backtest": {"cadence_hours": 72, "job": "nightly_backtest_pipeline", "kind": "fact"},
     "macro_freshness": {"cadence_hours": 24, "job": "macro_data_refresh_pipeline", "kind": "critical"}
   },
