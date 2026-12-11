@@ -22,6 +22,7 @@ from llm_service.services._mart import (
     RANKING_PANEL_INPUT_KEYS,
     DecisionProvenanceDto,
     EntityDisplayItem,
+    HeadFreshnessMixin,
     StrategyDecisionItemDto,
     WidePanelCellDto,
     load_entity_display_items_from_cursor,
@@ -40,18 +41,13 @@ from llm_service.services._mart import (
 _EXCLUSION_LABELS = EXCLUSION_LABELS
 
 
-class RankingsResponse(BaseModel):
+class RankingsResponse(HeadFreshnessMixin):
     available: bool = True
     reason: str | None = None
     strategy_id: str = DASHBOARD_STRATEGY_ID
     strategy_run_id: str | None = None
-    governed: bool = False
-    head_age_hours: float | None = None
-    head_limit_hours: float | None = None
-    head_freshness: str | None = None
     definition_version: str | None = None
     review_state: str | None = None
-    cutoff_at: str | None = None
     universe: str = "all"
     convention: str = "historical_cagr"
     total: int = 0

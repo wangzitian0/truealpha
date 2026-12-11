@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { formatNumberMagnitude } from "../src/client/format";
 import { StatBox } from "../src/components/entity-stat-card";
+import { PanelNodeTd } from "../src/components/panel-node-cell";
+import { ConfidenceBadge, ReasonCodesPills } from "../src/components/read-state";
 import { TraceInputsTable } from "../src/components/trace-inputs-table";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -53,4 +55,21 @@ const statHtml = renderToStaticMarkup(
 );
 assert(statHtml.includes("break-words") && statHtml.includes("text-sm"), "StatBox must wrap long values cleanly");
 
-console.log("research-ui-issue5: verified formatNumberMagnitude, TraceInputsTable modes, and StatBox wrapping");
+const confHighHtml = renderToStaticMarkup(ConfidenceBadge({ confidence: "0.91" }));
+assert(confHighHtml.includes('data-confidence-band="high"') && confHighHtml.includes("0.91"), "ConfidenceBadge high band");
+const confLowHtml = renderToStaticMarkup(ConfidenceBadge({ confidence: 0.45 }));
+assert(confLowHtml.includes('data-confidence-band="low"') && confLowHtml.includes("0.45"), "ConfidenceBadge low band");
+
+const panelCellHtml = renderToStaticMarkup(
+  PanelNodeTd({
+    node: { node_key: "gross_profit", value: "100", confidence: "0.65", availability: "low_confidence" } as never,
+    formatted: "$100",
+  }),
+);
+assert(panelCellHtml.includes("medium") && panelCellHtml.includes("low_confidence"), "PanelNodeTd renders confidence band and non-available status");
+
+const reasonsHtml = renderToStaticMarkup(ReasonCodesPills({ codes: ["missing_segments"] }));
+assert(reasonsHtml.includes("missing_segments"), "ReasonCodesPills renders non-empty codes");
+assert(renderToStaticMarkup(ReasonCodesPills({ codes: [] })) === "", "ReasonCodesPills hides empty list");
+
+console.log("research-ui-issue5: verified formatNumberMagnitude, TraceInputsTable modes, StatBox, and honesty badges");

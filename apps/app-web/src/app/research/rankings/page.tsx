@@ -7,7 +7,7 @@ import { ClaimCeilingBanner } from "@/components/claim-ceiling";
 import { HeadFreshnessBadge } from "@/components/head-freshness-badge";
 import { PanelNodeTd } from "@/components/panel-node-cell";
 import { ProvenanceCell } from "@/components/provenance-cell";
-import { AvailabilityBadge, ReadStateNotice } from "@/components/read-state";
+import { AvailabilityBadge, ConfidenceBadge, ReadStateNotice } from "@/components/read-state";
 import { ResearchTable } from "@/components/research-table";
 import { UNIVERSES, isHeadScheduledFromContract } from "@/contracts/environmentContract.generated";
 import { universesWithRole } from "@/contracts/universes";
@@ -105,7 +105,7 @@ export default async function RankingsPage({ searchParams }: { searchParams: Pro
                         : "unsourced"}
                 </td>
                 <td className={`${c} tabular-nums`}>{formatCell(row.peg_rank)}</td>
-                <td className={`${c} tabular-nums`}>{formatCell(formatRatio(row.confidence))}</td>
+                <td className={`${c} tabular-nums`}><ConfidenceBadge confidence={row.confidence} /></td>
                 <td className={c}>
                   <AvailabilityBadge status={row.availability ?? "unavailable"} />
                   {row.source_evidence_status && (

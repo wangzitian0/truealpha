@@ -33,6 +33,7 @@ const { default: AdminSettingsPage } = await import("../src/app/admin/settings/p
 const { default: CoveragePage } = await import("../src/app/research/coverage/page");
 const { default: RankingsPage } = await import("../src/app/research/rankings/page");
 const { default: ThemesPage } = await import("../src/app/research/themes/page");
+const { default: HoldingsPage } = await import("../src/app/research/holdings/page");
 const { default: EntityDetailPage } = await import("../src/app/research/entities/[id]/page");
 const { default: BacktestListPage } = await import("../src/app/research/backtest/page");
 const { default: BacktestDetailPage } = await import("../src/app/research/backtest/[id]/page");
@@ -252,6 +253,11 @@ __setApiFetch(async (input) => {
   if (url.includes("/api/v1/entities/themes")) {
     return new Response(
       JSON.stringify({
+        governed: true,
+        head_age_hours: 10.0,
+        head_limit_hours: 48.0,
+        head_freshness: "fresh",
+        cutoff_at: "2026-11-24T00:00:00Z",
         unvisited_count: 7,
         groups: [
           {
@@ -270,9 +276,47 @@ __setApiFetch(async (input) => {
                 consolidated_revenue: "10000000",
                 segments: 2,
                 confidence: "0.90",
+                reason_codes: ["verified_segments"],
                 period_end: "2026-09-30",
                 availability_status: "low_confidence",
                 source_evidence_status: "verified",
+              },
+            ],
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }
+  if (url.includes("/api/v1/entities/holdings")) {
+    return new Response(
+      JSON.stringify({
+        governed: true,
+        head_age_hours: 12.0,
+        head_limit_hours: 72.0,
+        head_freshness: "fresh",
+        cutoff_at: "2026-09-30",
+        funds: [
+          {
+            fund_id: "etf:QQQ",
+            fund_name: "Invesco QQQ",
+            report_period: "2026-09-30",
+            run_id: RUN_ID,
+            valued_weight_pct: "10.00",
+            resolved_weight_pct: "10.00",
+            total_weight_pct: "10.00",
+            confidence: "0.78",
+            availability_status: "low_confidence",
+            source_evidence_status: "degraded",
+            reason_codes: ["partial_holdings_valuation"],
+            lines: [
+              {
+                holding_name: "Apple Inc.",
+                ticker: "AAPL",
+                weight_pct: "10.00",
+                valuation_gap: "0.15",
+                tier: "high",
+                availability: "available",
               },
             ],
           },
@@ -554,6 +598,15 @@ try {
   assertCleanHtml(themesHtml, "ThemesPage");
   assert(themesHtml.includes("Unvisited theme rows (no segment partition):"), "ThemesPage renders unvisited_count");
   assert(themesHtml.includes(">verified<"), "ThemesPage renders source_evidence_status");
+  assert(themesHtml.includes("data-head-freshness=\"fresh\""), "ThemesPage renders HeadFreshnessBadge");
+  assert(themesHtml.includes('data-confidence-band="high"'), "ThemesPage renders ConfidenceBadge");
+  assert(themesHtml.includes("verified_segments"), "ThemesPage renders reason_codes");
+
+  const holdingsHtml = renderToStaticMarkup(await HoldingsPage());
+  assertCleanHtml(holdingsHtml, "HoldingsPage");
+  assert(holdingsHtml.includes("data-head-freshness=\"fresh\""), "HoldingsPage renders HeadFreshnessBadge");
+  assert(holdingsHtml.includes('data-confidence-band="medium"'), "HoldingsPage renders ConfidenceBadge");
+  assert(holdingsHtml.includes("partial_holdings_valuation"), "HoldingsPage renders reason_codes");
 
   const entityHtml = renderToStaticMarkup(
     await EntityDetailPage({ params: Promise.resolve({ id: ISSUER_ID }), searchParams: Promise.resolve({}) }),

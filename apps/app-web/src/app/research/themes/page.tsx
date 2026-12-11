@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { api } from "@/client/api";
-import { formatCell, formatPercentFromFraction, formatRatio, formatShortSha } from "@/client/format";
+import { formatCell, formatPercentFromFraction, formatShortSha } from "@/client/format";
 import { classifiedShare } from "@/client/strategy";
+import { HeadFreshnessBadge } from "@/components/head-freshness-badge";
+import { AvailabilityBadge, ConfidenceBadge, ReadStateNotice, ReasonCodesPills } from "@/components/read-state";
 import { ResearchTable } from "@/components/research-table";
 import { loadAuthed } from "../../_load";
-import { ReadStateNotice } from "@/components/read-state";
 
 export const dynamic = "force-dynamic";
 
@@ -28,9 +29,20 @@ export default async function ThemesPage(
 
   return (
     <section aria-labelledby="themes-heading" className="space-y-8">
-      <div>
-        <h1 id="themes-heading" className="text-2xl font-bold tracking-tight">Theme purity</h1>
-        <p className="mt-2 text-sm text-gray-400">Revenue share per theme over consolidated revenue from <code className="mx-1 rounded bg-card px-1">mart.issuer_theme_purity</code>.</p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 id="themes-heading" className="text-2xl font-bold tracking-tight">Theme purity</h1>
+          <p className="mt-2 text-sm text-gray-400">Revenue share per theme over consolidated revenue from <code className="mx-1 rounded bg-card px-1">mart.issuer_theme_purity</code>.</p>
+        </div>
+        {data && (
+          <HeadFreshnessBadge
+            ageHours={data.head_age_hours}
+            limitHours={data.head_limit_hours}
+            freshness={data.head_freshness}
+            cutoffAt={data.cutoff_at}
+            governed={data.governed}
+          />
+        )}
       </div>
       {error && <ReadStateNotice state={{ kind: "error", message: error }} />}
       {unvisitedCount > 0 && (
@@ -68,14 +80,15 @@ export default async function ThemesPage(
                   <td className="px-4 py-3 tabular-nums">{millions(row.consolidated_revenue)}</td>
                   <td className="px-4 py-3 tabular-nums">{formatCell(row.segments)}</td>
                   <td className="px-4 py-3">{row.period_end}</td>
-                  <td className="px-4 py-3 tabular-nums">{formatCell(formatRatio(row.confidence))}</td>
+                  <td className="px-4 py-3 tabular-nums"><ConfidenceBadge confidence={row.confidence} /></td>
                   <td className="px-4 py-3 text-xs">
-                    <div>{row.availability_status}</div>
+                    <AvailabilityBadge status={row.availability_status} />
                     {row.source_evidence_status && (
-                      <div className="font-mono text-[10px] text-gray-500">
+                      <div className="mt-1 font-mono text-[10px] text-gray-500">
                         {row.source_evidence_status}
                       </div>
                     )}
+                    <ReasonCodesPills codes={row.reason_codes} />
                   </td>
                 </tr>
               ))}
