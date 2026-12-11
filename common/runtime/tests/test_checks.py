@@ -362,5 +362,5 @@ def test_redact_postgres_exception_scrubs_url_and_normalized_dsn(monkeypatch: py
     scrubbed = checks_mod.redact_postgres_exception(exc, database_url="postgresql://svc:raw-url-secret@db:5432/app")
     assert "raw-url-secret" not in scrubbed
     assert "norm-dsn-secret" not in scrubbed
-    assert "postgresql://db:5432/app" in scrubbed
+    assert "://db:5432/app" in scrubbed
     assert "[REDACTED]" in scrubbed

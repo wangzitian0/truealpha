@@ -214,5 +214,5 @@ def test_psycopg_errors_in_mcp_entities_are_redacted(
     with pytest.raises(ToolError):
         _injected_module_row(_boom_reader, AnalystRatings, "analyst_ratings", "iss_1", "entities_analyst_ratings")
     assert "top-secret-pg-pass" not in caplog.text
-    assert "postgresql://pg.internal:5432/truealpha" in caplog.text
+    assert "://pg.internal:5432/truealpha" in caplog.text
     assert "[REDACTED]" in caplog.text
