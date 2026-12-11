@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import { getBackendBaseUrl } from "../src/client/api";
 import { resolveBackendOrigin } from "../src/backend-origin";
 
@@ -26,6 +28,11 @@ try {
 } finally {
   if (saved === undefined) delete process.env.LLM_SERVICE_URL;
   else process.env.LLM_SERVICE_URL = saved;
+}
+
+const mwSrc = fs.readFileSync(fileURLToPath(new URL("../src/middleware.ts", import.meta.url)), "utf-8");
+if (!mwSrc.includes('"/api/v1/:path*"') || !mwSrc.includes('"/api/health"')) {
+  throw new Error(`middleware matcher must cover /api/v1/:path* and /api/health, got:\n${mwSrc}`);
 }
 
 console.log("backend-origin-env passed");

@@ -3,7 +3,7 @@ from typing import Any
 from infra2_sdk.config import RuntimeEnvKey
 from pydantic import Field, SecretStr
 from truealpha_runtime import RuntimeSettings, database_url_field
-from truealpha_runtime.config import _schema_field
+from truealpha_runtime.config import DEPLOYED_TIERS, _schema_field
 
 
 class Settings(RuntimeSettings):
@@ -19,7 +19,12 @@ class Settings(RuntimeSettings):
     """
 
     # The deployment injects the hash of the configuration it rendered (infra2_sdk shared env).
-    configuration_sha256: str = _schema_field("", "release", validation_alias=RuntimeEnvKey.CONFIGURATION_SHA256.value)
+    configuration_sha256: str = _schema_field(
+        "",
+        "release",
+        required_in=DEPLOYED_TIERS,
+        validation_alias=RuntimeEnvKey.CONFIGURATION_SHA256.value,
+    )
     database_url: str = database_url_field()
     app_service_db_password: SecretStr = Field(
         default=SecretStr(""),
@@ -38,7 +43,12 @@ class Settings(RuntimeSettings):
     secret_key: SecretStr = Field(
         default=SecretStr(""),
         description="HS256 session signing key",
-        json_schema_extra={"sensitive": True, "empty_ok": True, "group": "auth"},
+        json_schema_extra={
+            "sensitive": True,
+            "empty_ok": True,
+            "required_in": [tier.value for tier in DEPLOYED_TIERS],
+            "group": "auth",
+        },
     )
     access_token_expire_minutes: int = Field(
         default=60 * 24 * 7,
@@ -61,7 +71,11 @@ class Settings(RuntimeSettings):
     mcp_bearer_token: SecretStr | None = Field(
         default=None,
         description="Bearer token that every request to the MCP route must present",
-        json_schema_extra={"empty_ok": True, "group": "mcp"},
+        json_schema_extra={
+            "empty_ok": True,
+            "required_in": [tier.value for tier in DEPLOYED_TIERS],
+            "group": "mcp",
+        },
     )
     mcp_readonly_token: SecretStr | None = Field(
         default=None,

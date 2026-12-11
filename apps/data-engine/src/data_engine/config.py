@@ -3,6 +3,7 @@ from typing import Literal
 from infra2_sdk.config import RuntimeEnvKey
 from truealpha_contracts.common import CaptureEnvironment
 from truealpha_runtime import RuntimeSettings, database_url_field
+from truealpha_runtime.config import DEPLOYED_TIERS
 from truealpha_runtime.config import _schema_field as _f
 
 LLM_API_KEY_ENV = "LLM_API_KEY"
@@ -23,16 +24,22 @@ class Settings(RuntimeSettings):
         return CaptureEnvironment(self.environment_tier.value)
 
     # Active release_id contract shared with infra2 20.data_engine.
-    release_id: str = _f("", "release")
-    image_digest: str = _f("", "release")
-    configuration_sha256: str = _f("", "release", validation_alias=RuntimeEnvKey.CONFIGURATION_SHA256.value)
+    release_id: str = _f("", "release", required_in=DEPLOYED_TIERS)
+    image_digest: str = _f("", "release", required_in=DEPLOYED_TIERS)
+    configuration_sha256: str = _f(
+        "",
+        "release",
+        required_in=DEPLOYED_TIERS,
+        validation_alias=RuntimeEnvKey.CONFIGURATION_SHA256.value,
+    )
     capture_approved_by: str = _f(
         "",
         "release",
+        required_in=DEPLOYED_TIERS,
         validation_alias="CAPTURE_APPROVED_BY",
     )
     database_url: str = database_url_field()
-    sec_user_agent: str = _f("", "sec")
+    sec_user_agent: str = _f("", "sec", required_in=DEPLOYED_TIERS)
     moomoo_opend_host: str = _f("", "moomoo", empty_ok=True)
     moomoo_opend_port: int = _f(0, "moomoo")
     moomoo_kline_origin_enabled: bool = _f(False, "moomoo")

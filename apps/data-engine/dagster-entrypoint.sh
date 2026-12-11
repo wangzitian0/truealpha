@@ -15,21 +15,19 @@ case "$DATABASE_URL" in
     *)    export DAGSTER_POSTGRES_URL="${DATABASE_URL}?options=-csearch_path%3Ddagster" ;;
 esac
 
-# Boot validation (#1210). Refuse to start when the process lacks a deployed-required variable
-# or any variable marked required in the manifest. Checks names only and never prints values.
+# Boot validation (#1210). Refuse to start when a deployed-required or manifest-required
+# variable is missing or blank. Checks names only and never prints values.
 python -c "
-from infra2_sdk.config import EnvironmentField, EnvironmentManifest, assert_env
-DEPLOYED_REQUIRED = frozenset({
-    'ENVIRONMENT', 'GIT_COMMIT_SHA', 'DATABASE_URL', 'S3_ENDPOINT', 'S3_ACCESS_KEY', 'S3_SECRET_KEY',
-    'RELEASE_ID', 'IMAGE_DIGEST', 'CONFIGURATION_SHA256', 'CAPTURE_APPROVED_BY', 'SEC_USER_AGENT',
-})
-m = EnvironmentManifest.from_file('apps/data-engine/required-env.generated.json')
-m = m.model_copy(update={'fields': tuple(
-    EnvironmentField.model_validate({**f.model_dump(), 'required': True, 'empty_ok': False, 'has_default': False})
-    if f.env in DEPLOYED_REQUIRED else f
-    for f in m.fields
-)})
-assert_env(m)
+import os
+from infra2_sdk.config import EnvironmentTier, assert_env, resolve_tier
+raw = (os.environ.get('ENVIRONMENT') or '').strip()
+try:
+    tier = resolve_tier(raw) if raw else EnvironmentTier.PRODUCTION
+except ValueError:
+    tier = EnvironmentTier.PRODUCTION
+if tier in {EnvironmentTier.LOCAL_DEV, EnvironmentTier.LOCAL_TEST, EnvironmentTier.GITHUB_CI}:
+    tier = EnvironmentTier.PRODUCTION
+assert_env('apps/data-engine/required-env.generated.json', tier=tier)
 "
 
 exec "$@"

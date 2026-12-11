@@ -16,23 +16,10 @@
       ],
       "writes": false,
       "accepts_scale": false,
-      "timeout_seconds": 10,
-      "cells": {
-        "remove": {
-          "local.post": {
-            "reason": "Diff lint inspects local uncommitted changes before push only.",
-            "issue": "wangzitian0/truealpha#2041"
-          },
-          "ci.pre": {
-            "reason": "Full ruff_lint checks the entire repo on CI without requiring base git ref fetch.",
-            "issue": "wangzitian0/truealpha#2041"
-          },
-          "ci.post": {
-            "reason": "Diff lint runs before push in local.pre.",
-            "issue": "wangzitian0/truealpha#2041"
-          }
-        }
-      }
+      "timeout_seconds": 6,
+      "cells": [
+        "local.pre"
+      ]
     },
     {
       "id": "env_manifests",
@@ -47,7 +34,11 @@
       ],
       "writes": false,
       "accepts_scale": false,
-      "timeout_seconds": 10
+      "timeout_seconds": 6,
+      "cells": [
+        "local.pre",
+        "ci.pre"
+      ]
     },
     {
       "id": "contract_conformance",
@@ -62,7 +53,29 @@
       ],
       "writes": false,
       "accepts_scale": false,
-      "timeout_seconds": 10
+      "timeout_seconds": 6,
+      "cells": [
+        "local.pre",
+        "ci.pre"
+      ]
+    },
+    {
+      "id": "web_typecheck",
+      "argv": [
+        ".venv/bin/python",
+        "-m",
+        "truealpha_tools.code_checks",
+        "web-typecheck"
+      ],
+      "needs": [
+        "code"
+      ],
+      "writes": false,
+      "accepts_scale": false,
+      "timeout_seconds": 12,
+      "cells": [
+        "local.pre"
+      ]
     },
     {
       "id": "ruff_lint",
@@ -79,14 +92,9 @@
       "writes": false,
       "accepts_scale": false,
       "timeout_seconds": 30,
-      "cells": {
-        "remove": {
-          "local.pre": {
-            "reason": "local.pre runs diff_lint to stay within its 30s budget.",
-            "issue": "wangzitian0/truealpha#2041"
-          }
-        }
-      }
+      "cells": [
+        "ci.pre"
+      ]
     },
     {
       "id": "mypy",
@@ -99,14 +107,9 @@
       "writes": false,
       "accepts_scale": false,
       "timeout_seconds": 120,
-      "cells": {
-        "remove": {
-          "local.pre": {
-            "reason": "Whole-repo mypy exceeds the 30s local.pre budget and runs in ci.pre.",
-            "issue": "wangzitian0/truealpha#2041"
-          }
-        }
-      }
+      "cells": [
+        "ci.pre"
+      ]
     },
     {
       "id": "walk_tree",
@@ -127,18 +130,10 @@
         "TA_MEMBER_EMAIL",
         "TA_PASSWORD"
       ],
-      "cells": {
-        "remove": {
-          "prod.post": {
-            "reason": "Warming and walking the surface logs in with Staging test accounts; production runs the health check only.",
-            "issue": "wangzitian0/truealpha#1745"
-          },
-          "scheduled_audit": {
-            "reason": "Warming and walking the surface logs in with Staging test accounts; production runs the health check only.",
-            "issue": "wangzitian0/truealpha#1745"
-          }
-        }
-      }
+      "cells": [
+        "preview.post",
+        "staging.post"
+      ]
     },
     {
       "id": "nightly_verdicts",
@@ -157,22 +152,9 @@
         "APP_URL"
       ],
       "checkout_lineage": true,
-      "cells": {
-        "remove": {
-          "preview.post": {
-            "reason": "The nightly verdict audit runs on the schedule only.",
-            "issue": "wangzitian0/truealpha#1745"
-          },
-          "staging.post": {
-            "reason": "The nightly verdict audit runs on the schedule only.",
-            "issue": "wangzitian0/truealpha#1745"
-          },
-          "prod.post": {
-            "reason": "The nightly verdict audit runs on the schedule only.",
-            "issue": "wangzitian0/truealpha#1745"
-          }
-        }
-      }
+      "cells": [
+        "scheduled_audit"
+      ]
     },
     {
       "id": "prod_surface",
@@ -190,18 +172,13 @@
       "required_env": [
         "APP_URL"
       ],
-      "cells": {
-        "remove": {
-          "preview.post": {
-            "reason": "Preview verifies the web surface with walk_tree.",
-            "issue": "wangzitian0/infra2#1877"
-          },
-          "scheduled_audit": {
-            "reason": "The nightly audit already reads /api/health in nightly_verdicts.",
-            "issue": "wangzitian0/infra2#1877"
-          }
-        }
-      }
+      "optional_env": [
+        "MCP_BEARER_TOKEN"
+      ],
+      "cells": [
+        "staging.post",
+        "prod.post"
+      ]
     }
   ]
 }

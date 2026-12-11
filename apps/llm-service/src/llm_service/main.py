@@ -11,7 +11,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
-from infra2_sdk.config import EnvironmentField, EnvironmentManifest, assert_env
+from infra2_sdk.config import EnvironmentManifest, assert_env
 from infra2_sdk.service import init_service, serve
 from infra2_sdk.telemetry import redact
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -44,19 +44,6 @@ HEAD_ENVIRONMENTS_SQL = "select 1 from mart.served_head_environments limit 1"
 _SYSTEM_PROBES: dict[str, str] = {
     "/health": "system_health",
 }
-_DEPLOYED_REQUIRED_ENVS = frozenset(
-    {
-        "ENVIRONMENT",
-        "GIT_COMMIT_SHA",
-        "CONFIGURATION_SHA256",
-        "DATABASE_URL",
-        "SECRET_KEY",
-        "S3_ENDPOINT",
-        "S3_ACCESS_KEY",
-        "S3_SECRET_KEY",
-        "MCP_BEARER_TOKEN",
-    }
-)
 
 
 class _McpRuntime:
@@ -87,21 +74,7 @@ _mcp_runtime = _McpRuntime()
 
 
 def refuse_to_boot_on_a_missing_environment() -> None:
-    manifest = EnvironmentManifest.from_file(ENV_MANIFEST_PATH)
-    if settings.is_deployed:
-        manifest = manifest.model_copy(
-            update={
-                "fields": tuple(
-                    EnvironmentField.model_validate(
-                        {**f.model_dump(), "required": True, "empty_ok": False, "has_default": False}
-                    )
-                    if f.env in _DEPLOYED_REQUIRED_ENVS
-                    else f
-                    for f in manifest.fields
-                )
-            }
-        )
-    assert_env(manifest)
+    assert_env(ENV_MANIFEST_PATH, tier=settings.environment_tier)
 
 
 @asynccontextmanager

@@ -23,10 +23,8 @@ def _chained_checks(hooks: object) -> list[str]:
 
 
 EXPECTED_CELL_CHECKS = {
-    "local.pre": ["diff_lint", "env_manifests", "contract_conformance"],
-    "local.post": ["env_manifests", "contract_conformance", "ruff_lint", "mypy"],
+    "local.pre": ["diff_lint", "env_manifests", "contract_conformance", "web_typecheck"],
     "ci.pre": ["env_manifests", "contract_conformance", "ruff_lint", "mypy"],
-    "ci.post": ["env_manifests", "contract_conformance", "ruff_lint", "mypy"],
     "preview.operation": ["smoke"],
     "preview.post": ["health", "walk_tree"],
     "staging.operation": ["smoke"],
