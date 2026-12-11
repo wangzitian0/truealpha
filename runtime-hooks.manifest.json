@@ -1,6 +1,7 @@
 {
   "schema_version": 3,
   "service": "truealpha/app",
+  "inherit": "sdk",
   "checks": [
     {
       "id": "diff_lint",
@@ -108,21 +109,6 @@
       }
     },
     {
-      "id": "smoke",
-      "argv": [
-        "sh",
-        "-c",
-        "python3 -m infra2_sdk.delivery poll --url \"$APP_URL/api/health\" --expected-version \"$APP_VERSION_REF\" --timeout-seconds 80 --interval-seconds 5"
-      ],
-      "needs": [
-        "code",
-        "running_service"
-      ],
-      "writes": false,
-      "accepts_scale": false,
-      "timeout_seconds": 85
-    },
-    {
       "id": "walk_tree",
       "argv": [
         "sh",
@@ -159,7 +145,7 @@
       "argv": [
         "sh",
         "-c",
-        "PYTHONPATH=common/runtime/src python3 -m truealpha_tools.nightly_verdicts \"$APP_URL/api/health\" --environment \"$ENVIRONMENT\" --repo ."
+        "PYTHONPATH=common/runtime/src python3 -m truealpha_tools.nightly_verdicts \"${APP_URL%/}/api/health\" --environment \"$ENVIRONMENT\" --repo ."
       ],
       "needs": [
         "running_service"
@@ -167,6 +153,9 @@
       "writes": false,
       "accepts_scale": false,
       "timeout_seconds": 600,
+      "required_env": [
+        "APP_URL"
+      ],
       "checkout_lineage": true,
       "cells": {
         "remove": {
@@ -190,7 +179,7 @@
       "argv": [
         "sh",
         "-c",
-        "PYTHONPATH=common/runtime/src python -m truealpha_tools.prod_surface --check-mcp-unauth"
+        "PYTHONPATH=common/runtime/src python3 -m truealpha_tools.prod_surface --check-mcp-unauth"
       ],
       "needs": [
         "running_service"
@@ -198,6 +187,9 @@
       "writes": false,
       "accepts_scale": false,
       "timeout_seconds": 210,
+      "required_env": [
+        "APP_URL"
+      ],
       "cells": {
         "remove": {
           "preview.post": {

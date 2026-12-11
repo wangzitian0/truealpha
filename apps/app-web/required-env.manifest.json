@@ -19,7 +19,7 @@
       "has_default": true,
       "sensitive": false,
       "empty_ok": false,
-      "group": "runtime",
+      "group": "runtime_identity",
       "description": ""
     },
     {
@@ -29,7 +29,7 @@
       "has_default": true,
       "sensitive": false,
       "empty_ok": false,
-      "group": "runtime",
+      "group": "runtime_identity",
       "description": ""
     },
     {
@@ -39,7 +39,7 @@
       "has_default": true,
       "sensitive": false,
       "empty_ok": false,
-      "group": "release",
+      "group": "runtime_identity",
       "description": "Hash of the compiled deploy configuration; the deployment injects it."
     },
     {
@@ -59,7 +59,7 @@
       "has_default": true,
       "sensitive": false,
       "empty_ok": false,
-      "group": "runtime",
+      "group": "runtime_identity",
       "description": ""
     },
     {
@@ -89,7 +89,7 @@
       "has_default": true,
       "sensitive": false,
       "empty_ok": true,
-      "group": "runtime",
+      "group": "runtime_identity",
       "description": "Platform service identifier injected by infra2."
     },
     {
@@ -99,7 +99,7 @@
       "has_default": true,
       "sensitive": false,
       "empty_ok": true,
-      "group": "runtime",
+      "group": "runtime_identity",
       "description": "Deployed service release version injected by infra2."
     },
     {

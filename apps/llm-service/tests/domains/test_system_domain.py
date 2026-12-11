@@ -65,6 +65,8 @@ def test_system_config_uses_app_service_login_and_manifest_matches() -> None:
     mig_extra = Settings.model_fields["migrations_database_url"].json_schema_extra
     assert isinstance(mig_extra, dict)
     assert mig_extra.get("group") == "postgres"
+    assert mig_extra.get("sensitive") is True
+    assert mig_extra.get("empty_ok") is True
 
     manifest = json.loads(
         (Path(__file__).resolve().parents[2] / "required-env.generated.json").read_text(encoding="utf-8")
@@ -72,7 +74,8 @@ def test_system_config_uses_app_service_login_and_manifest_matches() -> None:
     assert manifest["contract_version"] == 3
     fields_by_env = {f["env"]: f for f in manifest["fields"]}
     assert "DATABASE_URL" in fields_by_env
-    assert "MIGRATIONS_DATABASE_URL" in fields_by_env
+    assert fields_by_env["MIGRATIONS_DATABASE_URL"]["sensitive"] is True
+    assert fields_by_env["MIGRATIONS_DATABASE_URL"]["empty_ok"] is True
     assert "BACKUP_MANIFEST_PATH" not in fields_by_env
     assert "RESTORE_REHEARSAL_STATUS_PATH" not in fields_by_env
 
