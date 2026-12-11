@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -110,20 +111,41 @@ def run_diff_lint(repo: Path, *, base: str = "origin/main") -> int:
     return 0 if ok else 1
 
 
+_TRADE_CTX = "|".join(f"Open{prefix}TradeContext" for prefix in ("Sec", "Future", "Crypto", "HK", "US", "CN"))
+_TRADE_OPS = "|".join(
+    f"{verb}_{obj}" for verb, obj in (("place", "order"), ("modify", "order"), ("cancel", "order"), ("unlock", "trade"))
+)
+_NO_TRADE_API_PATTERN = f"{_TRADE_CTX}|(^|[^[:alnum:]_])({_TRADE_OPS})([^[:alnum:]_]|$)"
+_NO_TRADE_API_EXCLUDES: tuple[str, ...] = (
+    ":(exclude)AGENTS.md",
+    ":(exclude)init.md",
+    ":(exclude).github/workflows/security-gate.yml",
+    ":(exclude).pre-commit-config.yaml",
+)
+_WEB_SRC_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
+_PROCESS_ENV_DOT_RE = re.compile(r"\bprocess\.env\.([A-Z][A-Z0-9_]*)\b")
+_PROCESS_ENV_BRACKET_RE = re.compile(r"""\bprocess\.env\[\s*["']([A-Z][A-Z0-9_]*)["']\s*\]""")
+_ENV_ALIAS_RE = re.compile(r"\b(?:const|let|var)\s+env\s*=\s*process\.env\b")
+_ALIAS_ENV_DOT_RE = re.compile(r"\benv\.([A-Z][A-Z0-9_]*)\b")
+_ALIAS_ENV_BRACKET_RE = re.compile(r"""\benv\[\s*["']([A-Z][A-Z0-9_]*)["']\s*\]""")
+
+
 def _check_web_process_env(repo: Path) -> bool:
     """Verify every env key read under apps/app-web/src is declared in required-env.manifest.json."""
     manifest_path = repo / "apps" / "app-web" / "required-env.manifest.json"
     declared = {str(field["env"]) for field in json.loads(manifest_path.read_text(encoding="utf-8")).get("fields", ())}
     missing: list[str] = []
-    pattern = re.compile(r"process\.env\.([A-Z0-9_]+)|env\[([\"'])([A-Z0-9_]+)\2\]")
     src_root = repo / "apps" / "app-web" / "src"
-    for ts_file in sorted(src_root.rglob("*.ts*")):
+    for ts_file in sorted(src_root.rglob("*")):
+        if not ts_file.is_file() or ts_file.suffix not in _WEB_SRC_SUFFIXES:
+            continue
         rel = ts_file.relative_to(repo).as_posix()
         text = ts_file.read_text(encoding="utf-8")
-        for match in pattern.finditer(text):
-            key = match.group(1) or match.group(3)
-            if key not in declared:
-                missing.append(f"{rel}:{key}")
+        refs = set(_PROCESS_ENV_DOT_RE.findall(text)) | set(_PROCESS_ENV_BRACKET_RE.findall(text))
+        if _ENV_ALIAS_RE.search(text):
+            refs |= set(_ALIAS_ENV_DOT_RE.findall(text)) | set(_ALIAS_ENV_BRACKET_RE.findall(text))
+        for key in sorted(refs - declared):
+            missing.append(f"{rel}:{key}")
     if missing:
         print(
             f"  FAIL  app-web process.env missing from required-env.manifest.json: {', '.join(missing)}",
@@ -132,6 +154,25 @@ def _check_web_process_env(repo: Path) -> bool:
         return False
     print("  ok    app-web process.env keys covered by required-env.manifest.json")
     return True
+
+
+def run_no_trade_api(repo: Path) -> int:
+    """Forbid Moomoo trading/order contexts and calls anywhere outside docs/gate exclusions."""
+    proc = subprocess.run(
+        ["git", "grep", "-InE", _NO_TRADE_API_PATTERN, "--", ".", *_NO_TRADE_API_EXCLUDES],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 1:
+        print("  ok    no-trade-api")
+        return 0
+    print("  FAIL  no-trade-api")
+    combined = "\n".join(part for part in (proc.stdout, proc.stderr) if part.strip())
+    for line in combined.splitlines()[:15]:
+        print(f"        {line}")
+    return 1
 
 
 def run_env_manifests(repo: Path) -> int:
@@ -194,7 +235,18 @@ def run_env_manifests(repo: Path) -> int:
 
 def run_web_typecheck(repo: Path) -> int:
     """Run Next.js typegen + TypeScript typecheck in apps/app-web."""
-    ok = _run("web: typecheck", ["bun", "run", "typecheck"], cwd=repo / "apps" / "app-web")
+    web_dir = repo / "apps" / "app-web"
+    bun_bin = shutil.which("bun")
+    if not bun_bin:
+        print("  FAIL  web: typecheck\n        bun executable not found on PATH")
+        return 1
+    if not (web_dir / "node_modules").is_dir():
+        print(
+            "  FAIL  web: typecheck\n"
+            "        apps/app-web/node_modules missing; run 'cd apps/app-web && bun install --frozen-lockfile'"
+        )
+        return 1
+    ok = _run("web: typecheck", [bun_bin, "run", "typecheck"], cwd=web_dir)
     return 0 if ok else 1
 
 
@@ -220,6 +272,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     conf_p = sub.add_parser("contract-conformance", help="Check contract conformance artifacts.")
     conf_p.add_argument("--repo", type=Path, default=Path("."))
 
+    trade_p = sub.add_parser("no-trade-api", help="Forbid Moomoo trading/order contexts and calls.")
+    trade_p.add_argument("--repo", type=Path, default=Path("."))
+
     web_tc = sub.add_parser("web-typecheck", help="Run apps/app-web tsc typecheck.")
     web_tc.add_argument("--repo", type=Path, default=Path("."))
 
@@ -229,6 +284,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_diff_lint(repo, base=args.base)
     if args.command == "env-manifests":
         return run_env_manifests(repo)
+    if args.command == "no-trade-api":
+        return run_no_trade_api(repo)
     if args.command == "web-typecheck":
         return run_web_typecheck(repo)
     return run_contract_conformance(repo)

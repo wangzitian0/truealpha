@@ -876,6 +876,11 @@ def test_init_service_registers_only_health_with_extra(
     assert body["service"] == "truealpha-llm-service"
     assert set(body) == TOP_LEVEL_KEYS
 
+    api_health = client.get("/api/health")
+    assert api_health.status_code == 200
+    assert api_health.json() == body
+    assert "/api/health" not in app.openapi()["paths"]
+
 
 def test_health_caches_checks_for_five_seconds_and_expires_after(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = 0

@@ -23,14 +23,14 @@ def _chained_checks(hooks: object) -> list[str]:
 
 
 EXPECTED_CELL_CHECKS = {
-    "local.pre": ["diff_lint", "env_manifests", "contract_conformance", "web_typecheck"],
-    "ci.pre": ["env_manifests", "contract_conformance", "ruff_lint", "mypy"],
+    "local.pre": ["diff_lint", "no_trade_api", "env_manifests", "contract_conformance", "web_typecheck"],
+    "ci.pre": ["no_trade_api", "env_manifests", "contract_conformance", "ruff_lint", "mypy"],
     "preview.operation": ["smoke"],
     "preview.post": ["health", "walk_tree"],
     "staging.operation": ["smoke"],
-    "staging.post": ["health", "walk_tree", "prod_surface"],
+    "staging.post": ["health", "walk_tree", "prod_surface", "surface"],
     "prod.operation": ["smoke"],
-    "prod.post": ["health", "prod_surface"],
+    "prod.post": ["health", "prod_surface", "surface"],
     "scheduled_audit": ["health", "nightly_verdicts"],
 }
 
@@ -46,6 +46,8 @@ def test_runtime_hooks_manifest_is_schema_3_and_maps_each_check_to_its_cells() -
 
     hooks = _load_hooks()
     assert hooks.schema_version == 3
+    assert len(CELL_POLICIES) == 12
+    assert "local.post" not in CELL_POLICIES and "ci.post" not in CELL_POLICIES
     assert _chained_checks(hooks) == []
     resolved = {cell: [c.id for c in hooks.checks if cell in c.resolve_cells()] for cell in CELL_POLICIES}
     assert {cell: ids for cell, ids in resolved.items() if ids} == EXPECTED_CELL_CHECKS

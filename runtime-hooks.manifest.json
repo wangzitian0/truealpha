@@ -16,9 +16,28 @@
       ],
       "writes": false,
       "accepts_scale": false,
-      "timeout_seconds": 6,
+      "timeout_seconds": 4,
       "cells": [
         "local.pre"
+      ]
+    },
+    {
+      "id": "no_trade_api",
+      "argv": [
+        ".venv/bin/python",
+        "-m",
+        "truealpha_tools.code_checks",
+        "no-trade-api"
+      ],
+      "needs": [
+        "code"
+      ],
+      "writes": false,
+      "accepts_scale": false,
+      "timeout_seconds": 3,
+      "cells": [
+        "local.pre",
+        "ci.pre"
       ]
     },
     {
@@ -34,7 +53,7 @@
       ],
       "writes": false,
       "accepts_scale": false,
-      "timeout_seconds": 6,
+      "timeout_seconds": 8,
       "cells": [
         "local.pre",
         "ci.pre"
@@ -53,7 +72,7 @@
       ],
       "writes": false,
       "accepts_scale": false,
-      "timeout_seconds": 6,
+      "timeout_seconds": 5,
       "cells": [
         "local.pre",
         "ci.pre"
@@ -72,7 +91,7 @@
       ],
       "writes": false,
       "accepts_scale": false,
-      "timeout_seconds": 12,
+      "timeout_seconds": 10,
       "cells": [
         "local.pre"
       ]
@@ -174,6 +193,27 @@
       ],
       "optional_env": [
         "MCP_BEARER_TOKEN"
+      ],
+      "cells": [
+        "staging.post",
+        "prod.post"
+      ]
+    },
+    {
+      "id": "surface",
+      "argv": [
+        "sh",
+        "-c",
+        "set -- --url \"${APP_URL%/}\" --sha-field data_engine_git_sha --check-mcp-unauth --timeout-seconds 45 --interval-seconds 3; case \"${APP_VERSION_REF:-}\" in \"\"|local) ;; *) set -- \"$@\" --expected-version \"$APP_VERSION_REF\" ;; esac; exec python3 -m infra2_sdk.delivery surface \"$@\""
+      ],
+      "needs": [
+        "running_service"
+      ],
+      "writes": false,
+      "accepts_scale": false,
+      "timeout_seconds": 60,
+      "required_env": [
+        "APP_URL"
       ],
       "cells": [
         "staging.post",
