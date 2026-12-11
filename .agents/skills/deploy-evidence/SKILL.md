@@ -15,32 +15,22 @@ description: TrueAlpha Deploy Evidence & Release Proof Guard. Verifies Staging a
 
 ## 2. The Verification Protocol (Step-by-Step)
 
-### Step 1: Release Workflow, Health & Image Digest Check
-Verify that the target release tag (`vX.Y.Z`) and commit SHA are promoted and served on the target environment:
-```bash
-# 1. Verify the infra2 staging reconcile and deploy workflows succeeded on main
-gh run list -R wangzitian0/infra2 --workflow reconcile-iac-inputs.yml --limit 5
-gh run list -R wangzitian0/infra2 --workflow deploy.yml --limit 5
-
-# 2. If running directly on the VPS host via SSH, verify container image digests:
-docker inspect -f '{{.Config.Image}}' truealpha-dagster-code-server-staging
-docker inspect -f '{{.Config.Image}}' truealpha-dagster-daemon-staging
-docker inspect -f '{{.Config.Image}}' truealpha-web-staging
-docker inspect -f '{{.Config.Image}}' truealpha-llm-staging
-```
+### Step 1: Release Workflow, Health & Image Digest Check (L0–L2 SSOT)
+For L0–L2 deployment, workflow, and container image digest verification (`reconcile-iac-inputs.yml`, `deploy.yml`, container image digests), run the shared `infra2/deploy-evidence` skill protocol rather than duplicating host-specific CLI checks here.
+Confirm the target release tag (`vX.Y.Z`) and commit SHA are served in the target environment.
 
 ### Step 2: Dagster & Runtime Liveness Proof
-Confirm live service health (`git_sha` and `governed_pointers` in `/api/health`) and verify daemon container status/PostgreSQL heartbeat (do NOT run `dagster-daemon liveness-check`, which spawns a heavy cold CLI start).
+Confirm live service health (`git_sha`, `data_engine_git_sha`, and non-stale `governed_pointers` in `/api/health`) and verify daemon container status/PostgreSQL heartbeat (do NOT run `dagster-daemon liveness-check`, which spawns a heavy cold CLI start).
 
-### Step 3: Deployed Execution Proof (Reachable Path)
-Verify that the capability was invoked via a deployed path. A deployed path is reachable from the Dagster composition root (`dagster_defs.py`) or a deployed service/App entrypoint:
+### Step 3: Deployed Execution & Authenticated UI Proof
+Verify that the capability was invoked via a deployed path reachable from `dagster_defs.py` or a deployed service/App entrypoint, and inspect the live Staging UI (authenticated via 1Password `/admin`, `/admin/datahub`, `/research/rankings`, `/research/coverage`, `/research/entities/[id]`, `/research/trace?issuer_id=...`) plus SigNoz/OpenPanel telemetry:
 - **For DataHub/Ingestion**: The Dagster job ticked under daemon or sensor, writing to `mart.served_head`.
-- **For Web/API**: An HTTP 200 response with typed data from the live service domain (`truealpha.club` or staging subdomain).
+- **For Web/API**: Authenticated HTTP 200 responses with non-empty data, typed badges/reason pills, and zero `/api/v1/* >= 400` errors on the live domain (`truealpha-staging.truealpha.club` / `truealpha.club`).
 - **For Factors**: Factor outputs materialized into `mart` tables and readable via `mart_readonly`.
 
-### Step 4: Real-Data Row Assertion
+### Step 4: Real-Data Row & Invariant Assertion
 Never use `*_fixture` outputs as completion evidence!
-Query the actual database:
+Query the actual database (`mart.served_head`, `ops.nightly_verdicts`, and `ops.output_invariant_results`):
 ```sql
 -- Assert real served heads and nightly verdicts exist in the live database
 SELECT universe_id, run_id, advanced_at, freshness, availability
