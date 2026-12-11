@@ -32,6 +32,7 @@ from llm_service.services._mart import (
     HeadFreshnessMixin,
     WidePanelCellDto,
     load_entity_display_items_from_cursor,
+    public_display_map,
     resolve_governed_head_run_id,
     served_run_predicate,
 )
@@ -326,7 +327,7 @@ def load_wide_panel_coverage(
         total_decisions=len(decisions),
         decisions=decisions,
         wide_panel=wide_panel,
-        display_map=display_map,
+        display_map=public_display_map(display_map),
         node_values_report=node_report_dict,
     )
 

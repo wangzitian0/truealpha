@@ -28,6 +28,7 @@ from llm_service.services._mart import (
     matches_ranking_universe,
     normalize_peg_convention,
     normalize_ranking_universe,
+    public_display_map,
     resolve_decision_availability,
 )
 from llm_service.services._mart import (
@@ -326,7 +327,7 @@ def get_rankings(
         convention=norm_convention,
         total=len(items),
         rows=items[:limit],
-        display_map=display_map,
+        display_map=public_display_map(display_map),
     )
 
 

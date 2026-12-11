@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -197,6 +198,28 @@ def id_prefix_like_for_role(role: str) -> str:
     return id_prefix_like(universes_with_role(role)[0])  # type: ignore[arg-type]
 
 
+_BARE_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+
+
+def external_issuer_id_for_row(row: dict[str, Any]) -> str:
+    """Resolve an external, non-UUID issuer identity from a `mart.entity_identity` display row."""
+    legacy = str(row.get("legacy_id") or "").strip()
+    if legacy:
+        return legacy
+    cik = str(row.get("cik") or "").strip()
+    if cik:
+        return f"issuer:cik:{cik.zfill(10)}"
+    lei = str(row.get("lei") or "").strip()
+    if lei:
+        return f"issuer:lei:{lei}"
+    return str(row.get("issuer_id") or "").strip()
+
+
+def public_display_map(display_map: dict[str, EntityDisplayItem]) -> dict[str, EntityDisplayItem]:
+    """Strip internal bare-UUID lookup keys before returning `display_map` across API/MCP boundaries."""
+    return {k: v for k, v in display_map.items() if not _BARE_UUID_RE.match(k)}
+
+
 def display_label(issuer_id: str, display_map: dict[str, EntityDisplayItem]) -> str:
     clean = issuer_id.strip()
     if item := display_map.get(issuer_id) or display_map.get(clean) or display_map.get(clean.upper()):
@@ -209,16 +232,17 @@ def load_entity_display_items_from_cursor(cur: Any) -> dict[str, EntityDisplayIt
     cur.execute(ENTITY_DISPLAY_SQL)
     out: dict[str, EntityDisplayItem] = {}
     for row in cur.fetchall():
-        issuer_id = str(row.get("issuer_id") or "").strip()
-        if not issuer_id:
+        raw_issuer_id = str(row.get("issuer_id") or "").strip()
+        if not raw_issuer_id:
             continue
+        public_id = external_issuer_id_for_row(row) or raw_issuer_id
         ticker = str(row.get("ticker") or "").strip()
         display_name = str(row.get("display_name") or "").strip() or None
         if ticker and display_name:
             label = display_name if display_name.startswith(f"{ticker} ·") else f"{ticker} · {display_name}"
         else:
-            label = ticker or display_name or issuer_id
-        item = EntityDisplayItem(issuer_id=issuer_id, ticker=ticker, display_name=display_name, label=label)
+            label = ticker or display_name or public_id
+        item = EntityDisplayItem(issuer_id=public_id, ticker=ticker, display_name=display_name, label=label)
         for idx, key in enumerate(_display_keys_for_row(row)):
             if idx == 0:
                 out[key] = item

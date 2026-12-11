@@ -1505,5 +1505,11 @@ def test_fetch_issuer_display_map_prefers_populated_row_over_nameless_uuid_row()
         cands,
         {"d2efd84f-e4c7-5d78-83c7-73f4e74e3047": "issuer:lei:8I5DZWZKVSZI1NUHU748"},
     )
+    from llm_service.services._mart import public_display_map
+
     assert dmap["issuer:cik:0000019617"].label == "JPM · JPMorgan Chase & Co."
     assert dmap["issuer:lei:8I5DZWZKVSZI1NUHU748"].label == "JPM · JPMorgan Chase & Co."
+    assert dmap["issuer:lei:8I5DZWZKVSZI1NUHU748"].issuer_id == "issuer:lei:8I5DZWZKVSZI1NUHU748"
+    stripped = public_display_map(dmap)
+    assert "d2efd84f-e4c7-5d78-83c7-73f4e74e3047" not in stripped
+    assert "issuer:lei:8I5DZWZKVSZI1NUHU748" in stripped
