@@ -55,6 +55,13 @@ run_monitoring:
   poll_interval_seconds: 120
   max_runtime_seconds: 10800
 
+# Run retries (#2059): re-queue a run whose worker was lost on a container rollout restart,
+# without retrying deterministic op/asset code failures.
+run_retries:
+  enabled: true
+  max_retries: 1
+  retry_on_asset_or_op_failure: false
+
 # Run queue (#1467). The gRPC server and every run process share the memory of the code server
 # container. Dagster admits its own default number of runs when this block is absent, and the
 # default executor started one process per step. Together they exceeded the ceiling of staging:

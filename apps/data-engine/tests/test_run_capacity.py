@@ -276,3 +276,15 @@ def test_an_unknown_run_queue_key_fails_the_instance_config_load(
 
     with pytest.raises(DagsterInvalidConfigError):
         dagster_instance_config(str(tmp_path))
+
+
+def test_dagster_yaml_enables_worker_loss_run_retries() -> None:
+    """dagster.yaml enables automatic retries for lost workers without retrying deterministic op failures (#2059)."""
+    config = yaml.safe_load(DAGSTER_YAML.read_text(encoding="utf-8"))
+    assert config["run_retries"] == {
+        "enabled": True,
+        "max_retries": 1,
+        "retry_on_asset_or_op_failure": False,
+    }
+    loaded, _custom = dagster_instance_config(str(DAGSTER_YAML.parent))
+    assert loaded["run_retries"] == config["run_retries"]

@@ -1,15 +1,18 @@
 """Data-quality checks against environment database (#674, #725, #581)."""
 
 import contextlib
+import inspect
 import io
 import json
 import time
+from collections import deque
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import dagster as dg
 import psycopg
+from dagster._core.launcher import WorkerStatus
 from truealpha_contracts.environment_contract import load_environment_contract
 from truealpha_contracts.universes import key_of_lane, lane_name, record, served_keys, universes_with_role
 
@@ -44,7 +47,7 @@ from data_engine.sources import gateway
 
 OUTPUT_INVARIANTS_JOB_NAME = "output_invariants_check"
 OUTPUT_INVARIANTS_CRON = load_environment_contract().lane_cron("output_invariants_schedule")
-SURFACE_SETTLE_TIMEOUT = timedelta(hours=3)
+SURFACE_SETTLE_TIMEOUT = timedelta(minutes=100)
 SURFACE_SETTLE_POLL_SECONDS = 60.0
 HEAD_REPORTS_GRACE = timedelta(minutes=10)
 
@@ -136,57 +139,181 @@ UNFINISHED_RUN_STATUSES = (
     dg.DagsterRunStatus.STARTED,
     dg.DagsterRunStatus.CANCELING,
 )
+_ORPHAN_CHECK_STATUSES = frozenset({dg.DagsterRunStatus.STARTED, dg.DagsterRunStatus.STARTING})
 IN_FLIGHT_MAX_AGE = timedelta(hours=12)
+ORPHAN_RUN_MAX_AGE = timedelta(hours=3)
+_SETTLED_OUTPUT_INVARIANTS_RUNS: deque[str] = deque(maxlen=64)
 
 
-def runs_in_flight(instance: dg.DagsterInstance, *, now: datetime | None = None) -> dict[str, str]:
-    created_after = (now or datetime.now(UTC)) - IN_FLIGHT_MAX_AGE
+def _normalize_lane(raw: str) -> str:
+    try:
+        return lane_name(key_of_lane(raw))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        return lane_name(raw)
+    except Exception:  # noqa: BLE001
+        return raw
+
+
+def _run_timestamp(record_obj: Any) -> datetime | None:
+    if (start := getattr(record_obj, "start_time", None)) is not None:
+        return datetime.fromtimestamp(float(start), UTC)
+    if (created := getattr(record_obj, "create_timestamp", None)) is not None:
+        return created if created.tzinfo is not None else created.replace(tzinfo=UTC)
+    return None
+
+
+def _is_orphaned_run(
+    instance: dg.DagsterInstance,
+    run: dg.DagsterRun,
+    *,
+    now: datetime,
+    started_at: datetime | None = None,
+) -> bool:
+    if run.status not in _ORPHAN_CHECK_STATUSES:
+        return False
+    if started_at is not None and now - started_at > ORPHAN_RUN_MAX_AGE:
+        return True
+    run_launcher = getattr(instance, "run_launcher", None)
+    if run_launcher is not None and getattr(run_launcher, "supports_check_run_worker_health", False):
+        try:
+            if run_launcher.check_run_worker_health(run).status == WorkerStatus.FAILED:
+                return True
+        except Exception:  # noqa: BLE001
+            return False
+    return False
+
+
+def runs_in_flight(
+    instance: dg.DagsterInstance,
+    *,
+    now: datetime | None = None,
+    universe: str | None = None,
+    exclude_run_id: str | None = None,
+) -> dict[str, str]:
+    check_now = now or datetime.now(UTC)
+    created_after = check_now - IN_FLIGHT_MAX_AGE
     statuses = list(UNFINISHED_RUN_STATUSES)
     served = {lane_name(key) for key in served_keys()}
     ticks = {tick.job_name: tick.lane_name for tick in TICKS if tick.lane_name in served}
+    target_lane = _normalize_lane(universe) if universe else None
     found: dict[str, str] = {}
     for job_name in (*ticks, HEAD_REPORTS_JOB_NAME, STANDARD_BACKFILL_JOB_NAME):
-        for run in instance.get_runs(
-            filters=dg.RunsFilter(job_name=job_name, statuses=statuses, created_after=created_after)
-        ):
-            universe = ticks.get(job_name) or run_universe(run.run_config or {})
-            if universe in served:
+        flt = dg.RunsFilter(job_name=job_name, statuses=statuses, created_after=created_after)
+        items = (
+            [(rec.dagster_run, _run_timestamp(rec)) for rec in instance.get_run_records(filters=flt)]
+            if hasattr(instance, "get_run_records")
+            else [(run, None) for run in instance.get_runs(filters=flt)]
+        )
+        for run, started_at in items:
+            if exclude_run_id and run.run_id == exclude_run_id:
+                continue
+            if _is_orphaned_run(instance, run, now=check_now, started_at=started_at):
+                continue
+            raw_universe = ticks.get(job_name) or run_universe(run.run_config or {})
+            run_lane = _normalize_lane(raw_universe)
+            if target_lane is not None and run_lane != target_lane:
+                continue
+            if run_lane in served:
                 found.setdefault(
-                    universe, f"{job_name} run {run.run_id[:8]} is {run.status.value.lower().replace('_', ' ')}"
+                    run_lane, f"{job_name} run {run.run_id[:8]} is {run.status.value.lower().replace('_', ' ')}"
                 )
     return found
 
 
-def settling(connection: psycopg.Connection, instance: dg.DagsterInstance, *, now: datetime) -> dict[str, str]:
+def settling(
+    connection: psycopg.Connection,
+    instance: dg.DagsterInstance,
+    *,
+    now: datetime,
+    universe: str | None = None,
+    exclude_run_id: str | None = None,
+) -> dict[str, str]:
+    target_lane = _normalize_lane(universe) if universe else None
+    missing_reports = surface_proof.fresh_heads_without_reports(connection, now=now, grace=HEAD_REPORTS_GRACE)
+    if target_lane is not None:
+        missing_reports = {k: v for k, v in missing_reports.items() if k == target_lane}
     return {
-        **surface_proof.fresh_heads_without_reports(connection, now=now, grace=HEAD_REPORTS_GRACE),
-        **runs_in_flight(instance, now=now),
+        **missing_reports,
+        **runs_in_flight(instance, now=now, universe=target_lane, exclude_run_id=exclude_run_id),
     }
 
 
 _sleep = time.sleep
 
 
-def _await_settled(context: dg.OpExecutionContext) -> None:
+def _context_job_name(context: Any) -> str | None:
+    try:
+        name = getattr(context, "job_name", None)
+    except Exception:  # noqa: BLE001 — DirectOpExecutionContext raises DagsterInvalidPropertyError
+        return None
+    return name if isinstance(name, str) else None
+
+
+def _context_run_id(context: Any) -> str | None:
+    try:
+        rid = getattr(context, "run_id", None)
+    except Exception:  # noqa: BLE001
+        return None
+    return rid if isinstance(rid, str) and rid else None
+
+
+def _call_settling(
+    connection: psycopg.Connection,
+    instance: dg.DagsterInstance,
+    *,
+    now: datetime,
+    universe: str | None,
+    exclude_run_id: str | None,
+) -> dict[str, str]:
+    params = inspect.signature(settling).parameters
+    accepts_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if accepts_kw or ("universe" in params and "exclude_run_id" in params):
+        return settling(connection, instance, now=now, universe=universe, exclude_run_id=exclude_run_id)
+    pending = settling(connection, instance, now=now)
+    return {k: v for k, v in pending.items() if k == universe} if universe is not None else pending
+
+
+def _await_settled(context: dg.OpExecutionContext, *, universe: str | None = None) -> None:
+    target_lane = _normalize_lane(universe) if universe else None
+    run_id = _context_run_id(context)
+    job_name = _context_job_name(context)
+    if target_lane is None and job_name == OUTPUT_INVARIANTS_JOB_NAME and run_id is not None:
+        if run_id in _SETTLED_OUTPUT_INVARIANTS_RUNS:
+            context.log.info(f"skipping duplicate settle wait for {job_name} run {run_id[:8]}")
+            return
     deadline = time.monotonic() + SURFACE_SETTLE_TIMEOUT.total_seconds()
-    while True:
-        try:
-            with db.connect() as connection:
-                pending = settling(connection, context.instance, now=datetime.now(UTC))
-        except psycopg.Error as exc:
-            context.log.warning(f"transient database error while waiting to settle ({type(exc).__name__}); retrying")
-            if time.monotonic() >= deadline:
+    try:
+        while True:
+            try:
+                with db.connect() as connection:
+                    pending = _call_settling(
+                        connection,
+                        context.instance,
+                        now=datetime.now(UTC),
+                        universe=target_lane,
+                        exclude_run_id=run_id,
+                    )
+            except psycopg.Error as exc:
+                context.log.warning(
+                    f"transient database error while waiting to settle ({type(exc).__name__}); retrying"
+                )
+                if time.monotonic() >= deadline:
+                    return
+                _sleep(SURFACE_SETTLE_POLL_SECONDS)
+                continue
+            if not pending:
                 return
+            described = "; ".join(f"{u}: {why}" for u, why in sorted(pending.items()))
+            if time.monotonic() >= deadline:
+                context.log.warning(f"still settling after {SURFACE_SETTLE_TIMEOUT}: {described}")
+                return
+            context.log.info(f"waiting for {described}")
             _sleep(SURFACE_SETTLE_POLL_SECONDS)
-            continue
-        if not pending:
-            return
-        described = "; ".join(f"{universe}: {why}" for universe, why in sorted(pending.items()))
-        if time.monotonic() >= deadline:
-            context.log.warning(f"still settling after {SURFACE_SETTLE_TIMEOUT}: {described}")
-            return
-        context.log.info(f"waiting for {described}")
-        _sleep(SURFACE_SETTLE_POLL_SECONDS)
+    finally:
+        if target_lane is None and job_name == OUTPUT_INVARIANTS_JOB_NAME and run_id is not None:
+            _SETTLED_OUTPUT_INVARIANTS_RUNS.append(run_id)
 
 
 NO_SCHEDULED_HEAD = "no scheduled governed head"
@@ -330,7 +457,7 @@ def run_confidence_report(context: dg.OpExecutionContext, config: ConfidenceRepo
     with _op_verdict(
         context, check_name(CONFIDENCE_REPORT_VERDICT, config.universe), tick=tick_from_config(config.executed_at)
     ) as outcome:
-        _await_settled(context)
+        _await_settled(context, universe=_normalize_lane(config.universe))
         with db.connect() as connection:
             stale_heads = stale_served_heads(connection, universe_prefix=record(key_of_lane(config.universe)).id_prefix)
             if stale_heads:
