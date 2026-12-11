@@ -40,6 +40,7 @@ def _get_pool(
                 max_size=8,
                 timeout=effective_timeout,
                 kwargs=kwargs,
+                check=ConnectionPool.check_connection,
                 open=True,
             )
             _POOLS[key] = pool
