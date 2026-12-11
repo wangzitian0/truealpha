@@ -144,6 +144,14 @@ def resolve_governed_head_run_id(cur: Any, universe_like: str) -> tuple[str | No
 
 def resolve_governed_head_meta(cur: Any, *, run_id: str | None = None) -> dict[str, Any]:
     """Resolve consumer-served head governance and freshness fields from `mart.served_head`."""
+    fetchone = getattr(cur, "fetchone", None)
+    if not callable(fetchone):
+        return {
+            "governed": False,
+            "head_age_hours": None,
+            "head_limit_hours": None,
+            "head_freshness": None,
+        }
     row: dict[str, Any] | None = None
     if run_id:
         cur.execute(
@@ -157,7 +165,7 @@ def resolve_governed_head_meta(cur: Any, *, run_id: str | None = None) -> dict[s
             """,
             (run_id,),
         )
-        row = cur.fetchone()
+        row = fetchone()
     if row is None and run_id is None:
         cur.execute(
             """
@@ -169,7 +177,7 @@ def resolve_governed_head_meta(cur: Any, *, run_id: str | None = None) -> dict[s
             limit 1
             """
         )
-        row = cur.fetchone()
+        row = fetchone()
     if not row or not row.get("run_id"):
         return {
             "governed": False,
