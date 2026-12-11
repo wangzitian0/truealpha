@@ -169,6 +169,7 @@ def governed_latest_per_universe_sql(table: str, extra_cols: str = "", payload_e
          (h.run_id is not null and r.run_id = h.run_id) as matches_served_head,
          r.cutoff::text, r.created_at::text, {payload_expr} as payload
   from mart.served_head h
+  join mart.served_artifact sa on sa.artifact_key = h.artifact_key
   left join lateral (
     select r.*
     from {table} r
@@ -178,7 +179,7 @@ def governed_latest_per_universe_sql(table: str, extra_cols: str = "", payload_e
     limit 1
   ) r on true
   where h.factor_id = 'gross_profit_per_employee'
-    and not starts_with(h.universe_id, 'universe:canary-')
+    and sa.served_to = 'consumers'
   order by h.universe_id
 """
 
@@ -193,6 +194,7 @@ CONFIDENCE_REPORT_SQL = """
            (h.run_id is not null and r.run_id = h.run_id) as matches_served_head,
            r.cutoff::text, r.created_at::text, r.payload
     from mart.served_head h
+    join mart.served_artifact sa on sa.artifact_key = h.artifact_key
     left join lateral (
       select r.*
       from mart.datahub_confidence_report r
@@ -202,7 +204,7 @@ CONFIDENCE_REPORT_SQL = """
       limit 1
     ) r on true
     where h.factor_id = 'gross_profit_per_employee'
-      and not starts_with(h.universe_id, 'universe:canary-')
+      and sa.served_to = 'consumers'
     order by h.universe_id
   )
   select universe_id, run_id, report_run_id, served_head_run_id,
@@ -1061,11 +1063,17 @@ def get_ops_overview(*, database_url: str | None = None) -> OpsOverviewResponse:
             cur,
             """
             with ranked as (
-              select universe_id, universe_version, factor_id, target_run_id, advanced_at,
-                     row_number() over (partition by universe_id, target_run_id order by advanced_at desc) as rn
-              from mart.current_pointer
-              where environment = (select environment from mart.environment_identity limit 1)
-                and not starts_with(universe_id, 'universe:canary-')
+              select cp.universe_id, cp.universe_version, cp.factor_id, cp.target_run_id, cp.advanced_at,
+                     row_number() over (partition by cp.universe_id, cp.target_run_id order by cp.advanced_at desc) as rn
+              from mart.current_pointer cp
+              where cp.environment = (select environment from mart.environment_identity limit 1)
+                and exists (
+                  select 1
+                  from mart.served_artifact sa
+                  where sa.served_to = 'consumers'
+                    and sa.universe_like is not null
+                    and cp.universe_id like sa.universe_like
+                )
             )
             select universe_id, universe_version, factor_id, target_run_id as run_id,
                    to_char(advanced_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as advanced_at

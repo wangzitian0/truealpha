@@ -20,7 +20,7 @@ Every endpoint on `apps/llm-service` belongs to exactly one of seven domains:
 
 - Every research/operational MCP tool name MUST equal the corresponding OpenAPI `operation_id` (`library_document_create`, `admin_ops_snapshot`, `admin_datahub_facts`, etc.).
 - Both OpenAPI handlers (`api/v1/<domain>.py`) and MCP tool modules (`mcp/<domain>.py`) call only their matching `llm_service.services.<domain>_service` module.
-- Shared `mart` read helpers live in `llm_service.services._mart`; sibling research domain services (`panel`, `strategy`, `entities`, `library`) keep zero cross-imports (`test_package_import_dag.py`).
+- Shared `mart` read helpers live in `llm_service.services._mart`; sibling research domain services (`panel`, `strategy`, `entities`, `library`) keep zero cross-imports.
 - Frozen HTTP-only allow-list (excluded from MCP tool exposure): `auth` endpoints (`/api/v1/auth/*`), `DELETE /api/v1/library/documents/{document_id}`, `POST /api/v1/admin/head-rollback`, `POST /api/v1/admin/triggers`, `GET /api/v1/admin/settings`, and `/health`.
 
 ## 3. Two-World UI Mapping (`apps/app-web`)

@@ -14,9 +14,8 @@ from truealpha_runtime.issuer_modules_mart import (
 )
 from truealpha_runtime.research_report_mart import POINTER_HEAD_SQL
 
-from llm_service.services._db import with_mart_readonly
+from llm_service.services._db import with_mart_readonly  # noqa: F401 - kept for shared mart callers
 
-SERVED_HEAD_SQL = "select run_id, freshness, availability from mart.served_head"
 DASHBOARD_STRATEGY_ID = "large_model_value_v0"
 
 EXCLUSION_LABELS: dict[str, str] = {
@@ -114,11 +113,12 @@ class StrategyDecisionItemDto(BaseModel):
 
 
 def served_run_predicate(column: str, universe_prefix: str | None = None) -> str:
-    """Require a non-withheld non-canary `mart.served_head` match, failing closed when empty."""
+    """Require a non-withheld consumer `mart.served_head` match, failing closed when empty."""
     prefix_filter = f"starts_with(h.universe_id, '{universe_prefix}') and " if universe_prefix else ""
     return (
         f"{column} in (select h.run_id from mart.served_head h "
-        f"where {prefix_filter}h.run_id is not null and not starts_with(h.universe_id, 'universe:canary-'))"
+        f"join mart.served_artifact sa on sa.artifact_key = h.artifact_key "
+        f"where {prefix_filter}h.run_id is not null and sa.served_to = 'consumers')"
     )
 
 
@@ -168,10 +168,6 @@ def load_entity_display_items_from_cursor(cur: Any) -> dict[str, EntityDisplayIt
         if ticker:
             out.setdefault(ticker.upper(), item)
     return out
-
-
-def load_entity_display_items(*, database_url: str | None = None) -> dict[str, EntityDisplayItem]:
-    return with_mart_readonly(load_entity_display_items_from_cursor, database_url=database_url)
 
 
 def load_wide_panel_from_cursor(cur: Any, node_keys: tuple[str, ...]) -> dict[str, dict[str, WidePanelCellDto]]:

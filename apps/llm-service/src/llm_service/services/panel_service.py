@@ -6,7 +6,7 @@ import hashlib
 from typing import Any
 
 from pydantic import BaseModel, Field
-from truealpha_contracts.environment_contract import EnvironmentContract, UnknownUniverse, load_environment_contract
+from truealpha_contracts.environment_contract import UnknownUniverse, load_environment_contract
 from truealpha_contracts.strategy import ExclusionReason
 from truealpha_contracts.universes import key_of_lane, keys, lane_name
 from truealpha_runtime.access import AccessContext
@@ -27,11 +27,9 @@ from llm_service.services._mart import (
     EXCLUSION_LABELS,
     GPPE_VARIANT_KEYS,
     RANKING_PANEL_INPUT_KEYS,
-    SERVED_HEAD_SQL,
     WIDE_PANEL_INPUT_KEYS,
     EntityDisplayItem,
     WidePanelCellDto,
-    load_entity_display_items,
     load_entity_display_items_from_cursor,
     resolve_governed_head_run_id,
     served_run_predicate,
@@ -47,19 +45,6 @@ from llm_service.services._mart import (
 )
 
 _EXCLUSION_LABELS = EXCLUSION_LABELS
-
-
-def _resolve_head_freshness(
-    contract: EnvironmentContract, raw_freshness: str | None, universe_id: str, environment: str | None
-) -> str:
-    try:
-        if not contract.is_head_scheduled(universe_id, environment):
-            return "manual"
-    except LookupError:
-        pass
-    if raw_freshness in {"fresh", "stale", "manual"}:
-        return raw_freshness
-    return "unknown"
 
 
 class MacroSeriesDto(BaseModel):
@@ -112,12 +97,6 @@ class PanelCoverageResponse(BaseModel):
     wide_panel: dict[str, dict[str, WidePanelCellDto]] = Field(default_factory=dict)
     display_map: dict[str, EntityDisplayItem] = Field(default_factory=dict)
     node_values_report: dict[str, Any] | None = None
-
-
-def _load_wide_panel(
-    node_keys: tuple[str, ...], *, database_url: str | None = None
-) -> dict[str, dict[str, WidePanelCellDto]]:
-    return with_mart_readonly(lambda cur: _load_wide_panel_from_cursor(cur, node_keys), database_url=database_url)
 
 
 def metric_node_values(
@@ -369,15 +348,11 @@ __all__ = [
     "PanelCoverageResponse",
     "POINTER_HEAD_SQL",
     "RANKING_PANEL_INPUT_KEYS",
-    "SERVED_HEAD_SQL",
     "UniverseOverviewResponse",
     "WIDE_PANEL_INPUT_KEYS",
     "WidePanelCellDto",
     "_display_label",
     "_id_prefix_like",
-    "_load_wide_panel",
-    "_resolve_head_freshness",
-    "load_entity_display_items",
     "load_macro_curve",
     "load_universes_panel",
     "load_wide_panel_coverage",

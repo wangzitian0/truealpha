@@ -326,7 +326,8 @@ class MartResearchReadRepository:
           left join mart.entity_identity ei on ei.entity_id::text = f.fund_id
           where f.run_id in (
             select h.run_id from mart.served_head h
-            where h.run_id is not null and not starts_with(h.universe_id, 'universe:canary-')
+            join mart.served_artifact sa on sa.artifact_key = h.artifact_key
+            where h.run_id is not null and sa.served_to = 'consumers'
           )
             and f.cutoff <= %s
             and (

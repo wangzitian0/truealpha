@@ -50,8 +50,9 @@ THEME_LATEST_RUN_SQL = """
     and p.run_id in (
       select h.run_id
       from mart.served_head h
+      join mart.served_artifact sa on sa.artifact_key = h.artifact_key
       where h.run_id is not null
-        and not starts_with(h.universe_id, 'universe:canary-')
+        and sa.served_to = 'consumers'
     )
   group by run_id
   order by max(cutoff) desc
@@ -413,9 +414,10 @@ def _fetch_trace_nodes_from_cursor(cur: Any, candidates: list[str]) -> list[Trac
                coalesce(v.availability_status, 'unavailable') as availability_status, v.reason_codes
         from mart.metric_node_values v
         join mart.served_head h on h.run_id = v.run_id
+        join mart.served_artifact sa on sa.artifact_key = h.artifact_key
         where v.issuer_id = any(%s::text[])
           and h.run_id is not null
-          and not starts_with(h.universe_id, 'universe:canary-')
+          and sa.served_to = 'consumers'
         order by v.node_id, v.period, h.advanced_at desc, v.run_id
       ) one_head_per_node
       order by node_key, period desc
@@ -884,8 +886,9 @@ def get_fund_valuations(*, fund_id: str | None = None, database_url: str | None 
         select sh.run_id,
                max(sh.advanced_at) as advanced_at
         from mart.served_head sh
+        join mart.served_artifact sa on sa.artifact_key = sh.artifact_key
         where sh.run_id is not null
-          and not starts_with(sh.universe_id, 'universe:canary-')
+          and sa.served_to = 'consumers'
         group by sh.run_id
       ), target_runs as materialized (
         select sr.run_id, sr.advanced_at,
