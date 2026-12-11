@@ -191,3 +191,28 @@ def test_data_engine_facts_avoids_staging_and_does_not_swallow_bugs(
     assert savepoints == {"entered": 3, "rolled_back": 1}
     assert any("from mart.served_head" in q for q in executed_sql)
     assert any("from ops.nightly_verdicts" in q for q in executed_sql)
+
+
+def test_psycopg_errors_in_mcp_entities_are_redacted(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    import psycopg
+    from llm_service.mcp import entities as entities_mod
+    from llm_service.mcp.entities import _injected_module_row
+    from mcp.server.fastmcp.exceptions import ToolError
+    from truealpha_runtime.issuer_modules_mart import AnalystRatings
+
+    secret_dsn = "postgresql://app_user:top-secret-pg-pass@pg.internal:5432/truealpha"
+    monkeypatch.setattr(entities_mod.settings, "database_url", secret_dsn)
+
+    def _boom_reader(_issuer_id: str) -> AnalystRatings | None:
+        raise psycopg.OperationalError(f"connection failed to {secret_dsn} detail top-secret-pg-pass")
+
+    caplog.set_level(logging.ERROR)
+    with pytest.raises(ToolError):
+        _injected_module_row(_boom_reader, AnalystRatings, "analyst_ratings", "iss_1", "entities_analyst_ratings")
+    assert "top-secret-pg-pass" not in caplog.text
+    assert "://pg.internal:5432/truealpha" in caplog.text
+    assert "[REDACTED]" in caplog.text
