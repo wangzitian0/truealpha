@@ -29,6 +29,7 @@ from llm_service.services._mart import (
     RANKING_PANEL_INPUT_KEYS,
     WIDE_PANEL_INPUT_KEYS,
     EntityDisplayItem,
+    HeadFreshnessMixin,
     WidePanelCellDto,
     load_entity_display_items_from_cursor,
     resolve_governed_head_run_id,
@@ -81,16 +82,11 @@ class CoverageDecisionDto(BaseModel):
     trace_id: str
 
 
-class PanelCoverageResponse(BaseModel):
+class PanelCoverageResponse(HeadFreshnessMixin):
     available: bool
     reason: str | None = None
     strategy_id: str = "large_model_value_v0"
     strategy_run_id: str | None = None
-    governed: bool = False
-    head_age_hours: float | None = None
-    head_limit_hours: float | None = None
-    head_freshness: str | None = None
-    cutoff_at: str | None = None
     universe: str | None = None
     total_decisions: int = 0
     decisions: list[CoverageDecisionDto] = Field(default_factory=list)

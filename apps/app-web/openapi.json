@@ -3032,6 +3032,55 @@
       },
       "EntityDetailResponse": {
         "properties": {
+          "governed": {
+            "type": "boolean",
+            "title": "Governed",
+            "default": false
+          },
+          "head_age_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Age Hours"
+          },
+          "head_limit_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Limit Hours"
+          },
+          "head_freshness": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Freshness"
+          },
+          "cutoff_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cutoff At"
+          },
           "issuer_id": {
             "type": "string",
             "title": "Issuer Id"
@@ -3247,6 +3296,17 @@
             ],
             "title": "Virtual Gppe"
           },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
           "availability_status": {
             "anyOf": [
               {
@@ -3294,6 +3354,55 @@
       },
       "FundValuationsResponse": {
         "properties": {
+          "governed": {
+            "type": "boolean",
+            "title": "Governed",
+            "default": false
+          },
+          "head_age_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Age Hours"
+          },
+          "head_limit_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Limit Hours"
+          },
+          "head_freshness": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Freshness"
+          },
+          "cutoff_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cutoff At"
+          },
           "funds": {
             "items": {
               "$ref": "#/components/schemas/FundValuationDto"
@@ -4033,37 +4142,6 @@
       },
       "PanelCoverageResponse": {
         "properties": {
-          "available": {
-            "type": "boolean",
-            "title": "Available"
-          },
-          "reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reason"
-          },
-          "strategy_id": {
-            "type": "string",
-            "title": "Strategy Id",
-            "default": "large_model_value_v0"
-          },
-          "strategy_run_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Strategy Run Id"
-          },
           "governed": {
             "type": "boolean",
             "title": "Governed",
@@ -4112,6 +4190,37 @@
               }
             ],
             "title": "Cutoff At"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "strategy_id": {
+            "type": "string",
+            "title": "Strategy Id",
+            "default": "large_model_value_v0"
+          },
+          "strategy_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy Run Id"
           },
           "universe": {
             "anyOf": [
@@ -4183,38 +4292,6 @@
       },
       "RankingsResponse": {
         "properties": {
-          "available": {
-            "type": "boolean",
-            "title": "Available",
-            "default": true
-          },
-          "reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reason"
-          },
-          "strategy_id": {
-            "type": "string",
-            "title": "Strategy Id",
-            "default": "large_model_value_v0"
-          },
-          "strategy_run_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Strategy Run Id"
-          },
           "governed": {
             "type": "boolean",
             "title": "Governed",
@@ -4253,6 +4330,49 @@
             ],
             "title": "Head Freshness"
           },
+          "cutoff_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cutoff At"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available",
+            "default": true
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "strategy_id": {
+            "type": "string",
+            "title": "Strategy Id",
+            "default": "large_model_value_v0"
+          },
+          "strategy_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strategy Run Id"
+          },
           "definition_version": {
             "anyOf": [
               {
@@ -4274,17 +4394,6 @@
               }
             ],
             "title": "Review State"
-          },
-          "cutoff_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cutoff At"
           },
           "universe": {
             "type": "string",
@@ -5146,6 +5255,55 @@
       },
       "ThemesResponse": {
         "properties": {
+          "governed": {
+            "type": "boolean",
+            "title": "Governed",
+            "default": false
+          },
+          "head_age_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Age Hours"
+          },
+          "head_limit_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Limit Hours"
+          },
+          "head_freshness": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Freshness"
+          },
+          "cutoff_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cutoff At"
+          },
           "groups": {
             "items": {
               "$ref": "#/components/schemas/ThemePurityGroupDto"

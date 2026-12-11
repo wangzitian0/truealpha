@@ -4,7 +4,8 @@ import { decodeRouteParam, formatCell, formatNumberMagnitude, formatPercentFromF
 import { PEG_CONVENTION_LABELS, PEG_GROWTH_CONVENTIONS, type PegGrowthConvention, valuationBasisLabel } from "@/client/strategy";
 import { CardExportButton } from "@/components/card-export-button";
 import { StatBox } from "@/components/entity-stat-card";
-import { AvailabilityBadge, ReadStateNotice } from "@/components/read-state";
+import { HeadFreshnessBadge } from "@/components/head-freshness-badge";
+import { AvailabilityBadge, ConfidenceBadge, ReadStateNotice, ReasonCodesPills } from "@/components/read-state";
 import { ResearchTable } from "@/components/research-table";
 import { TraceInputsTable } from "@/components/trace-inputs-table";
 import { loadAuthed } from "../../../_load";
@@ -48,12 +49,23 @@ export default async function EntityDetailPage({
             {PEG_GROWTH_CONVENTIONS.map((c) => <Link key={c} href={`/research/entities/${encodeURIComponent(issuerId)}?convention=${c}`} className={`rounded px-2 py-0.5 border ${c === convention ? "border-sky-500 text-sky-300" : "border-border text-gray-400"}`}>{PEG_CONVENTION_LABELS[c]}</Link>)}
           </div>
         </div>
-        <CardExportButton
-          issuerId={detail?.issuer_id ?? issuerId}
-          cutoff={latest?.cutoff_at}
-          convention={convention}
-          isAdmin={principal?.principalKind === "administrator"}
-        />
+        <div className="flex flex-wrap items-center gap-3">
+          {detail && (
+            <HeadFreshnessBadge
+              ageHours={detail.head_age_hours}
+              limitHours={detail.head_limit_hours}
+              freshness={detail.head_freshness}
+              cutoffAt={detail.cutoff_at}
+              governed={detail.governed}
+            />
+          )}
+          <CardExportButton
+            issuerId={detail?.issuer_id ?? issuerId}
+            cutoff={latest?.cutoff_at}
+            convention={convention}
+            isAdmin={principal?.principalKind === "administrator"}
+          />
+        </div>
       </div>
       {error && <ReadStateNotice state={{ kind: "error", message: error }} />}
       {detail && (
@@ -76,8 +88,9 @@ export default async function EntityDetailPage({
                 </div>
                 <div>
                   <div className="text-gray-400">Market Cap (Conf)</div>
-                  <div className="font-mono text-white">
-                    {formatCell(formatUsdMagnitude(detail.basic_info.market_cap))} ({formatCell(formatRatio(detail.basic_info.market_cap_confidence))})
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-white">
+                    <span>{formatCell(formatUsdMagnitude(detail.basic_info.market_cap))}</span>
+                    <ConfidenceBadge confidence={detail.basic_info.market_cap_confidence} />
                   </div>
                 </div>
                 <div>
@@ -141,8 +154,16 @@ export default async function EntityDetailPage({
                     <td className={td}>{formatCell(formatUsdMagnitude(t.in_theme_revenue as string | number | null | undefined))}</td>
                     <td className={td}>{formatCell(formatUsdMagnitude(t.consolidated_revenue as string | number | null | undefined))}</td>
                     <td className={td}>{formatCell(t.segments as number | string | null | undefined)}</td>
-                    <td className={td}>{formatCell(formatRatio(t.confidence as string | number | null | undefined))}</td>
-                    <td className={td}>{formatCell(t.availability_status as string | null | undefined)}</td>
+                    <td className={td}><ConfidenceBadge confidence={t.confidence as string | number | null | undefined} /></td>
+                    <td className={td}>
+                      <AvailabilityBadge status={String(t.availability_status ?? "unavailable")} />
+                      {typeof t.source_evidence_status === "string" && t.source_evidence_status && (
+                        <div className="mt-1 font-mono text-[10px] text-gray-500">
+                          {t.source_evidence_status}
+                        </div>
+                      )}
+                      <ReasonCodesPills codes={Array.isArray(t.reason_codes) ? (t.reason_codes as string[]) : undefined} />
+                    </td>
                   </tr>
                 ))}
               </ResearchTable>

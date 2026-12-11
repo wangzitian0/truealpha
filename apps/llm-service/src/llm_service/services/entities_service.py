@@ -25,10 +25,12 @@ from llm_service.services._mart import (
     DASHBOARD_STRATEGY_ID,
     EXCLUSION_LABELS,
     EntityDisplayItem,
+    HeadFreshnessMixin,
     StrategyDecisionItemDto,
     load_entity_display_items_from_cursor,
     normalize_peg_convention,
     resolve_decision_availability,
+    resolve_governed_head_meta,
     served_run_predicate,
 )
 from llm_service.services._mart import (
@@ -92,7 +94,9 @@ _COMPANY_DECISION_SQL = f"""
          d.peg::text as peg, d.peg_rank, d.peg_reason_codes,
          d.availability_status,
          d.source_evidence_status,
-         m.confidence, m.reason_codes
+         m.confidence, m.reason_codes,
+         sh.head_age_hours, sh.head_limit_hours, sh.head_freshness,
+         (sh.head_run_id is not null) as head_governed
   from mart.strategy_decisions d
   left join mart.strategy_runs sr on sr.strategy_run_id = d.strategy_run_id
   left join mart.strategy_run_capture scope on scope.strategy_run_id = d.strategy_run_id
@@ -105,6 +109,19 @@ _COMPANY_DECISION_SQL = f"""
     order by m.period desc, m.node_id
     limit 1
   ) m on true
+  left join lateral (
+    select h.run_id as head_run_id,
+           h.age_hours::double precision as head_age_hours,
+           h.limit_hours::double precision as head_limit_hours,
+           h.freshness as head_freshness
+    from mart.served_head h
+    join mart.served_artifact sa on sa.artifact_key = h.artifact_key
+    where h.run_id = scope.capture_run_id
+      and h.run_id is not null
+      and sa.served_to = 'consumers'
+    order by h.advanced_at desc
+    limit 1
+  ) sh on true
   where d.issuer_id = any(%s::text[])
     and {served_run_predicate("scope.capture_run_id")}
   order by d.cutoff_at desc limit 1
@@ -178,7 +195,7 @@ class ThemePurityGroupDto(BaseModel):
     rows: list[ThemePurityRowDto] = Field(default_factory=list)
 
 
-class ThemesResponse(BaseModel):
+class ThemesResponse(HeadFreshnessMixin):
     groups: list[ThemePurityGroupDto] = Field(default_factory=list)
     unvisited_count: int = 0
 
@@ -210,13 +227,14 @@ class FundValuationDto(BaseModel):
     virtual_gross_profit: str | None = None
     virtual_employees: str | None = None
     virtual_gppe: str | None = None
+    confidence: str | None = None
     availability_status: str | None = None
     source_evidence_status: str | None = None
     reason_codes: list[str] = Field(default_factory=list)
     lines: list[ValuedHoldingRowDto] = Field(default_factory=list)
 
 
-class FundValuationsResponse(BaseModel):
+class FundValuationsResponse(HeadFreshnessMixin):
     funds: list[FundValuationDto] = Field(default_factory=list)
 
 
@@ -238,7 +256,7 @@ class IssuerBasicInfoDto(BaseModel):
     as_of_cutoff: str | None = None
 
 
-class EntityDetailResponse(BaseModel):
+class EntityDetailResponse(HeadFreshnessMixin):
     issuer_id: str
     label: str
     basic_info: IssuerBasicInfoDto | None = None
@@ -670,14 +688,15 @@ def _fetch_company_themes_from_cursor(cur: Any, candidates: list[str]) -> list[d
     cur.execute(
         f"""
         select theme_id, theme, theme_share, in_theme_revenue, consolidated_revenue,
-               segments, confidence, availability_status
+               segments, confidence, availability_status, reason_codes, source_evidence_status
         from (
           select distinct on (p.theme_id)
                  p.theme_id, p.theme, p.theme_share::text as theme_share,
                  p.theme_share as raw_share, p.in_theme_revenue::text as in_theme_revenue,
                  p.consolidated_revenue::text as consolidated_revenue, p.segments,
                  p.confidence::text as confidence,
-                 coalesce(p.availability_status, 'unavailable') as availability_status
+                 coalesce(p.availability_status, 'unavailable') as availability_status,
+                 p.reason_codes, p.source_evidence_status
           from mart.issuer_theme_purity p
           where p.issuer_id = any(%s::text[])
             and p.partition_id is not null
@@ -688,7 +707,7 @@ def _fetch_company_themes_from_cursor(cur: Any, candidates: list[str]) -> list[d
         """,
         (candidates,),
     )
-    return [dict(r) for r in cur.fetchall()]
+    return [{**r, "reason_codes": list(r.get("reason_codes") or ())} for r in cur.fetchall()]
 
 
 def _apply_entity_peg_convention(
@@ -750,9 +769,35 @@ def get_entity_detail(
         ar_row = _fetch_module_row_from_cursor(cur, _ANALYST_RATINGS_BY_IDS_SQL, cand)
         supply = SupplyChainExposure.model_validate(sc_row) if sc_row else None
         ratings = AnalystRatings.model_validate(ar_row) if ar_row else None
+        head_governed = bool(decision_row.get("head_governed")) if decision_row else False
+        head_age = (
+            float(decision_row["head_age_hours"])
+            if decision_row and decision_row.get("head_age_hours") is not None
+            else None
+        )
+        head_limit = (
+            float(decision_row["head_limit_hours"])
+            if decision_row and decision_row.get("head_limit_hours") is not None
+            else None
+        )
+        head_fresh = (
+            str(decision_row["head_freshness"])
+            if decision_row and decision_row.get("head_freshness") is not None
+            else None
+        )
+        cutoff_val = (
+            decisions[0].cutoff_at
+            if decisions and decisions[0].cutoff_at
+            else (basic_info.as_of_cutoff if basic_info else None)
+        )
         return EntityDetailResponse(
             issuer_id=issuer_id,
             label=_display_label(issuer_id, display_map),
+            governed=head_governed,
+            head_age_hours=head_age,
+            head_limit_hours=head_limit,
+            head_freshness=head_fresh,
+            cutoff_at=cutoff_val,
             basic_info=basic_info,
             decisions=decisions,
             node_values=node_values,
@@ -858,7 +903,17 @@ def get_themes_overview(
                     period_end=str(r.get("period_end") or ""),
                 )
             )
-        return ThemesResponse(groups=list(groups.values()), unvisited_count=unvisited_count)
+        raw_cutoff = head.get("cutoff")
+        cutoff_str = (
+            raw_cutoff.isoformat() if hasattr(raw_cutoff, "isoformat") else (str(raw_cutoff) if raw_cutoff else None)
+        )
+        head_meta = resolve_governed_head_meta(cur, run_id=run_id)
+        return ThemesResponse(
+            groups=list(groups.values()),
+            unvisited_count=unvisited_count,
+            cutoff_at=cutoff_str,
+            **head_meta,
+        )
 
     return with_mart_readonly(_q, database_url=database_url)
 
@@ -1009,6 +1064,7 @@ def get_fund_valuations(*, fund_id: str | None = None, database_url: str | None 
                     virtual_gross_profit=c.get("virtual_gross_profit"),
                     virtual_employees=c.get("virtual_employees"),
                     virtual_gppe=c.get("virtual_gppe"),
+                    confidence=c.get("confidence"),
                     availability_status=c.get("availability_status"),
                     source_evidence_status=c.get("source_evidence_status"),
                     reason_codes=list(c.get("reason_codes") or ()),
@@ -1044,7 +1100,13 @@ def get_fund_valuations(*, fund_id: str | None = None, database_url: str | None 
                 or (token and fund_aliases.get(f.fund_id, ("", ""))[1] == token)
                 or (token and token in fund_aliases.get(f.fund_id, ("", ""))[0])
             ]
-        return FundValuationsResponse(funds=funds)
+        head_meta = (
+            resolve_governed_head_meta(cur, run_id=run_id)
+            if run_id
+            else {"governed": False, "head_age_hours": None, "head_limit_hours": None, "head_freshness": None}
+        )
+        cutoff_str = max((f.report_period for f in funds if f.report_period), default=None)
+        return FundValuationsResponse(funds=funds, cutoff_at=cutoff_str, **head_meta)
 
     return with_mart_readonly(_q, database_url=database_url)
 

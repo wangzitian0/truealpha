@@ -68,6 +68,14 @@ class WidePanelCellDto(BaseModel):
     availability: str = "unavailable"
 
 
+class HeadFreshnessMixin(BaseModel):
+    governed: bool = False
+    head_age_hours: float | None = None
+    head_limit_hours: float | None = None
+    head_freshness: str | None = None
+    cutoff_at: str | None = None
+
+
 class DecisionProvenanceDto(BaseModel):
     operating_period_end: str | None = None
     revenue_period_end: str | None = None
@@ -132,6 +140,49 @@ def resolve_governed_head_run_id(cur: Any, universe_like: str) -> tuple[str | No
         reason = str(row.get("staleness_reason") or "").strip() or "older_than_30d"
         return None, f"head_unavailable: {reason}"
     return str(row["run_id"]), None
+
+
+def resolve_governed_head_meta(cur: Any, *, run_id: str | None = None) -> dict[str, Any]:
+    """Resolve consumer-served head governance and freshness fields from `mart.served_head`."""
+    row: dict[str, Any] | None = None
+    if run_id:
+        cur.execute(
+            """
+            select h.run_id, h.age_hours, h.limit_hours, h.freshness
+            from mart.served_head h
+            join mart.served_artifact sa on sa.artifact_key = h.artifact_key
+            where h.run_id = %s and sa.served_to = 'consumers'
+            order by h.advanced_at desc
+            limit 1
+            """,
+            (run_id,),
+        )
+        row = cur.fetchone()
+    if row is None and run_id is None:
+        cur.execute(
+            """
+            select h.run_id, h.age_hours, h.limit_hours, h.freshness
+            from mart.served_head h
+            join mart.served_artifact sa on sa.artifact_key = h.artifact_key
+            where h.run_id is not null and sa.served_to = 'consumers'
+            order by h.advanced_at desc
+            limit 1
+            """
+        )
+        row = cur.fetchone()
+    if not row or not row.get("run_id"):
+        return {
+            "governed": False,
+            "head_age_hours": None,
+            "head_limit_hours": None,
+            "head_freshness": None,
+        }
+    return {
+        "governed": True,
+        "head_age_hours": float(row["age_hours"]) if row.get("age_hours") is not None else None,
+        "head_limit_hours": float(row["limit_hours"]) if row.get("limit_hours") is not None else None,
+        "head_freshness": str(row["freshness"]) if row.get("freshness") is not None else None,
+    }
 
 
 def id_prefix_like_for_role(role: str) -> str:
