@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import string
 import sys
 import time
 import urllib.parse
@@ -29,9 +28,7 @@ HTTP_TIMEOUT_SECONDS = 15.0
 WEB_ROUTES = ("/", "/login")
 # After the retry window, /api/health and each web route can use one more HTTP timeout.
 HARD_END_MARGIN_SECONDS = (1 + len(WEB_ROUTES)) * HTTP_TIMEOUT_SECONDS
-_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _HTTP_SCHEMES = ("http", "https")
-MAX_REDIRECT_REPEATS = 4
 MAX_REDIRECTIONS = 10
 
 
@@ -48,20 +45,24 @@ def hard_end_seconds(retry_timeout_seconds: float) -> float:
     return max(0.0, retry_timeout_seconds) + HARD_END_MARGIN_SECONDS
 
 
-def _fetch_one(url: str, timeout: float, *, client: httpx.Client | None = None) -> tuple[int, str, str]:
-    """Send one GET and follow no redirect. Return (status, Location header, body)."""
-    headers = {"Accept": "application/json, text/html", "User-Agent": "truealpha-ops-audit/1.0"}
-    client_cm = (
-        nullcontext(client)
-        if client is not None
-        else create_http_client(follow_redirects=False, timeout=timeout, max_attempts=1)
-    )
-    with client_cm as active:
-        resp = active.get(url, headers=headers, timeout=timeout)
-    return int(resp.status_code), resp.headers.get("location") or "", resp.content.decode("utf-8", errors="replace")
+def _hard_end_request_hook(
+    *,
+    timeout: float,
+    hard_end: float | None,
+    now_fn: Callable[[], float],
+) -> Callable[[httpx.Request], None]:
+    """Enforce scheme safety and clamp each request/redirect hop timeout against ``hard_end``."""
 
+    def _on_request(request: httpx.Request) -> None:
+        scheme = request.url.scheme
+        if scheme not in _HTTP_SCHEMES:
+            raise httpx.UnsupportedProtocol(f"unsupported URL scheme: {scheme!r}")
+        left = timeout if hard_end is None else min(timeout, hard_end - now_fn())
+        if left <= 0:
+            raise httpx.TimeoutException("no time left before the hard end of the check", request=request)
+        request.extensions["timeout"] = httpx.Timeout(left, connect=min(5.0, left)).as_dict()
 
-_ORIG_FETCH_ONE = _fetch_one
+    return _on_request
 
 
 def default_http_get(
@@ -71,42 +72,35 @@ def default_http_get(
     now_fn: Callable[[], float] = time.monotonic,
     client: httpx.Client | None = None,
 ) -> HttpGet:
-    """Return an HTTP GET helper that follows redirects and returns (status, body).
-
-    Each request, a redirect hop included, gets a socket timeout of `timeout` at most and
-    of the time left to `hard_end` at most. `hard_end` is a time of `now_fn`. No request
-    starts at or after `hard_end`. A socket timeout limits the connect and each read, not
-    the full request. A transport error returns (0, reason).
-    """
+    """Return an HTTP GET helper backed by ``infra2_sdk.http.create_http_client``."""
 
     def _get(url: str) -> tuple[int, str]:
         scheme = urllib.parse.urlparse(url).scheme
         if scheme not in _HTTP_SCHEMES:
             raise ValueError(f"unsupported URL scheme: {scheme!r}")
-        visits: dict[str, int] = {}
-        while True:
-            left = timeout if hard_end is None else min(timeout, hard_end - now_fn())
-            if left <= 0:
-                return 0, "no time left before the hard end of the check"
-            try:
-                status, location, body = (
-                    _fetch_one(url, left)
-                    if client is None or _fetch_one is not _ORIG_FETCH_ONE
-                    else _fetch_one(url, left, client=client)
+        left = timeout if hard_end is None else min(timeout, hard_end - now_fn())
+        if left <= 0:
+            return 0, "no time left before the hard end of the check"
+        headers = {"Accept": "application/json, text/html", "User-Agent": "truealpha-ops-audit/1.0"}
+        try:
+            client_cm = (
+                nullcontext(client)
+                if client is not None
+                else create_http_client(
+                    follow_redirects=True,
+                    max_redirects=MAX_REDIRECTIONS,
+                    timeout=left,
+                    max_attempts=1,
+                    event_hooks={
+                        "request": [_hard_end_request_hook(timeout=timeout, hard_end=hard_end, now_fn=now_fn)]
+                    },
                 )
-            except (httpx.HTTPError, OSError) as exc:
-                return 0, redact(str(exc) or type(exc).__name__)
-            if status not in _REDIRECT_STATUSES or not location:
-                break
-            location = urllib.parse.quote(location, encoding="iso-8859-1", safe=string.punctuation)
-            target = urllib.parse.urljoin(url, location)
-            if urllib.parse.urlparse(target).scheme not in _HTTP_SCHEMES:
-                break
-            if visits.get(target, 0) >= MAX_REDIRECT_REPEATS or len(visits) >= MAX_REDIRECTIONS:
-                break
-            visits[target] = visits.get(target, 0) + 1
-            url = target
-        return status, body
+            )
+            with client_cm as active:
+                resp = active.get(url, headers=headers, follow_redirects=True, timeout=left)
+            return int(resp.status_code), resp.content.decode("utf-8", errors="replace")
+        except (httpx.HTTPError, OSError) as exc:
+            return 0, redact(str(exc) or type(exc).__name__)
 
     return _get
 
@@ -147,7 +141,9 @@ def default_http_request(
                 else create_http_client(follow_redirects=False, timeout=left, max_attempts=1)
             )
             with client_cm as active:
-                resp = active.request(method, url, headers=req_headers, content=body, timeout=left)
+                resp = active.request(
+                    method, url, headers=req_headers, content=body, follow_redirects=False, timeout=left
+                )
             return int(resp.status_code), _collect_headers(resp.headers), resp.content.decode("utf-8", errors="replace")
         except (httpx.HTTPError, OSError) as exc:
             return 0, {}, redact(str(exc) or type(exc).__name__)
@@ -237,7 +233,7 @@ def _parse_mcp_json_body(body: str) -> dict[str, object] | None:
     return None
 
 
-def _probe_mcp_initialize(base: str, mcp_token: str, requester: HttpRequest) -> list[str]:
+def _probe_mcp_initialize(base: str, mcp_token: str, requester: HttpRequest, *, check_unauth: bool = True) -> list[str]:
     """Verify /api/mcp/ fails closed without bearer auth and serves initialize + tools/list with a token."""
     mcp_url = f"{base}/api/mcp/"
     init_payload = json.dumps(
@@ -254,10 +250,11 @@ def _probe_mcp_initialize(base: str, mcp_token: str, requester: HttpRequest) -> 
     ).encode("utf-8")
     base_headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 
-    unauth_status, _, unauth_body = requester("POST", mcp_url, base_headers, init_payload)
-    if unauth_status != 401:
-        detail = f" ({unauth_body})" if unauth_status == 0 and unauth_body else ""
-        return [f"{mcp_url} unauthenticated initialize returned HTTP {unauth_status}{detail}, expected 401"]
+    if check_unauth:
+        unauth_status, _, unauth_body = requester("POST", mcp_url, base_headers, init_payload)
+        if unauth_status != 401:
+            detail = f" ({unauth_body})" if unauth_status == 0 and unauth_body else ""
+            return [f"{mcp_url} unauthenticated initialize returned HTTP {unauth_status}{detail}, expected 401"]
 
     if mcp_token:
         auth_headers = {**base_headers, "Authorization": f"Bearer {mcp_token}"}
@@ -402,6 +399,7 @@ def verify_prod_surface(
     mcp_token: str = "",
     check_auth_mcp: bool = False,
     check_mcp_unauth: bool = False,
+    skip_mcp_unauth: bool = False,
     http_request: HttpRequest | None = None,
 ) -> list[str]:
     """Verify /api/health metadata, Next.js SSR / and /login endpoints, and optional auth/MCP seams.
@@ -410,6 +408,8 @@ def verify_prod_surface(
     the hard end (`hard_end_seconds`), and the socket timeout of each request does not go
     past it. An injected `http_get` controls its own time.
     """
+    if check_mcp_unauth and skip_mcp_unauth:
+        raise ValueError("check_mcp_unauth and skip_mcp_unauth are mutually exclusive")
     base = app_url.strip().rstrip("/")
     if not base:
         return ["APP_URL is required"]
@@ -421,7 +421,21 @@ def verify_prod_surface(
     with ExitStack() as stack:
         shared_client = (
             stack.enter_context(
-                create_http_client(follow_redirects=False, timeout=HTTP_TIMEOUT_SECONDS, max_attempts=1)
+                create_http_client(
+                    follow_redirects=False,
+                    max_redirects=MAX_REDIRECTIONS,
+                    timeout=HTTP_TIMEOUT_SECONDS,
+                    max_attempts=1,
+                    event_hooks={
+                        "request": [
+                            _hard_end_request_hook(
+                                timeout=HTTP_TIMEOUT_SECONDS,
+                                hard_end=hard_end,
+                                now_fn=now_fn,
+                            )
+                        ]
+                    },
+                )
             )
             if http_get is None or http_request is None
             else None
@@ -449,16 +463,23 @@ def verify_prod_surface(
             )
 
         email = auth_email.strip()
-        if check_auth_mcp or (email and auth_password):
-            if not email or not auth_password:
-                problems.append("TA_EMAIL and TA_PASSWORD are required when --check-auth-mcp is enabled")
-            else:
+        token = mcp_token.strip()
+        run_auth = bool(email and auth_password)
+        if check_auth_mcp and not run_auth:
+            problems.append("TA_EMAIL and TA_PASSWORD are required when --check-auth-mcp is enabled")
+        else:
+            requester: HttpRequest | None = None
+            if run_auth:
                 requester = http_request or default_http_request(hard_end=hard_end, now_fn=now_fn, client=shared_client)
                 problems.extend(_probe_auth_login(base, email, auth_password, requester))
-                problems.extend(_probe_mcp_initialize(base, mcp_token.strip(), requester))
-        elif check_mcp_unauth:
-            requester = http_request or default_http_request(hard_end=hard_end, now_fn=now_fn, client=shared_client)
-            problems.extend(_probe_mcp_initialize(base, mcp_token.strip(), requester))
+            run_mcp_unauth = (not skip_mcp_unauth) and (run_auth or check_mcp_unauth)
+            if run_mcp_unauth or token:
+                requester = (
+                    requester
+                    or http_request
+                    or default_http_request(hard_end=hard_end, now_fn=now_fn, client=shared_client)
+                )
+                problems.extend(_probe_mcp_initialize(base, token, requester, check_unauth=run_mcp_unauth))
 
     return problems
 
@@ -469,7 +490,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--version-ref", default=os.environ.get("APP_VERSION_REF", ""))
     parser.add_argument("--retry-timeout", type=float, default=DEFAULT_RETRY_TIMEOUT_SECONDS)
     parser.add_argument("--check-auth-mcp", action="store_true")
-    parser.add_argument("--check-mcp-unauth", action="store_true")
+    mcp_group = parser.add_mutually_exclusive_group()
+    mcp_group.add_argument("--check-mcp-unauth", action="store_true")
+    mcp_group.add_argument("--skip-mcp-unauth", action="store_true")
     parser.add_argument("--auth-email", default=os.environ.get("TA_EMAIL", ""))
     parser.add_argument("--auth-password", default=os.environ.get("TA_PASSWORD", ""))
     parser.add_argument("--mcp-token", default=os.environ.get("MCP_BEARER_TOKEN", ""))
@@ -483,6 +506,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         mcp_token=args.mcp_token,
         check_auth_mcp=args.check_auth_mcp,
         check_mcp_unauth=args.check_mcp_unauth,
+        skip_mcp_unauth=args.skip_mcp_unauth,
     )
     if problems:
         for problem in problems:

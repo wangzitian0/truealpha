@@ -8,6 +8,7 @@ from collections.abc import Callable
 from functools import partial
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 
+import httpx
 import pytest
 from truealpha_tools import prod_surface
 from truealpha_tools.prod_surface import default_http_get, main, verify_prod_surface
@@ -141,7 +142,11 @@ def test_prod_surface_fails_closed_on_non_200_web_route(failing_path: str) -> No
     assert any(failing_path in p and "502" in p for p in problems), problems
 
 
-def test_prod_surface_default_urllib_follows_root_redirect_to_login() -> None:
+def test_prod_surface_default_urllib_follows_root_redirect_to_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MCP_BEARER_TOKEN", raising=False)
+    monkeypatch.delenv("TA_EMAIL", raising=False)
+    monkeypatch.delenv("TA_PASSWORD", raising=False)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_: object) -> None:
             return
@@ -178,14 +183,16 @@ def test_prod_surface_default_urllib_follows_root_redirect_to_login() -> None:
     try:
         base = f"http://127.0.0.1:{server.server_port}"
         assert main(["--app-url", base, "--version-ref", "v0.3.8"]) == 0
-        # The getter follows the redirect itself: one request reports it and stops (#1977).
-        assert prod_surface._fetch_one(f"{base}/", 5.0) == (307, "/login", "")
+        assert default_http_get()(f"{base}/") == (200, "<html>Sign in</html>")
     finally:
         server.shutdown()
         server.server_close()
 
 
-def test_prod_surface_sends_audit_user_agent() -> None:
+def test_prod_surface_sends_audit_user_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MCP_BEARER_TOKEN", raising=False)
+    monkeypatch.delenv("TA_EMAIL", raising=False)
+    monkeypatch.delenv("TA_PASSWORD", raising=False)
     seen: list[tuple[str, str]] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -527,11 +534,10 @@ def test_prod_surface_fails_closed_when_mcp_open_or_login_rejected(capsys: pytes
 def test_prod_surface_ends_by_its_hard_end_when_redirect_hops_answer_slowly(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Each hop answers 0.25 s inside the HTTP timeout and `/` redirects twice (#1977).
-
-    With a 15 s HTTP timeout, a 150 s window and no hard end, the run takes 215.75 s.
-    On this fake clock a request ends at its socket timeout at the latest.
-    """
+    """Each hop answers 0.25 s inside the HTTP timeout and `/` redirects twice (#1977)."""
+    monkeypatch.delenv("MCP_BEARER_TOKEN", raising=False)
+    monkeypatch.delenv("TA_EMAIL", raising=False)
+    monkeypatch.delenv("TA_PASSWORD", raising=False)
     base = "https://app.invalid"
     hop_seconds = prod_surface.HTTP_TIMEOUT_SECONDS - 0.25
     clock = [0.0]
@@ -544,18 +550,28 @@ def test_prod_surface_ends_by_its_hard_end_when_redirect_hops_answer_slowly(
         f"{base}/login": (503, "", "starting"),
     }
 
-    def _slow_hop(url: str, timeout: float) -> tuple[int, str, str]:
+    def _handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        timeout_ext = request.extensions.get("timeout") or {}
+        timeout = float(timeout_ext.get("read", prod_surface.HTTP_TIMEOUT_SECONDS))
         requests.append((clock[0], timeout, url))
         if timeout < hop_seconds:
             clock[0] += timeout
-            raise TimeoutError("timed out")
+            raise httpx.ReadTimeout("timed out", request=request)
         clock[0] += hop_seconds
-        return routes[url]
+        status, location, body = routes[url]
+        headers = {"Location": location} if location else {}
+        return httpx.Response(status, headers=headers, text=body)
 
     def _sleep(seconds: float) -> None:
         clock[0] += seconds
 
-    monkeypatch.setattr(prod_surface, "_fetch_one", _slow_hop)
+    orig_create = prod_surface.create_http_client
+    monkeypatch.setattr(
+        prod_surface,
+        "create_http_client",
+        lambda **kwargs: orig_create(transport=httpx.MockTransport(_handler), **kwargs),
+    )
     monkeypatch.setattr(
         prod_surface,
         "verify_prod_surface",
@@ -624,40 +640,55 @@ def test_prod_surface_response_timeout_is_a_failed_probe_that_the_poll_retries()
 
 
 @pytest.mark.parametrize(
-    ("location_of", "permitted_requests"),
+    "location_of",
     [
-        # One target redirects to itself: stops before the 5th redirect to it.
-        (lambda _count: "/same", prod_surface.MAX_REDIRECT_REPEATS + 1),
-        # Each response names a new target: stops before the 11th target.
-        (lambda count: f"/hop{count}", prod_surface.MAX_REDIRECTIONS + 1),
+        lambda _count: "/same",
+        lambda count: f"/hop{count}",
     ],
 )
-def test_prod_surface_getter_stops_a_redirect_loop_by_the_urllib_rule(
-    monkeypatch: pytest.MonkeyPatch, location_of: Callable[[int], str], permitted_requests: int
+def test_prod_surface_getter_stops_a_redirect_loop_at_max_redirects(
+    monkeypatch: pytest.MonkeyPatch, location_of: Callable[[int], str]
 ) -> None:
-    """A server that answers 200 one redirect after the urllib.request limit gets the redirect status (#1977)."""
+    """Exceeded max_redirects fails closed as HTTP 0 without hitting an extra late 200 (#1977)."""
     requested: list[str] = []
+    permitted_requests = prod_surface.MAX_REDIRECTIONS + 1
 
-    def _fetch(url: str, _timeout: float) -> tuple[int, str, str]:
-        requested.append(url)
+    def _handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
         if len(requested) > permitted_requests:
-            return 200, "", "late"
-        return 307, location_of(len(requested)), ""
+            return httpx.Response(200, text="late")
+        return httpx.Response(307, headers={"Location": location_of(len(requested))})
 
-    monkeypatch.setattr(prod_surface, "_fetch_one", _fetch)
-    assert default_http_get()("https://app.invalid/same") == (307, "")
+    orig_create = prod_surface.create_http_client
+    monkeypatch.setattr(
+        prod_surface,
+        "create_http_client",
+        lambda **kwargs: orig_create(transport=httpx.MockTransport(_handler), **kwargs),
+    )
+    status, body = default_http_get()("https://app.invalid/same")
+    assert status == 0 and body
     assert len(requested) == permitted_requests
 
 
 @pytest.mark.parametrize(
     ("status", "followed"), [(301, True), (302, True), (303, True), (307, True), (308, True), (300, False)]
 )
-def test_prod_surface_getter_follows_the_redirect_statuses_that_urllib_follows(
+def test_prod_surface_getter_follows_standard_redirect_statuses(
     monkeypatch: pytest.MonkeyPatch, status: int, followed: bool
 ) -> None:
     base = "https://app.invalid"
     routes = {f"{base}/": (status, "/login", ""), f"{base}/login": (200, "", "ok")}
-    monkeypatch.setattr(prod_surface, "_fetch_one", lambda url, _timeout: routes[url])
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        code, loc, text = routes[str(request.url)]
+        return httpx.Response(code, headers={"Location": loc} if loc else {}, text=text)
+
+    orig_create = prod_surface.create_http_client
+    monkeypatch.setattr(
+        prod_surface,
+        "create_http_client",
+        lambda **kwargs: orig_create(transport=httpx.MockTransport(_handler), **kwargs),
+    )
     assert default_http_get()(f"{base}/") == ((200, "ok") if followed else (status, ""))
 
 
@@ -666,12 +697,18 @@ def test_prod_surface_getter_does_not_request_a_redirect_target_of_another_schem
 ) -> None:
     requested: list[str] = []
 
-    def _fetch(url: str, _timeout: float) -> tuple[int, str, str]:
-        requested.append(url)
-        return 307, "ftp://files.invalid/x", ""
+    def _handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(307, headers={"Location": "ftp://files.invalid/x"})
 
-    monkeypatch.setattr(prod_surface, "_fetch_one", _fetch)
-    assert default_http_get()("https://app.invalid/") == (307, "")
+    orig_create = prod_surface.create_http_client
+    monkeypatch.setattr(
+        prod_surface,
+        "create_http_client",
+        lambda **kwargs: orig_create(transport=httpx.MockTransport(_handler), **kwargs),
+    )
+    status, body = default_http_get()("https://app.invalid/")
+    assert status == 0 and "ftp" in body
     assert requested == ["https://app.invalid/"]
 
 
@@ -784,3 +821,91 @@ def test_prod_surface_check_mcp_unauth_uses_explicit_token_and_fails_on_empty_to
     )
     assert seen == ["initialize", "initialize", "notifications/initialized", "tools/list"]
     assert any("tools/list returned empty or invalid tools payload" in p for p in problems), problems
+
+
+def test_prod_surface_skip_mcp_unauth_still_runs_authenticated_mcp_with_token() -> None:
+    base = "https://truealpha.club"
+    getter = _fake_http(
+        {
+            f"{base}/api/health": (200, _healthy_payload()),
+            f"{base}/": (200, "<html></html>"),
+            f"{base}/login": (200, "<html></html>"),
+        }
+    )
+    seen: list[tuple[str, str]] = []
+
+    def _req(method: str, url: str, headers: dict[str, str], body: bytes | None) -> tuple[int, dict[str, str], str]:
+        if url.endswith("/api/v1/auth/login"):
+            return 200, {}, '{"ok":true,"principal_id":"p1"}'
+        assert method == "POST" and url == f"{base}/api/mcp/"
+        rpc = json.loads((body or b"{}").decode("utf-8"))
+        rpc_method = str(rpc.get("method", ""))
+        authz = headers.get("Authorization", "")
+        seen.append((rpc_method, authz))
+        assert authz == "Bearer tok-only"
+        if rpc_method == "initialize":
+            return 200, {"mcp-session-id": "s-1"}, '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}'
+        if rpc_method == "notifications/initialized":
+            return 202, {}, ""
+        if rpc_method == "tools/list":
+            return 200, {}, '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ok"}]}}'
+        raise AssertionError(f"unexpected {rpc_method}")
+
+    # With TA_* present and skip_mcp_unauth=True, unauth MCP 401 is skipped while auth MCP runs.
+    seen.clear()
+    assert (
+        verify_prod_surface(
+            base,
+            version_ref="v0.3.8",
+            http_get=getter,
+            http_request=_req,
+            auth_email="ops@example.com",
+            auth_password="pw",
+            mcp_token="tok-only",
+            skip_mcp_unauth=True,
+        )
+        == []
+    )
+    assert seen == [
+        ("initialize", "Bearer tok-only"),
+        ("notifications/initialized", "Bearer tok-only"),
+        ("tools/list", "Bearer tok-only"),
+    ]
+
+    # Without TA_* and with skip_mcp_unauth=True + mcp_token, authenticated MCP still runs.
+    seen.clear()
+    assert (
+        verify_prod_surface(
+            base,
+            version_ref="v0.3.8",
+            http_get=getter,
+            http_request=_req,
+            mcp_token="tok-only",
+            skip_mcp_unauth=True,
+        )
+        == []
+    )
+    assert seen == [
+        ("initialize", "Bearer tok-only"),
+        ("notifications/initialized", "Bearer tok-only"),
+        ("tools/list", "Bearer tok-only"),
+    ]
+
+    # With skip_mcp_unauth=True and no token, zero MCP requests are sent.
+    seen.clear()
+    assert (
+        verify_prod_surface(
+            base,
+            version_ref="v0.3.8",
+            http_get=getter,
+            http_request=_req,
+            auth_email="ops@example.com",
+            auth_password="pw",
+            skip_mcp_unauth=True,
+        )
+        == []
+    )
+    assert seen == []
+
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        verify_prod_surface(base, check_mcp_unauth=True, skip_mcp_unauth=True)
