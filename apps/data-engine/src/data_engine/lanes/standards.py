@@ -895,19 +895,20 @@ def standard_backfill_catchup_sensor(context: dg.SensorEvaluationContext):
     if not (universes := scheduled_universe_names()):
         yield dg.SkipReason("the environment contract schedules no universe in this environment")
         return
+    now = datetime.now(UTC)
     with db.connect() as connection:
-        missing = never_backfilled(connection, universes=universes, standards=standards_to_run(""))
+        missing = never_backfilled(connection, universes=universes, standards=standards_to_run(""), cutoff=now)
     if not missing:
         yield dg.SkipReason("every registered standard has completed a backfill over every universe here")
         return
-    executed_at = _utc_now_iso()
+    executed_at = now.replace(microsecond=0).isoformat()
     by_universe: dict[str, list[str]] = {}
     for universe, standard in missing:
         by_universe.setdefault(universe, []).append(standard)
     for universe, standards in by_universe.items():
-        context.log.info("catch-up: %s never backfilled over %s here", ", ".join(standards), universe)
+        context.log.info("catch-up: %s need backfill catch-up over %s", ", ".join(standards), universe)
         yield dg.RunRequest(
-            run_key=f"catchup:{universe}:{'+'.join(sorted(standards))}",
+            run_key=f"catchup:{executed_at[:10]}:{universe}:{'+'.join(sorted(standards))}",
             run_config=backfill_run_config(executed_at, universe, standards[0] if len(standards) == 1 else ""),
             tags={UNIVERSE_TAG: universe},
         )

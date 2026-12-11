@@ -849,6 +849,10 @@
         "class": "pipeline_gap",
         "tracking_issue": "#1851"
       },
+      "no_ixbrl_segment_tags": {
+        "kind": "outcome",
+        "class": "world_absence"
+      },
       "no_observation": {
         "kind": "outcome",
         "class": "pipeline_gap",

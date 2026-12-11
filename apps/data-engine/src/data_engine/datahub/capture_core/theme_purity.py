@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
@@ -17,7 +17,7 @@ from truealpha_contracts.execution import AvailabilityStatus, InputEvidenceStatu
 
 from data_engine.contracts.standards import STANDARDS
 from data_engine.contracts.theme_purity import THEMES, ThemeDefinition
-from data_engine.datahub._helpers import calibrated_confidence_for, has_table, safe_case_id_part
+from data_engine.datahub._helpers import calibrated_confidence_for, has_table, safe_case_id_part, safe_fetchall
 from data_engine.datahub.canonical_issuer import expand_issuer_alias_ids, is_canonical_issuer_id
 from data_engine.datahub.capture_core.status_dimensions import coverage_status_dimensions
 from data_engine.datahub.primary_listing import choose_primary_listings
@@ -70,6 +70,8 @@ NO_DESCRIPTION_EXTRACTOR = RULE_NO_DESCRIPTION
 #: The next run replaces it: the lane fails, and a failed lane makes the head reports recompute (#1816).
 NO_ANSWER = "model_no_answer"
 NO_ANSWER_EXTRACTOR = RULE_MODEL_NO_ANSWER
+NO_SEGMENT_PARTITION = "no_segment_partition"
+NO_IXBRL_SEGMENT_TAGS = "no_ixbrl_segment_tags"
 
 _INSERT_SQL = """
 insert into mart.issuer_theme_purity
@@ -423,6 +425,49 @@ def _resolve_member_tickers(
     return resolved
 
 
+def _visited_refused_ciks(
+    connection: Connection[Any],
+    *,
+    ciks: Sequence[int],
+    cutoff: datetime,
+) -> set[int]:
+    """Identify CIKs that standard backfill visited and refused as untagged (`no_ixbrl_segment_tags`)."""
+    refused: set[int] = set()
+    if ciks and has_table(connection, "staging.model_invocations"):
+        rows = safe_fetchall(
+            connection,
+            "select distinct subject_cik from staging.model_invocations "
+            "where standard = 'segment_revenue' and subject_cik = any(%s) and started_at <= %s",
+            (list(ciks), cutoff),
+        )
+        for row in rows:
+            if row and row[0] is not None:
+                refused.add(int(row[0]))
+    if has_table(connection, "staging.ingestion_health_log"):
+        note_rows = safe_fetchall(
+            connection,
+            "select note from staging.ingestion_health_log "
+            "where source = 'standard-backfill' and metric like 'segment_revenue:%%:backfill:open_cells' "
+            "and logged_at <= %s and note is not null order by logged_at desc, id desc limit 20",
+            (cutoff,),
+        )
+        for row in note_rows:
+            if not row or not row[0]:
+                continue
+            try:
+                payload = json.loads(str(row[0]))
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            for raw_cik in payload.get("refused_ciks") or ():
+                if isinstance(raw_cik, int):
+                    refused.add(raw_cik)
+                elif isinstance(raw_cik, str) and raw_cik.isdigit():
+                    refused.add(int(raw_cik))
+    return refused
+
+
 def materialize_theme_purity(
     connection: Connection[Any],
     *,
@@ -495,7 +540,13 @@ def materialize_theme_purity(
             ),
         )
     all_members = set(_snapshot_member_ids(connection, run_id=run_id)) | set(members.values())
-    for subject_id in sorted(all_members - written_subjects):
+    subject_to_cik = {issuer_id: cik for cik, issuer_id in members.items()}
+    unpartitioned = sorted(all_members - written_subjects)
+    missing_ciks = sorted({subject_to_cik[sid] for sid in unpartitioned if sid in subject_to_cik})
+    refused_ciks = _visited_refused_ciks(connection, ciks=missing_ciks, cutoff=cutoff) if unpartitioned else set()
+    for subject_id in unpartitioned:
+        cik = subject_to_cik.get(subject_id)
+        reason_code = NO_IXBRL_SEGMENT_TAGS if cik is not None and cik in refused_ciks else NO_SEGMENT_PARTITION
         for definition in themes:
             connection.execute(
                 _INSERT_SQL,
@@ -518,7 +569,7 @@ def materialize_theme_purity(
                     None,
                     0,
                     Decimal("0"),
-                    ["no_segment_partition"],
+                    [reason_code],
                     "lane:unvisited:v1",
                     AvailabilityStatus.UNAVAILABLE.value,
                     InputEvidenceStatus.DEGRADED.value,

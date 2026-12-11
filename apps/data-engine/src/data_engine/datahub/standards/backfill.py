@@ -6,7 +6,7 @@ import json
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from importlib import import_module
 from typing import Any, Literal
@@ -14,6 +14,7 @@ from typing import Any, Literal
 from truealpha_contracts.ports import RawObjectStore
 
 from data_engine.contracts.standards import STANDARDS, EvidenceRequirement, MetricStandard
+from data_engine.datahub._helpers import has_table, safe_fetchall
 from data_engine.datahub.standards.filing_extraction import ExtractionOutcome
 from data_engine.datahub.standards.planner import (
     OpenCell,
@@ -52,6 +53,13 @@ class BackfillReport:
         return sum(self.outcomes.get(status, 0) for status in FAILED_STATUSES)
 
     def summary(self) -> dict[str, Any]:
+        refused_ciks = sorted(
+            {
+                int(cell["cik"])
+                for cell in self.cells
+                if cell.get("cik") is not None and cell.get("status") in ("no_candidate", "no_annual_filing")
+            }
+        )
         return {
             "universe": self.universe,
             "standard": self.standard,
@@ -61,6 +69,7 @@ class BackfillReport:
             "open_cells": self.open,
             "open_by_reason": dict(self.open_by_reason),
             "outcomes": dict(self.outcomes),
+            "refused_ciks": refused_ciks,
         }
 
 
@@ -238,13 +247,95 @@ def _persist_summary(connection: Any, report: BackfillReport) -> None:
         )
 
 
-def never_backfilled(connection: Any, *, universes: Sequence[str], standards: Sequence[str]) -> list[tuple[str, str]]:
+def _recent_refused_ciks(
+    connection: Any,
+    *,
+    metric: str,
+    standard: str,
+    cutoff: datetime,
+) -> set[int]:
+    refused: set[int] = set()
+    note_row = connection.execute(
+        "select note from staging.ingestion_health_log "
+        "where source = %s and metric = %s and note is not null "
+        "order by logged_at desc, id desc limit 1",
+        (HEALTH_LOG_SOURCE, metric),
+    ).fetchone()
+    if note_row and note_row[0]:
+        try:
+            payload = json.loads(str(note_row[0]))
+        except (TypeError, ValueError):
+            payload = None
+        if isinstance(payload, dict):
+            for raw_cik in payload.get("refused_ciks") or ():
+                if isinstance(raw_cik, int):
+                    refused.add(raw_cik)
+                elif isinstance(raw_cik, str) and raw_cik.isdigit():
+                    refused.add(int(raw_cik))
+    if standard == "segment_revenue" and has_table(connection, "staging.model_invocations"):
+        inv_rows = safe_fetchall(
+            connection,
+            "select distinct subject_cik from staging.model_invocations "
+            "where standard = 'segment_revenue' and started_at >= %s and started_at <= %s",
+            (cutoff - timedelta(days=30), cutoff),
+        )
+        for row in inv_rows:
+            if row and row[0] is not None:
+                refused.add(int(row[0]))
+    return refused
+
+
+def never_backfilled(
+    connection: Any,
+    *,
+    universes: Sequence[str],
+    standards: Sequence[str],
+    cutoff: datetime | None = None,
+    cooldown: timedelta = timedelta(hours=24),
+) -> list[tuple[str, str]]:
+    """Return `(universe, standard)` pairs that have never backfilled or retain unvisited open cells past cooldown."""
+    now = cutoff.astimezone(UTC) if cutoff is not None else datetime.now(UTC)
     expected = {
         completed_metric(standard, universe): (universe, standard) for universe in universes for standard in standards
     }
+    if not expected:
+        return []
     rows = connection.execute(
-        "select distinct metric from staging.ingestion_health_log where source = %s and metric = any(%s)",
+        "select metric, max(logged_at) from staging.ingestion_health_log "
+        "where source = %s and metric = any(%s) group by metric",
         (HEALTH_LOG_SOURCE, sorted(expected)),
     ).fetchall()
-    done = {str(row[0]) for row in rows}
-    return [pair for metric, pair in expected.items() if metric not in done]
+    last_logged: dict[str, datetime | None] = {}
+    for row in rows:
+        if not row:
+            continue
+        metric_name = str(row[0])
+        logged_at = row[1] if len(row) > 1 and isinstance(row[1], datetime) else None
+        if logged_at is not None and logged_at.tzinfo is None:
+            logged_at = logged_at.replace(tzinfo=UTC)
+        last_logged[metric_name] = logged_at
+
+    pending: list[tuple[str, str]] = []
+    for metric, pair in expected.items():
+        if metric not in last_logged:
+            pending.append(pair)
+            continue
+        logged_at = last_logged[metric]
+        if logged_at is not None and (now - logged_at) < cooldown:
+            continue
+        universe, standard = pair
+        try:
+            resolvable = [
+                issuer for issuer in universe_issuers(connection, universe, cutoff=now) if issuer.cik is not None
+            ]
+            if not resolvable:
+                continue
+            cells = open_cells(connection, resolvable, standard=STANDARDS[standard], cutoff=now)
+        except Exception:  # noqa: BLE001
+            continue
+        if not cells:
+            continue
+        refused_ciks = _recent_refused_ciks(connection, metric=metric, standard=standard, cutoff=now)
+        if any(cell.issuer.cik not in refused_ciks for cell in cells):
+            pending.append(pair)
+    return pending
