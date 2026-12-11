@@ -14,6 +14,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 _ORIG_PSYCOPG_CONNECT = psycopg.connect
+_DEFAULT_POOL_CHECK = ConnectionPool.check_connection
 _POOL_LOCK = threading.Lock()
 _POOLS: dict[tuple[str, bool], ConnectionPool[Any]] = {}
 
@@ -40,7 +41,7 @@ def _get_pool(
                 max_size=8,
                 timeout=effective_timeout,
                 kwargs=kwargs,
-                check=ConnectionPool.check_connection,
+                check=getattr(ConnectionPool, "check_connection", _DEFAULT_POOL_CHECK),
                 open=True,
             )
             _POOLS[key] = pool
