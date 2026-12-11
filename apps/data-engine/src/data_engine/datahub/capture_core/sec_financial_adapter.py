@@ -920,6 +920,41 @@ def _ruleset_currency(ruleset: ConceptMappingRuleset) -> str | None:
     return None if mapping is None else mapping.unit
 
 
+def _detect_non_usd_reporting_currency(
+    facts: Mapping[str, Any], ruleset: ConceptMappingRuleset, cutoff: date
+) -> str | None:
+    """Detect a non-USD ISO reporting currency from revenue/total_assets concepts when USD facts are absent (#1606)."""
+    facts_root = facts.get("facts", {})
+    if not isinstance(facts_root, Mapping):
+        return None
+    currencies: set[str] = set()
+    for field_name in ("revenue", "total_assets"):
+        for item in _declared_concepts(ruleset, field_name):
+            units = facts_root.get(item.taxonomy, {}).get(item.concept, {}).get("units", {})
+            if not isinstance(units, Mapping):
+                continue
+            for unit, entries in units.items():
+                if not (
+                    isinstance(unit, str) and len(unit) == 3 and unit.isalpha() and unit.isupper() and unit != "USD"
+                ):
+                    continue
+                if not isinstance(entries, Sequence):
+                    continue
+                for entry in entries:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    filed_raw = entry.get("filed")
+                    if not isinstance(filed_raw, str):
+                        continue
+                    try:
+                        if date.fromisoformat(filed_raw) <= cutoff:
+                            currencies.add(unit)
+                            break
+                    except ValueError:
+                        continue
+    return sorted(currencies)[0] if currencies else None
+
+
 def build_bundle(
     facts: dict[str, Any],
     cutoff: date,
@@ -1011,6 +1046,11 @@ def build_bundle(
     period_start = (profit.period_start if profit is not None else None) or (
         revenue.period_start if revenue is not None else None
     )
+    detected_currency = (
+        _detect_non_usd_reporting_currency(facts, ruleset, cutoff)
+        if revenue is None and assets is None and profit is None
+        else None
+    )
     cf_headcount = _companyfacts_headcount(facts, cutoff)
     return FinancialFactsBundle(
         gross_profit=_v(gp_datum),
@@ -1045,7 +1085,7 @@ def build_bundle(
         intangible_basis=tangible.intangible_basis,
         tangible_equity_period_end=tangible.period_end,
         bank_net_revenue=_v(bank_net_rev),
-        currency=_ruleset_currency(ruleset),
+        currency=detected_currency or _ruleset_currency(ruleset),
         companyfacts_headcount=None if cf_headcount is None else cf_headcount[0],
         companyfacts_headcount_vintage=None if cf_headcount is None else cf_headcount[1],
         companyfacts_headcount_knowable_at=None if cf_headcount is None else cf_headcount[2],

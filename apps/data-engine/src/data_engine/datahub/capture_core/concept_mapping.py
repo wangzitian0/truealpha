@@ -13,7 +13,7 @@ _KIND = "concept-mapping"
 
 DEFAULT_RULESET = ConceptMappingRuleset.model_validate(
     {
-        "version": "production-topt-concepts:v8",
+        "version": "production-topt-concepts:v9",
         "mappings": (
             {
                 "field": "revenue",
@@ -24,6 +24,7 @@ DEFAULT_RULESET = ConceptMappingRuleset.model_validate(
                     {"taxonomy": "us-gaap", "concept": "RevenueFromContractWithCustomerExcludingAssessedTax"},
                     {"taxonomy": "us-gaap", "concept": "RevenueFromContractWithCustomerIncludingAssessedTax"},
                     {"taxonomy": "us-gaap", "concept": "RegulatedAndUnregulatedOperatingRevenue"},
+                    {"taxonomy": "ifrs-full", "concept": "Revenue"},
                 ),
             },
             {
@@ -43,13 +44,17 @@ DEFAULT_RULESET = ConceptMappingRuleset.model_validate(
                         "concept": "CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization",
                     },
                     {"taxonomy": "us-gaap", "concept": "ProductionAndDistributionCosts"},
+                    {"taxonomy": "ifrs-full", "concept": "CostOfSales"},
                 ),
             },
             {
                 "field": "gross_profit",
                 "unit": "USD",
                 "kind": "synonym",
-                "concepts": ({"taxonomy": "us-gaap", "concept": "GrossProfit"},),
+                "concepts": (
+                    {"taxonomy": "us-gaap", "concept": "GrossProfit"},
+                    {"taxonomy": "ifrs-full", "concept": "GrossProfit"},
+                ),
             },
             {
                 "field": "net_income",
@@ -58,19 +63,26 @@ DEFAULT_RULESET = ConceptMappingRuleset.model_validate(
                 "concepts": (
                     {"taxonomy": "us-gaap", "concept": "NetIncomeLoss"},
                     {"taxonomy": "us-gaap", "concept": "ProfitLoss"},
+                    {"taxonomy": "ifrs-full", "concept": "ProfitLoss"},
                 ),
             },
             {
                 "field": "total_assets",
                 "unit": "USD",
                 "kind": "synonym",
-                "concepts": ({"taxonomy": "us-gaap", "concept": "Assets"},),
+                "concepts": (
+                    {"taxonomy": "us-gaap", "concept": "Assets"},
+                    {"taxonomy": "ifrs-full", "concept": "Assets"},
+                ),
             },
             {
                 "field": "stockholders_equity",
                 "unit": "USD",
                 "kind": "synonym",
-                "concepts": ({"taxonomy": "us-gaap", "concept": "StockholdersEquity"},),
+                "concepts": (
+                    {"taxonomy": "us-gaap", "concept": "StockholdersEquity"},
+                    {"taxonomy": "ifrs-full", "concept": "Equity"},
+                ),
             },
             {
                 "field": "goodwill",
