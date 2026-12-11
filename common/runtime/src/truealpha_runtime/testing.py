@@ -374,6 +374,9 @@ _TERMINATE_BACKENDS_SQL = (
 
 
 def _clone_from_template(admin_conn: psycopg.Connection[Any], target_name: str, template_name: str) -> None:
+    from truealpha_runtime.db_pool import close_pools
+
+    close_pools()
     admin_conn.execute(_TERMINATE_BACKENDS_SQL, (template_name,))
     admin_conn.execute(
         sql.SQL("create database {} template {}").format(sql.Identifier(target_name), sql.Identifier(template_name))
@@ -381,7 +384,10 @@ def _clone_from_template(admin_conn: psycopg.Connection[Any], target_name: str, 
 
 
 def _drop_database_and_close(admin_conn: psycopg.Connection[Any], name: str) -> None:
+    from truealpha_runtime.db_pool import close_pools
+
     try:
+        close_pools()
         admin_conn.execute(_TERMINATE_BACKENDS_SQL, (name,))
         admin_conn.execute(sql.SQL("drop database if exists {} with (force)").format(sql.Identifier(name)))
     finally:
