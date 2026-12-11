@@ -43,11 +43,11 @@ class ThemePurityLeaderboardReader(Protocol):
 
 
 class EtfProfileReader(Protocol):
-    def get_etf_profile(self, *, fund_id: str) -> dict[str, Any]: ...
+    def get_etf_profile(self, *, fund_id: str | None = None) -> dict[str, Any]: ...
 
 
 class EntitiesHoldingsToolRequest(_ToolModel):
-    fund_id: str = "etf:series:S000101292"
+    fund_id: str | None = None
 
 
 class EntitiesThemesToolRequest(_ToolModel):

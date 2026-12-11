@@ -323,6 +323,7 @@ class MartResearchReadRepository:
                  f.virtual_employees::text as virtual_employees,
                  f.virtual_gppe::text as virtual_gppe
           from mart.fund_virtual_company f
+          left join mart.entity_identity ei on ei.entity_id::text = f.fund_id
           where f.run_id in (
             select h.run_id from mart.served_head h
             where h.run_id is not null and not starts_with(h.universe_id, 'universe:canary-')
@@ -332,17 +333,45 @@ class MartResearchReadRepository:
               f.fund_id = %s
               or f.fund_id = %s
               or upper(f.fund_id) = %s
+              or upper(coalesce(ei.legacy_id, '')) = %s
+              or upper(coalesce(ei.legacy_id, '')) = %s
+              or upper(coalesce(ei.current_ticker, '')) = %s
               or upper(f.fund_name) like %s
             )
-          order by (f.fund_id = %s or f.fund_id = %s) desc, f.cutoff desc, f.created_at desc
+          order by (ei.entity_id is not null) desc,
+                   (not starts_with(f.fund_id, 'etf:series:')) desc,
+                   (
+                     f.fund_id = %s
+                     or upper(coalesce(ei.legacy_id, '')) = %s
+                     or upper(coalesce(ei.legacy_id, '')) = %s
+                   ) desc,
+                   f.cutoff desc,
+                   f.created_at desc
           limit 1
         """
-        pattern = f"%{token}%" if len(token) >= 2 else clean.upper()
+        clean_upper = clean.upper()
+        series_upper = series_cand.upper()
+        pattern = f"%{token}%" if len(token) >= 2 else clean_upper
         try:
             with pooled_connection(self._database_url, connect_timeout=5, connect_fn=psycopg.connect) as conn:
                 conn.execute("set local role mart_readonly")
                 conn.execute("select set_config('statement_timeout', '5s', true)")
-                row = conn.execute(sql, (cutoff_at, clean, series_cand, token, pattern, clean, series_cand)).fetchone()
+                row = conn.execute(
+                    sql,
+                    (
+                        cutoff_at,
+                        clean,
+                        series_cand,
+                        token,
+                        clean_upper,
+                        series_upper,
+                        token,
+                        pattern,
+                        clean,
+                        clean_upper,
+                        series_upper,
+                    ),
+                ).fetchone()
                 conn.execute("reset role")
         except psycopg.Error:
             return ReportSubject(

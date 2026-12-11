@@ -35,6 +35,7 @@ from factors.snapshot_inputs import (
     GppeV0Definition,
     MetricAvailability,
     MetricFreshness,
+    MetricInput,
 )
 from psycopg import Connection
 from truealpha_contracts.common import canonical_sha256
@@ -73,6 +74,29 @@ def _snapshot_freshness(factor_input: CoreSnapshotInput) -> MetricFreshness:
     return MetricFreshness.FRESH
 
 
+def _combine_freshness(
+    freshnesses: Sequence[MetricFreshness | None],
+    *,
+    fallback: MetricFreshness,
+) -> MetricFreshness:
+    observed = [item for item in freshnesses if item is not None]
+    if not observed:
+        return fallback
+    if any(item is MetricFreshness.STALE for item in observed):
+        return MetricFreshness.STALE
+    if any(item is MetricFreshness.UNKNOWN for item in observed):
+        return MetricFreshness.UNKNOWN
+    return MetricFreshness.FRESH
+
+
+def _freshness_reason_codes(freshness: MetricFreshness) -> list[str]:
+    if freshness is MetricFreshness.STALE:
+        return ["stale_input"]
+    if freshness is MetricFreshness.UNKNOWN:
+        return ["unknown_freshness"]
+    return []
+
+
 def _spec_for_column(
     col: str,
     metrics: Mapping[str, PanelMetricSpec],
@@ -108,19 +132,51 @@ def _resolve_from_payload(
     return None
 
 
+def _market_component_metric(
+    spec: PanelMetricSpec,
+    factor_input: CoreSnapshotInput,
+) -> MetricInput | None:
+    components = getattr(factor_input, "market_value_components", None)
+    if spec.key not in ("price", "market_price", "shares_outstanding") or not components:
+        return None
+    comp = next(
+        (c for c in components if c.listing_id == factor_input.listing_id),
+        components[0],
+    )
+    return comp.market_price if spec.key in ("price", "market_price") else comp.shares_outstanding
+
+
 def _resolve_market_component(
     spec: PanelMetricSpec,
     factor_input: CoreSnapshotInput,
 ) -> tuple[Decimal | None, str | None, Decimal | None] | None:
-    if spec.key not in ("price", "market_price", "shares_outstanding") or not factor_input.market_value_components:
-        return None
-    comp = next(
-        (c for c in factor_input.market_value_components if c.listing_id == factor_input.listing_id),
-        factor_input.market_value_components[0],
-    )
-    comp_metric = comp.market_price if spec.key in ("price", "market_price") else comp.shares_outstanding
-    if comp_metric.availability is MetricAvailability.AVAILABLE and comp_metric.value is not None:
+    comp_metric = _market_component_metric(spec, factor_input)
+    if (
+        comp_metric is not None
+        and comp_metric.availability is MetricAvailability.AVAILABLE
+        and comp_metric.value is not None
+    ):
         return comp_metric.value, None, comp_metric.confidence
+    return None
+
+
+def _metric_freshness_for_spec(
+    spec: PanelMetricSpec,
+    factor_input: CoreSnapshotInput,
+) -> MetricFreshness | None:
+    if spec.alias(AliasKind.DEFINITION_PARAMETER) is not None:
+        return MetricFreshness.FRESH
+    field_name = spec.alias(AliasKind.CORE_SNAPSHOT_FIELD) or spec.key
+    metric: Any = None
+    if callable(getattr(factor_input, "metric_input", None)):
+        metric = factor_input.metric_input(field_name) or factor_input.metric_input(spec.key)
+    if metric is not None and isinstance(getattr(metric, "freshness", None), MetricFreshness):
+        return metric.freshness
+    comp_metric = _market_component_metric(spec, factor_input)
+    if comp_metric is not None and isinstance(getattr(comp_metric, "freshness", None), MetricFreshness):
+        return comp_metric.freshness
+    if spec.default_when_missing is not None:
+        return MetricFreshness.FRESH
     return None
 
 
@@ -326,6 +382,7 @@ def _materialize_panel_leaves(
     leaf_tree_sha = canonical_sha256({"tree": "panel_leaves", "version": "v1"})
     inserted = 0
     resolved_leaves: dict[str, tuple[Decimal | None, Decimal]] = {}
+    leaf_freshnesses: dict[str, MetricFreshness] = {}
     for key in _LEAF_NODE_KEYS:
         spec = metrics.get(key)
         if spec is None or issuer_class not in spec.applicability:
@@ -337,12 +394,16 @@ def _materialize_panel_leaves(
             financial_payload=financial_payload,
         )
         effective_conf = conf if conf is not None else base_confidence
+        leaf_freshness = _metric_freshness_for_spec(spec, factor_input) or freshness
         resolved_leaves[key] = (val, effective_conf)
+        leaf_freshnesses[key] = leaf_freshness
         period_str, period_tag = _node_period(
             spec, factor_input=factor_input, periods=periods, financial_payload=financial_payload
         )
-        reasons = [reason] if reason is not None else []
-        avail = "available" if val is not None and not reasons else "unavailable"
+        reasons = list(
+            dict.fromkeys(([reason] if reason is not None else []) + _freshness_reason_codes(leaf_freshness))
+        )
+        avail = "available" if val is not None and reason is None else "unavailable"
         inserted += _insert_metric_node_value(
             connection,
             run_id=factor_input.run_id,
@@ -351,11 +412,13 @@ def _materialize_panel_leaves(
             node_key=spec.key,
             period=period_str,
             period_tag=period_tag,
-            value=val if avail == "available" else None,
+            value=val if avail == "available" and leaf_freshness is MetricFreshness.FRESH else None,
             unit=spec.unit.value if spec.unit is not None else None,
             availability=avail,
-            freshness=freshness,
-            confidence=effective_conf if avail == "available" else Decimal("0"),
+            freshness=leaf_freshness,
+            confidence=effective_conf
+            if avail == "available" and leaf_freshness is MetricFreshness.FRESH
+            else Decimal("0"),
             reason_codes=reasons,
             source_evidence=source_evidence,
             tree_id=leaf_tree_id,
@@ -368,13 +431,25 @@ def _materialize_panel_leaves(
     if mkt_spec is not None and issuer_class in mkt_spec.applicability:
         price_val, price_conf = resolved_leaves.get("price", (None, Decimal("0")))
         shares_val, shares_conf = resolved_leaves.get("shares_outstanding", (None, Decimal("0")))
-        if price_val is not None and shares_val is not None and price_val > 0 and shares_val > 0:
+        mkt_freshness = _combine_freshness(
+            (leaf_freshnesses.get("price"), leaf_freshnesses.get("shares_outstanding")),
+            fallback=freshness,
+        )
+        mkt_fresh_reasons = _freshness_reason_codes(mkt_freshness)
+        if (
+            price_val is not None
+            and shares_val is not None
+            and price_val > 0
+            and shares_val > 0
+            and not mkt_fresh_reasons
+        ):
             mkt_val: Decimal | None = price_val * shares_val
             mkt_conf = min(price_conf, shares_conf)
             mkt_avail = "available"
             mkt_reasons: list[str] = []
         else:
-            mkt_val, mkt_conf, mkt_avail, mkt_reasons = None, Decimal("0"), "unavailable", ["no_market_cap"]
+            mkt_val, mkt_conf, mkt_avail = None, Decimal("0"), "unavailable"
+            mkt_reasons = mkt_fresh_reasons or ["no_market_cap"]
         period_str, period_tag = _node_period(
             mkt_spec, factor_input=factor_input, periods=periods, financial_payload=financial_payload
         )
@@ -389,7 +464,7 @@ def _materialize_panel_leaves(
             value=mkt_val,
             unit=mkt_spec.unit.value if mkt_spec.unit is not None else None,
             availability=mkt_avail,
-            freshness=freshness,
+            freshness=mkt_freshness,
             confidence=mkt_conf,
             reason_codes=mkt_reasons,
             source_evidence=source_evidence,
@@ -521,6 +596,7 @@ def _materialize_extra_expressions(
         input_reasons: dict[str, str] = {}
         leaf_values: dict[str, Decimal | None] = {}
         leaf_confs: dict[str, Decimal] = {}
+        leaf_freshnesses: dict[str, MetricFreshness | None] = {}
         for col in sorted(consumed_leaves):
             spec = _spec_for_column(col, metrics, all_expressions)
             val, reason, conf = _resolve_input_value(
@@ -531,6 +607,7 @@ def _materialize_extra_expressions(
             )
             leaf_values[col] = val
             leaf_confs[col] = conf if conf is not None else base_conf
+            leaf_freshnesses[col] = _metric_freshness_for_spec(spec, factor_input)
             if reason is not None:
                 input_reasons[col] = reason
 
@@ -540,7 +617,13 @@ def _materialize_extra_expressions(
             leaves = leaf_consumed_columns(
                 expr, issuer_class=issuer_class, metrics=metrics, expressions=all_expressions
             )
-            node_reasons = [input_reasons[k] for k in leaves if k in input_reasons]
+            node_freshness = _combine_freshness(
+                [leaf_freshnesses.get(k) for k in leaves],
+                fallback=freshness,
+            )
+            freshness_reasons = _freshness_reason_codes(node_freshness)
+            subtree_reasons = [input_reasons[k] for k in leaves if k in input_reasons]
+            node_reasons = list(dict.fromkeys([*subtree_reasons, *freshness_reasons]))
             dec_val = evaluate_panel_expression_decimal(
                 expr,
                 leaf_values,
@@ -548,7 +631,7 @@ def _materialize_extra_expressions(
                 metrics=metrics,
                 expressions=all_expressions,
             )
-            if dec_val is None or node_reasons:
+            if dec_val is None or subtree_reasons or freshness_reasons:
                 persisted_val, avail_str, node_conf = None, "unavailable", Decimal("0")
                 if not node_reasons:
                     node_reasons.append("undefined_operand")
@@ -567,7 +650,7 @@ def _materialize_extra_expressions(
                 value=persisted_val,
                 unit=spec.unit.value if spec.unit is not None else "ratio",
                 availability=avail_str,
-                freshness=freshness,
+                freshness=node_freshness,
                 confidence=node_conf,
                 reason_codes=node_reasons,
                 source_evidence=source_evidence,
@@ -600,6 +683,7 @@ def _materialize_issuer_tree(
         *,
         value: Decimal | None,
         availability: str,
+        node_freshness: MetricFreshness,
         confidence: Decimal,
         reason_codes: list[str],
     ) -> int:
@@ -617,7 +701,7 @@ def _materialize_issuer_tree(
             value=value,
             unit=node.unit.value if node.unit is not None else None,
             availability=availability,
-            freshness=freshness,
+            freshness=node_freshness,
             confidence=confidence,
             reason_codes=reason_codes,
             source_evidence=source_evidence,
@@ -634,6 +718,7 @@ def _materialize_issuer_tree(
                 metrics[node_key],
                 value=None,
                 availability="unavailable",
+                node_freshness=freshness,
                 confidence=Decimal("0"),
                 reason_codes=["primary_listing_undeclared"],
             )
@@ -643,6 +728,7 @@ def _materialize_issuer_tree(
     inputs: dict[str, Decimal | None] = {}
     input_reasons: dict[str, str] = {}
     input_confidences: dict[str, Decimal] = {}
+    input_freshnesses: dict[str, MetricFreshness | None] = {}
     for spec in required_inputs(tree, issuer_class, metrics=metrics):
         value, reason, conf = _resolve_input_value(
             spec,
@@ -651,23 +737,22 @@ def _materialize_issuer_tree(
             financial_payload=financial_payload,
         )
         inputs[spec.key] = value
+        input_freshnesses[spec.key] = _metric_freshness_for_spec(spec, factor_input)
         if reason is not None:
             input_reasons[spec.key] = reason
         if conf is not None:
             input_confidences[spec.key] = conf
 
-    freshness_reasons = (
-        ["stale_input"]
-        if freshness is MetricFreshness.STALE
-        else ["unknown_freshness"]
-        if freshness is MetricFreshness.UNKNOWN
-        else []
-    )
     evaluation = evaluate_panel_variant(tree, issuer_class=issuer_class, inputs=inputs, metrics=metrics)
     count = 0
     for node_key in sorted(reachable_derived_columns(tree.root, issuer_class=issuer_class, metrics=metrics)):
         raw_val = evaluation.values.get(node_key)
         consumed_keys = leaf_consumed_columns(node_key, issuer_class=issuer_class, metrics=metrics)
+        node_freshness = _combine_freshness(
+            [input_freshnesses.get(k) for k in consumed_keys],
+            fallback=freshness,
+        )
+        freshness_reasons = _freshness_reason_codes(node_freshness)
         subtree_reasons = [input_reasons[k] for k in consumed_keys if k in input_reasons]
         node_reasons = list(dict.fromkeys([*subtree_reasons, *freshness_reasons]))
         if raw_val is None and not node_reasons:
@@ -682,6 +767,7 @@ def _materialize_issuer_tree(
             metrics[node_key],
             value=persisted_value,
             availability=availability_str,
+            node_freshness=node_freshness,
             confidence=node_confidence,
             reason_codes=node_reasons,
         )

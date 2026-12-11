@@ -64,8 +64,10 @@ left join lateral (
         from mart.metric_node_values mnv
         where mnv.run_id = scope.capture_run_id
           and mnv.issuer_id = d.issuer_id
+          and mnv.availability_status in ('available', 'low_confidence')
+          and mnv.value is not null
           and {gppe_branch_predicate("mnv", "cil", bank_param="%(bank_key)s", base_param="%(base_key)s")}
-        order by (mnv.node_key = %(bank_key)s) desc
+        order by (mnv.node_key = %(bank_key)s) desc, mnv.period desc
         limit 1
     ) mnv on true
     left join lateral (
