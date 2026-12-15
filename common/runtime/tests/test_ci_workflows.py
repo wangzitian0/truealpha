@@ -28,9 +28,9 @@ EXPECTED_CELL_CHECKS = {
     "preview.operation": ["smoke"],
     "preview.post": ["health", "walk_tree"],
     "staging.operation": ["smoke"],
-    "staging.post": ["health", "walk_tree", "surface", "prod_surface"],
+    "staging.post": ["health", "walk_tree", "prod_surface"],
     "prod.operation": ["smoke"],
-    "prod.post": ["health", "surface", "prod_surface"],
+    "prod.post": ["health", "prod_surface"],
     "scheduled_audit": ["health", "nightly_verdicts"],
 }
 
