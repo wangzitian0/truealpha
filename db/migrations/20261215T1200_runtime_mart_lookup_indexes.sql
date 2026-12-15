@@ -45,6 +45,13 @@ begin
                    recorded_at
             from staging.issuer_profiles
         $vc$;
-        grant select on mart.issuer_profiles to mart_readonly, app_ops_reader;
+    end if;
+
+    if exists (select 1 from pg_roles where rolname = 'mart_readonly') then
+        execute 'grant select on mart.issuer_profiles to mart_readonly';
+    end if;
+
+    if exists (select 1 from pg_roles where rolname = 'app_ops_reader') then
+        execute 'grant select on mart.issuer_profiles to app_ops_reader';
     end if;
 end $$;
