@@ -3323,12 +3323,11 @@ dependencies = [
     { name = "httpx" },
     { name = "httpx2" },
     { name = "moomoo-api" },
-    { name = "openai" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic-settings" },
     { name = "truealpha-contracts" },
     { name = "truealpha-factors" },
-    { name = "truealpha-runtime" },
+    { name = "truealpha-runtime", extra = ["llm"] },
 ]
 
 [package.dev-dependencies]
@@ -3345,12 +3344,11 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "httpx2", specifier = ">=2.16" },
     { name = "moomoo-api", specifier = ">=10.8.6808" },
-    { name = "openai", specifier = ">=3.57" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2.0" },
     { name = "pydantic-settings", specifier = ">=2.2.0" },
     { name = "truealpha-contracts", editable = "common/contracts" },
     { name = "truealpha-factors", editable = "common/factors" },
-    { name = "truealpha-runtime", editable = "common/runtime" },
+    { name = "truealpha-runtime", extras = ["llm"], editable = "common/runtime" },
 ]
 
 [package.metadata.requires-dev]
@@ -3401,7 +3399,7 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "pyjwt" },
     { name = "truealpha-contracts" },
-    { name = "truealpha-runtime" },
+    { name = "truealpha-runtime", extra = ["fastapi"] },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
@@ -3421,7 +3419,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.2.0" },
     { name = "pyjwt", specifier = ">=2.15.1" },
     { name = "truealpha-contracts", editable = "common/contracts" },
-    { name = "truealpha-runtime", editable = "common/runtime" },
+    { name = "truealpha-runtime", extras = ["fastapi"], editable = "common/runtime" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30.0" },
 ]
 
@@ -3438,11 +3436,19 @@ version = "0.1.0"
 source = { editable = "common/runtime" }
 dependencies = [
     { name = "httpx" },
-    { name = "infra2-sdk", extra = ["fastapi", "http", "llm", "postgres", "s3", "telemetry"] },
+    { name = "infra2-sdk", extra = ["http", "postgres", "s3", "telemetry"] },
     { name = "psycopg", extra = ["binary"] },
     { name = "psycopg-pool" },
     { name = "pydantic-settings" },
     { name = "truealpha-contracts" },
+]
+
+[package.optional-dependencies]
+fastapi = [
+    { name = "infra2-sdk", extra = ["fastapi"] },
+]
+llm = [
+    { name = "infra2-sdk", extra = ["llm"] },
 ]
 
 [package.dev-dependencies]
@@ -3455,12 +3461,15 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.27.0" },
-    { name = "infra2-sdk", extras = ["http", "telemetry", "llm", "postgres", "s3", "fastapi"], url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.1/infra2_sdk-4.16.1-py3-none-any.whl" },
+    { name = "infra2-sdk", extras = ["fastapi"], marker = "extra == 'fastapi'", url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.1/infra2_sdk-4.16.1-py3-none-any.whl" },
+    { name = "infra2-sdk", extras = ["http", "telemetry", "postgres", "s3"], url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.1/infra2_sdk-4.16.1-py3-none-any.whl" },
+    { name = "infra2-sdk", extras = ["llm"], marker = "extra == 'llm'", url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.1/infra2_sdk-4.16.1-py3-none-any.whl" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2.0" },
     { name = "psycopg-pool", specifier = ">=3.2.0" },
     { name = "pydantic-settings", specifier = ">=2.2.0" },
     { name = "truealpha-contracts", editable = "common/contracts" },
 ]
+provides-extras = ["llm", "fastapi"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -289,3 +289,30 @@ def test_release_images_publish_and_promote_run_on_single_vm() -> None:
     for job_name in ("publish", "promote"):
         assert "strategy" not in jobs[job_name], f"{job_name} should loop on one runner instead of matrix fanning out"
         assert jobs[job_name]["permissions"] == {"contents": "read", "packages": "write"}
+
+
+def test_release_images_uses_ghcr_buildcache_with_login_before_build() -> None:
+    """PR and main builds share the GHCR :buildcache registry tag, with cache-to restricted to candidate pushes."""
+    workflow = yaml.safe_load((WORKFLOWS / "release-images.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["build"]["steps"]
+    names = [step.get("name") for step in steps]
+    login_idx = names.index("Log in to GHCR")
+    build_idx = names.index("Build ${{ matrix.image }}")
+    push_idx = names.index("Build and push candidate ${{ matrix.image }}")
+    assert login_idx < build_idx < push_idx
+
+    cache_step = next(step for step in steps if step.get("id") == "cache")
+    assert ":buildcache" in cache_step["run"]
+    assert "tr '[:upper:]' '[:lower:]'" in cache_step["run"]
+
+    login_step = steps[login_idx]
+    assert "pull_request.head.repo.fork" in login_step["if"]
+
+    build_with = steps[build_idx]["with"]
+    assert "type=registry" in build_with["cache-from"]
+    assert "steps.cache.outputs.ref" in build_with["cache-from"]
+    assert "cache-to" not in build_with
+
+    push_with = steps[push_idx]["with"]
+    assert push_with["cache-from"] == "type=registry,ref=${{ steps.cache.outputs.ref }}"
+    assert push_with["cache-to"] == "type=registry,ref=${{ steps.cache.outputs.ref }},mode=max"
