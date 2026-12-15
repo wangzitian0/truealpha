@@ -131,6 +131,29 @@
       ]
     },
     {
+      "id": "health",
+      "argv": [
+        "sh",
+        "-c",
+        "set -- --url \"${APP_URL%/}\" --sha-field data_engine_git_sha --check-mcp-unauth --timeout-seconds 135 --interval-seconds 3; case \"${APP_VERSION_REF:-}\" in \"\"|local) ;; *) set -- \"$@\" --expected-sha \"$APP_VERSION_REF\" ;; esac; exec python3 -m infra2_sdk.delivery surface \"$@\""
+      ],
+      "needs": [
+        "running_service"
+      ],
+      "writes": false,
+      "accepts_scale": false,
+      "timeout_seconds": 150,
+      "required_env": [
+        "APP_URL"
+      ],
+      "cells": [
+        "preview.post",
+        "staging.post",
+        "prod.post",
+        "scheduled_audit"
+      ]
+    },
+    {
       "id": "walk_tree",
       "argv": [
         "sh",
@@ -142,7 +165,7 @@
       ],
       "writes": false,
       "accepts_scale": false,
-      "timeout_seconds": 240,
+      "timeout_seconds": 210,
       "bootstrap": "cd apps/app-web && bun install --frozen-lockfile && bunx playwright install --only-shell chromium",
       "required_env": [
         "TA_EMAIL",
@@ -173,27 +196,6 @@
       "checkout_lineage": true,
       "cells": [
         "scheduled_audit"
-      ]
-    },
-    {
-      "id": "surface",
-      "argv": [
-        "sh",
-        "-c",
-        "set -- --url \"${APP_URL%/}\" --sha-field data_engine_git_sha --check-mcp-unauth --timeout-seconds 135 --interval-seconds 3; case \"${APP_VERSION_REF:-}\" in \"\"|local) ;; *) set -- \"$@\" --expected-sha \"$APP_VERSION_REF\" ;; esac; exec python3 -m infra2_sdk.delivery surface \"$@\""
-      ],
-      "needs": [
-        "running_service"
-      ],
-      "writes": false,
-      "accepts_scale": false,
-      "timeout_seconds": 150,
-      "required_env": [
-        "APP_URL"
-      ],
-      "cells": [
-        "staging.post",
-        "prod.post"
       ]
     },
     {
