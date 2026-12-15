@@ -54,7 +54,7 @@ DAY = timedelta(days=1)
 @pytest.fixture(scope="module")
 def database() -> Iterator[str]:
     """One database with the declared chain applied. Tests never commit to it."""
-    with isolated_test_database("served_head") as db:
+    with isolated_test_database("served_head", template=None) as db:
         yield str(db)
 
 
