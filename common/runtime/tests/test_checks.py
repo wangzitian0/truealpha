@@ -12,6 +12,7 @@ from truealpha_runtime.checks import (
     GraphStoreCheck,
     ObjectStorageCheck,
     redact_postgres_exception,
+    redact_s3_exception,
 )
 from truealpha_runtime.cli import main as cli_main
 from truealpha_runtime.config import RuntimeSettings
@@ -218,19 +219,19 @@ def test_object_storage_check_caches_store_across_probes_until_config_changes(
 ) -> None:
     created: list[object] = []
 
-    class _FakeStore:
+    class _FakeS3:
         def __init__(self, settings: RuntimeSettings) -> None:
             self.settings = settings
-            self._has_injected_client = True
-            self.s3_settings = MagicMock(bucket=settings.s3_bucket)
-            self.client = FakeS3Client(bucket_exists=True)
             created.append(self)
 
-        def _require_endpoint(self) -> None:
+        def probe(self, *, name: str = "s3") -> ProbeResult:
+            return ProbeResult(name=name, ok=True, detail="ok", duration_ms=0.1)
+
+        def close(self) -> None:
             return None
 
-    monkeypatch.setattr(checks_module, "S3RawObjectStore", _FakeStore)
-    settings = RuntimeSettings(s3_endpoint="http://s3.local", s3_access_key="k", _env_file=None)
+    monkeypatch.setattr(RuntimeSettings, "to_s3_settings", lambda self, **_kw: _FakeS3(self))
+    settings = RuntimeSettings(s3_endpoint="http://s3.local", s3_access_key="k", s3_secret_key="s", _env_file=None)
     check = ObjectStorageCheck(settings)
 
     assert check.probe().ok is True
@@ -241,25 +242,28 @@ def test_object_storage_check_caches_store_across_probes_until_config_changes(
     assert check.probe().ok is True
     assert len(created) == 2
 
+    settings.s3_region = "eu-west-1"
+    assert check.probe().ok is True
+    assert len(created) == 3
+
+    settings.s3_connect_timeout_seconds = 10
+    assert check.probe().ok is True
+    assert len(created) == 4
+
 
 def test_object_storage_check_hashes_secrets_in_store_key_and_closes_store(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     closed: list[object] = []
 
-    class _FakeStore:
-        def __init__(self, settings: RuntimeSettings) -> None:
-            self._has_injected_client = True
-            self.s3_settings = MagicMock(bucket=settings.s3_bucket)
-            self.client = FakeS3Client(bucket_exists=True)
-
-        def _require_endpoint(self) -> None:
-            return None
+    class _FakeS3:
+        def probe(self, *, name: str = "s3") -> ProbeResult:
+            return ProbeResult(name=name, ok=True, detail="ok", duration_ms=0.1)
 
         def close(self) -> None:
             closed.append(self)
 
-    monkeypatch.setattr(checks_module, "S3RawObjectStore", _FakeStore)
+    monkeypatch.setattr(RuntimeSettings, "to_s3_settings", lambda self, **_kw: _FakeS3())
     settings = RuntimeSettings(
         s3_endpoint="http://s3.local",
         s3_access_key="k",
@@ -273,6 +277,29 @@ def test_object_storage_check_hashes_secrets_in_store_key_and_closes_store(
     assert "http://s3.local" not in str(check._store_key)
     check.close()
     assert len(closed) == 1
+
+
+def test_redact_s3_exception_handles_secret_types_and_missing_fields() -> None:
+    from types import SimpleNamespace
+
+    from pydantic import SecretStr
+
+    exc = RuntimeError("auth failed key=access-99 secret=secret-77")
+    scrubbed_secret_str = redact_s3_exception(
+        exc,
+        SimpleNamespace(s3_access_key="access-99", s3_secret_key=SecretStr("secret-77")),
+    )
+    assert "access-99" not in scrubbed_secret_str
+    assert "secret-77" not in scrubbed_secret_str
+
+    scrubbed_plain = redact_s3_exception(
+        exc,
+        SimpleNamespace(s3_access_key=None, s3_secret_key="secret-77"),
+    )
+    assert "secret-77" not in scrubbed_plain
+
+    scrubbed_empty = redact_s3_exception(RuntimeError("generic boom"), SimpleNamespace())
+    assert "RuntimeError:" in scrubbed_empty
 
 
 def test_cli_check_live_runs_check_health_and_exits_nonzero_when_required_probe_absent(

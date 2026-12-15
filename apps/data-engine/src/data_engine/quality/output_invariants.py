@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-import psycopg
 from factors.panel import (
     GPPE_BANKING_TCE_SPEC,
     GPPE_V0_SPEC,
@@ -20,6 +19,7 @@ from factors.panel import (
     SignPolicy,
     ratio_operands_of,
 )
+from infra2_sdk.storage import Postgres
 from truealpha_contracts import reconciliation_policies
 from truealpha_contracts.environment_contract import EnvironmentContract, load_environment_contract
 from truealpha_contracts.strategy import load_live_strategy_definition
@@ -832,7 +832,10 @@ def _rows(connection: Any, sql: str, params: tuple[Any, ...] | None = None) -> l
 
 
 def _default_connect(database_url: str) -> Any:
-    return psycopg.connect(database_url, connect_timeout=settings.database_connect_timeout_seconds)
+    return Postgres(
+        url=database_url,
+        connect_timeout=float(settings.database_connect_timeout_seconds),
+    ).connect()
 
 
 _INSERT_RESULT_SQL = """

@@ -13,10 +13,9 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
 from infra2_sdk.config import EnvironmentManifest, assert_env
 from infra2_sdk.service import init_service, serve
-from infra2_sdk.telemetry import redact
 from starlette.types import ASGIApp, Receive, Scope, Send
 from truealpha_contracts.environment_contract import load_environment_contract
-from truealpha_runtime.checks import DatabaseCheck, GraphStoreCheck, redact_postgres_exception
+from truealpha_runtime.checks import DatabaseCheck, GraphStoreCheck, redact_postgres_exception, redact_s3_exception
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from llm_service.api.v1 import admin, auth, entities, library, panel, strategy
@@ -108,22 +107,10 @@ async def _database_unavailable_handler(_request: Request, exc: psycopg.Error) -
     return JSONResponse(status_code=503, content={"detail": "database_unavailable"})
 
 
-def _redact_s3_exception(exc: Exception) -> str:
-    secrets = tuple(
-        v
-        for v in (
-            settings.s3_access_key.strip(),
-            settings.s3_secret_key.get_secret_value().strip(),
-        )
-        if v
-    )
-    return redact(exc, extra_secrets=secrets)
-
-
 @app.exception_handler(BotoCoreError)
 @app.exception_handler(ClientError)
 async def _object_storage_unavailable_handler(_request: Request, exc: Exception) -> JSONResponse:
-    logger.warning("object storage unavailable on request: %s", _redact_s3_exception(exc))
+    logger.warning("object storage unavailable on request: %s", redact_s3_exception(exc, settings))
     return JSONResponse(status_code=503, content={"detail": "object_storage_unavailable"})
 
 

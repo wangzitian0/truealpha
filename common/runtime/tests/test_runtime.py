@@ -288,3 +288,45 @@ def test_graph_store_check_switches_role_and_rejects_unknown_roles(monkeypatch: 
     assert "set local role app_ops_reader" in executed
     assert "set local statement_timeout = '1500ms'" in executed
     assert any("to_regclass('staging.entities')" in sql for sql in executed)
+
+
+def test_schema_drift_with_database_preserves_plus_and_unix_socket() -> None:
+    from truealpha_tools.schema_drift import _with_database
+
+    plus_dsn = _with_database(
+        "postgresql://user:p%2Bas@db.local:5432/app?options=-c%20a%3Db%2Bc&dbname=app", "postgres"
+    )
+    assert plus_dsn == "postgresql://user:p%2Bas@db.local:5432/postgres?options=-c%20a%3Db%2Bc"
+
+    unix_dsn = _with_database("postgresql:///truealpha?host=/tmp/pgsock", "postgres")
+    assert unix_dsn == "postgresql:///postgres?host=/tmp/pgsock"
+
+
+def test_pooled_connection_routes_explicit_psycopg_connect_through_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    import psycopg
+    from infra2_sdk.storage import Postgres
+    from truealpha_runtime.db_pool import pooled_connection
+
+    seen: list[tuple[str, dict[str, object]]] = []
+
+    class _FakeConn:
+        def __enter__(self) -> object:
+            return self
+
+        def __exit__(self, *_a: object) -> bool:
+            return False
+
+    def _fake_connect(self: Postgres, **kwargs: object) -> _FakeConn:
+        seen.append((self.dsn, kwargs))
+        return _FakeConn()
+
+    monkeypatch.setattr(Postgres, "connect", _fake_connect)
+    with pooled_connection(
+        "postgresql://user:pass@localhost:5432/testdb",
+        connect_timeout=3,
+        connect_fn=psycopg.connect,
+        force_direct=True,
+    ):
+        pass
+    assert len(seen) == 1
+    assert seen[0][0] == "postgresql://user:pass@localhost:5432/testdb"

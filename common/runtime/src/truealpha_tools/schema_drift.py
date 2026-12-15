@@ -19,10 +19,11 @@ from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote, urlsplit
 
 import psycopg
+from infra2_sdk.storage import Postgres
 from psycopg import sql
-from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from truealpha_runtime.checks import redact_postgres_exception
 from truealpha_runtime.testing import DB_DIR, apply_migration_chain
 
@@ -165,8 +166,10 @@ def differences(live: Fingerprint, declared: Fingerprint) -> list[str]:
 
 
 def _with_database(conninfo: str, database: str) -> str:
-    params: dict[str, Any] = conninfo_to_dict(conninfo) | {"dbname": database}
-    return make_conninfo(**params)
+    parts = urlsplit(Postgres(url=conninfo).dsn)
+    kept = [pair for pair in parts.query.split("&") if pair and unquote(pair.partition("=")[0]).lower() != "dbname"]
+    query = "&".join(kept)
+    return f"postgresql://{parts.netloc}/{quote(database, safe='')}" + (f"?{query}" if query else "")
 
 
 def target_locality(database_url: str) -> tuple[str, str]:
@@ -215,7 +218,7 @@ def reference_database(
             )
     admin_url = _with_database(server_url, "postgres")
     name = f"{REFERENCE_PREFIX}{int(time.time())}_{os.getpid()}_{uuid.uuid4().hex[:8]}"
-    with psycopg.connect(admin_url, connect_timeout=10, autocommit=True) as admin:
+    with Postgres(url=admin_url, connect_timeout=10.0).connect(autocommit=True) as admin:
         admin.execute(sql.SQL("create database {}").format(sql.Identifier(name)))
     try:
         reference_url = _with_database(server_url, name)
@@ -236,7 +239,7 @@ def reference_database(
                 file=sys.stderr,
             )
         else:
-            with psycopg.connect(admin_url, connect_timeout=10, autocommit=True) as admin:
+            with Postgres(url=admin_url, connect_timeout=10.0).connect(autocommit=True) as admin:
                 admin.execute(sql.SQL("drop database if exists {} with (force)").format(sql.Identifier(name)))
 
 
@@ -246,9 +249,10 @@ def drop_stale_references(
     """Drop stale scratch reference databases matching ``REFERENCE_NAME``."""
     moment = time.time() if now is None else now
     dropped: list[str] = []
-    with psycopg.connect(
-        _with_database(server_url, "postgres"),
-        connect_timeout=10,
+    with Postgres(
+        url=_with_database(server_url, "postgres"),
+        connect_timeout=10.0,
+    ).connect(
         autocommit=True,
         options=f"-c statement_timeout={SWEEP_STATEMENT_TIMEOUT}",
     ) as admin:
@@ -270,7 +274,7 @@ def drop_stale_references(
 
 
 def compare(database_url: str, reference_url: str) -> tuple[list[str], dict[str, int]]:
-    with psycopg.connect(reference_url, connect_timeout=10) as reference:
+    with Postgres(url=reference_url, connect_timeout=10.0).connect() as reference:
         declared_schemas = _schemas(reference)
         declared = fingerprint(reference, declared_schemas)
     if len(declared["relations"]) < MINIMUM_REFERENCE_RELATIONS:
@@ -279,7 +283,7 @@ def compare(database_url: str, reference_url: str) -> tuple[list[str], dict[str,
             f"(expected at least {MINIMUM_REFERENCE_RELATIONS}) — the migration chain did not "
             f"reach it, so there is nothing to compare against and a clean report would mean nothing"
         )
-    with psycopg.connect(database_url, connect_timeout=10) as live:
+    with Postgres(url=database_url, connect_timeout=10.0).connect() as live:
         live_schemas = _schemas(live)
         observed = fingerprint(live, declared_schemas)
 
@@ -305,7 +309,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             with reference_database(arguments.database_url, keep=arguments.keep_reference) as reference_url:
                 report, counts = compare(arguments.database_url, reference_url)
-    except (psycopg.Error, RuntimeError, AssertionError) as error:
+    except (psycopg.Error, RuntimeError, AssertionError, ValueError) as error:
         message = redact_postgres_exception(error, database_url=arguments.database_url, connect_timeout_seconds=10)
         if arguments.reference_database_url:
             message = redact_postgres_exception(

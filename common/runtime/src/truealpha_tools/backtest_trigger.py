@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import psycopg
+from infra2_sdk.storage import Postgres
 from truealpha_runtime.backtest_trigger import enqueue_backtest_trigger, prepare_backtest_trigger
 from truealpha_runtime.config import RuntimeSettings
 
@@ -47,7 +47,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         idempotency_key=args.idempotency_key,
     )
     db_url = args.database_url or RuntimeSettings().database_url
-    with psycopg.connect(db_url) as conn:
+    with Postgres(url=db_url).connect() as conn:
         with conn.cursor() as cur:
             request_id = enqueue_backtest_trigger(cur, principal_id=args.principal_id, prepared=prepared)
         conn.commit()
