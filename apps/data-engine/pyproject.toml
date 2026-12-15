@@ -15,15 +15,14 @@ dependencies = [
     # with 0.29.12.
     "dagster-postgres==0.29.12",
     "httpx>=0.27.0",
-    # sources/llm_agent.py builds the SDK agent on these; pydantic-ai-slim[zai] comes from infra2-sdk[llm] via truealpha-runtime.
+    # sources/llm_agent.py builds the SDK agent on httpx2; openai and pydantic-ai-slim[zai] come from infra2-sdk[llm] via truealpha-runtime[llm].
     "httpx2>=2.16",
-    "openai>=3.57",
     "moomoo-api>=10.8.6808",
     "psycopg[binary]>=3.2.0",
     "pydantic-settings>=2.2.0",
     "truealpha-contracts",
     "truealpha-factors",
-    "truealpha-runtime",
+    "truealpha-runtime[llm]",
 ]
 
 [dependency-groups]

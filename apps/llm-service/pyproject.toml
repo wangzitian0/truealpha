@@ -15,7 +15,7 @@ dependencies = [
     "bcrypt>=4.0.0",
     "mcp>=1.30.0,<2",
     "truealpha-contracts",
-    "truealpha-runtime",
+    "truealpha-runtime[fastapi]",
 ]
 
 [dependency-groups]
