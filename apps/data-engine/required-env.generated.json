@@ -419,6 +419,18 @@
     },
     {
       "description": "",
+      "empty_ok": false,
+      "env": "OTEL_SERVICE_NAME",
+      "field": "otel_service_name",
+      "group": "telemetry",
+      "has_default": true,
+      "preview_exclude": false,
+      "required": false,
+      "required_in": [],
+      "sensitive": false
+    },
+    {
+      "description": "",
       "empty_ok": true,
       "env": "PORT",
       "field": "port",
@@ -459,18 +471,6 @@
       "env": "GITHUB_ACTIONS",
       "field": "github_actions",
       "group": "runtime_identity",
-      "has_default": true,
-      "preview_exclude": false,
-      "required": false,
-      "required_in": [],
-      "sensitive": false
-    },
-    {
-      "description": "",
-      "empty_ok": true,
-      "env": "OTEL_SERVICE_NAME",
-      "field": "otel_service_name",
-      "group": "telemetry",
       "has_default": true,
       "preview_exclude": false,
       "required": false,

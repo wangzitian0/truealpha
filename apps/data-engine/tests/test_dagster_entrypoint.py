@@ -9,7 +9,7 @@ copy of this script, so the tests live next to the script here.
 
 ### Mutation evidence
 
-- Remove the `python -c "...assert_env(...)"` line from the script: 3 tests fail.
+- Remove the `python -m infra2_sdk.config assert ... --deployed` line from the script: 3 tests fail.
   These are `test_entrypoint_refuses_to_start_when_a_declared_variable_is_missing`,
   `test_entrypoint_requires_injected_variables_not_only_required_ones` and
   `test_entrypoint_reads_the_manifest_at_the_path_the_image_ships`. The script runs
