@@ -508,7 +508,7 @@ def invoke(
         raise ValueError("either positive cik or subject_key/accession must be provided when persist=True")
     tx_ctx = (
         active_conn.transaction()
-        if active_conn is not None and getattr(active_conn, "autocommit", False)
+        if active_conn is not None and callable(getattr(active_conn, "transaction", None))
         else nullcontext()
     )
     with tx_ctx:

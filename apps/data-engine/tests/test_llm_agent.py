@@ -349,3 +349,89 @@ def test_chat_completions_url_respects_provider_and_retries_model_connection_err
             cap.on_model_request_error(None, request_context=None, error=ModelConnectionError("gpt-4o", "conn reset"))
         )
     assert len(sleeps) == 1
+
+
+def test_invoke_uses_transaction_savepoint_even_when_autocommit_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(llm.settings, "llm_api_key", "test-key")
+    monkeypatch.setattr(llm.settings, "llm_small_model", "glm-5.3-flash")
+    task = llm.ModelTask(
+        prompt_version="card:v1",
+        instructions="Output HTML.",
+        response_schema={"type": "string"},
+        wire_format="text",
+    )
+
+    class _TxCtx:
+        def __init__(self, conn: _TxConn) -> None:
+            self._conn = conn
+
+        def __enter__(self) -> _TxCtx:
+            self._conn.tx_entered += 1
+            return self
+
+        def __exit__(self, exc_type: Any, _exc: Any, _tb: Any) -> None:
+            if exc_type is not None:
+                self._conn.tx_rolled_back += 1
+
+    class _TxConn:
+        autocommit = False
+
+        def __init__(self, *, fail_insert: bool = False) -> None:
+            self.tx_entered = 0
+            self.tx_rolled_back = 0
+            self.fail_insert = fail_insert
+
+        def transaction(self) -> _TxCtx:
+            return _TxCtx(self)
+
+        def execute(self, sql: str, _params: Any = None) -> Any:
+            if self.fail_insert and "insert into staging.model_invocations" in sql.lower():
+                raise RuntimeError("simulated insert SQL failure")
+            return type("_Cur", (), {"fetchone": staticmethod(lambda: None)})()
+
+    def _transport(_url: str, _headers: dict[str, str], _body: bytes) -> tuple[int, bytes]:
+        payload = {
+            "model": "glm-5.3-flash",
+            "choices": [{"finish_reason": "stop", "message": {"content": "<html>ok</html>"}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
+        }
+        return 200, json.dumps(payload).encode("utf-8")
+
+    ok_conn = _TxConn(fail_insert=False)
+    with gateway.run_scope("dagster:run-tx-ok"):
+        out = llm.invoke(
+            ok_conn,
+            task=task,
+            cik=None,
+            subject_key="card:tx-ok",
+            accession="card:tx-ok",
+            user_content="make card",
+            caller="test",
+            standard="xhs_card",
+            parse=lambda c: {"html": c, "outcome": "accepted"},
+            refusal=lambda msg: {"html": "", "reason": msg, "outcome": "invalid"},
+            transport=_transport,
+        )
+    assert out.decision["outcome"] == "accepted"
+    assert ok_conn.tx_entered == 1
+    assert ok_conn.tx_rolled_back == 0
+
+    err_conn = _TxConn(fail_insert=True)
+    with gateway.run_scope("dagster:run-tx-err"), pytest.raises(RuntimeError, match="simulated insert SQL failure"):
+        llm.invoke(
+            err_conn,
+            task=task,
+            cik=None,
+            subject_key="card:tx-err",
+            accession="card:tx-err",
+            user_content="make card",
+            caller="test",
+            standard="xhs_card",
+            parse=lambda c: {"html": c, "outcome": "accepted"},
+            refusal=lambda msg: {"html": "", "reason": msg, "outcome": "invalid"},
+            transport=_transport,
+        )
+    assert err_conn.tx_entered == 1
+    assert err_conn.tx_rolled_back == 1

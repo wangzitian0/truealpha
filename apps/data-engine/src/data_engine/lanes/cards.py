@@ -19,7 +19,6 @@ from data_engine.datahub.research_card_artifacts import (
 from data_engine.environment_universes import contract_schedule_status, scheduled_universe_names
 from data_engine.external_op import external_op
 from data_engine.quality.nightly_verdicts import tick_from_config, verdict
-from data_engine.run_launcher import UNIVERSE_TAG
 
 CARD_MATERIALIZATION_JOB_NAME = "research_card_materialization_pipeline"
 RESEARCH_CARDS_VERDICT = "research_cards"
@@ -74,6 +73,17 @@ def _resolve_head_for_cards(connection: Any, *, universe: str, run_id: str | Non
     return None
 
 
+def _resolve_card_universes(configured: str) -> tuple[str, ...]:
+    """Return ordered universe lane names to materialize sequentially in one card run."""
+    clean = (configured or "").strip()
+    if not clean or clean.lower() == "scheduled":
+        return scheduled_universe_names() or ("all",)
+    if "," in clean:
+        parts = tuple(part.strip() for part in clean.split(",") if part.strip())
+        return parts or ("all",)
+    return (clean,)
+
+
 @external_op
 def run_research_card_materialization_op(
     context: dg.OpExecutionContext,
@@ -81,6 +91,7 @@ def run_research_card_materialization_op(
 ) -> dict[str, int]:
     fallback_cutoff = tick_from_config(config.executed_at)
     clean_subject = (config.subject_key or "").strip() or "theme:large_model_value"
+    target_universes = _resolve_card_universes(config.universe)
     verdict_cm = (
         verdict(
             RESEARCH_CARDS_VERDICT,
@@ -91,37 +102,55 @@ def run_research_card_materialization_op(
         if clean_subject == "*"
         else nullcontext(None)
     )
+    total_counts: dict[str, int] = {"written": 0, "model_glm": 0, "failed": 0, "skipped_existing": 0}
+    resolved_runs: list[str] = []
+    seen_runs: set[str] = set()
+    fallback_cards = 0
     with verdict_cm as outcome, db.connect() as connection:
-        resolved = _resolve_head_for_cards(connection, universe=config.universe, run_id=config.run_id)
-        if resolved is None:
-            context.log.warning("research_card_materialization: no governed served head found")
-            if outcome is not None:
-                outcome.pending = True
-                outcome.summary = "no governed served head"
-            return {"written": 0, "model_glm": 0, "failed": 0, "skipped_existing": 0}
-        target_run_id, target_cutoff = resolved
-        effective_cutoff = target_cutoff or fallback_cutoff
         if clean_subject == "*":
-            counts = materialize_head_research_cards(
-                connection,
-                run_id=target_run_id,
-                cutoff=effective_cutoff,
-                universe=config.universe,
-                convention=config.convention,
-            )
-            fallback_cards = int(fallback_existing_count(connection, run_id=target_run_id) or 0)
-            connection.commit()
+            for target_universe in target_universes:
+                resolved = _resolve_head_for_cards(connection, universe=target_universe, run_id=config.run_id)
+                if resolved is None:
+                    context.log.warning(
+                        "research_card_materialization: no governed served head found for %s",
+                        target_universe,
+                    )
+                    continue
+                target_run_id, target_cutoff = resolved
+                if config.run_id and target_run_id in seen_runs:
+                    continue
+                effective_cutoff = target_cutoff or fallback_cutoff
+                resolved_runs.append(target_run_id)
+                counts = materialize_head_research_cards(
+                    connection,
+                    run_id=target_run_id,
+                    cutoff=effective_cutoff,
+                    universe=target_universe,
+                    convention=config.convention,
+                )
+                if target_run_id not in seen_runs:
+                    seen_runs.add(target_run_id)
+                    fallback_cards += int(fallback_existing_count(connection, run_id=target_run_id) or 0)
+                connection.commit()
+                for key in total_counts:
+                    total_counts[key] += int(counts.get(key, 0))
+            if not resolved_runs:
+                if outcome is not None:
+                    outcome.pending = True
+                    outcome.summary = "no governed served head"
+                return total_counts
             if outcome is not None:
-                w = int(counts.get("written", 0))
-                m = int(counts.get("model_glm", 0))
-                s = int(counts.get("skipped_existing", 0))
-                f = int(counts.get("failed", 0))
+                w = total_counts["written"]
+                m = total_counts["model_glm"]
+                s = total_counts["skipped_existing"]
+                f = total_counts["failed"]
                 attempted = w + f
                 fallback_note = f", legacy_fallback={fallback_cards}" if fallback_cards > 0 else ""
+                run_label = resolved_runs[0] if len(resolved_runs) == 1 else f"{len(resolved_runs)} heads"
                 if f > 0 and w == 0:
                     outcome.failed = True
                     outcome.summary = (
-                        f"written=0, model_glm={m}, skipped={s}, failed={f}{fallback_note} for {target_run_id}"
+                        f"written=0, model_glm={m}, skipped={s}, failed={f}{fallback_note} for {run_label}"
                     )
                 elif attempted > 0 and (f / attempted) > XHS_CARD_FAILURE_RATE_CEILING:
                     outcome.failed = True
@@ -132,7 +161,16 @@ def run_research_card_materialization_op(
                     )
                 else:
                     outcome.summary = f"written={w}, model_glm={m}, skipped={s}, failed={f}{fallback_note}"
+            counts = total_counts
+            target_run_id = resolved_runs[-1]
         else:
+            target_universe = target_universes[0]
+            resolved = _resolve_head_for_cards(connection, universe=target_universe, run_id=config.run_id)
+            if resolved is None:
+                context.log.warning("research_card_materialization: no governed served head found")
+                return total_counts
+            target_run_id, target_cutoff = resolved
+            effective_cutoff = target_cutoff or fallback_cutoff
             kind = CardKind(config.card_kind)
             counts = materialize_single_research_card(
                 connection,
@@ -141,7 +179,7 @@ def run_research_card_materialization_op(
                 card_kind=kind,
                 subject_key=clean_subject,
                 convention=config.convention,
-                universe=config.universe,
+                universe=target_universe,
             )
             connection.commit()
     context.log.info(
@@ -172,21 +210,21 @@ def _build_research_cards_schedule(environment: str = settings.environment) -> d
         universes = (
             scheduled_universe_names() if environment == settings.environment else scheduled_universe_names(environment)
         )
+        if not universes:
+            return []
         return [
             dg.RunRequest(
-                run_key=f"research-cards:{universe}:{tick}",
+                run_key=f"research-cards:{tick}",
                 run_config=dg.RunConfig(
                     ops={
                         "run_research_card_materialization_op": CardMaterializationConfig(
                             executed_at=tick,
                             subject_key="*",
-                            universe=universe,
+                            universe=",".join(universes),
                         )
                     }
                 ),
-                tags={UNIVERSE_TAG: universe},
             )
-            for universe in universes
         ]
 
     return _schedule

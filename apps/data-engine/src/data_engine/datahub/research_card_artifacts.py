@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -153,14 +154,38 @@ def _materialize_card_list(
         ):
             skipped_existing += 1
             continue
+        has_tx = callable(getattr(connection, "transaction", None))
+        tx_ctx = connection.transaction() if has_tx else nullcontext()
         try:
-            outcome = generate_xhs_card_html(
-                connection,
-                card=card,
-                transport=transport,
-                now=lambda: now,
-            )
+            with tx_ctx:
+                outcome = generate_xhs_card_html(
+                    connection,
+                    card=card,
+                    transport=transport,
+                    now=lambda: now,
+                )
+                persist_card_artifact(
+                    connection,
+                    run_id=card_run_id,
+                    card=card,
+                    subject_key=subject_key,
+                    convention=convention,
+                    universe=universe,
+                    html=outcome.html,
+                    render_mode=outcome.render_mode,
+                    model=outcome.model,
+                    model_invocation_ref=outcome.invocation_id,
+                    prompt_sha256=outcome.prompt_sha256,
+                )
+            if not getattr(connection, "autocommit", False) and callable(getattr(connection, "commit", None)):
+                connection.commit()
         except Exception as exc:  # noqa: BLE001
+            if (
+                not has_tx
+                and not getattr(connection, "autocommit", False)
+                and callable(getattr(connection, "rollback", None))
+            ):
+                connection.rollback()
             failed_count += 1
             logger.warning(
                 "research_card_artifacts failed LLM card generation for %s (%s): %s",
@@ -169,19 +194,6 @@ def _materialize_card_list(
                 exc,
             )
             continue
-        persist_card_artifact(
-            connection,
-            run_id=card_run_id,
-            card=card,
-            subject_key=subject_key,
-            convention=convention,
-            universe=universe,
-            html=outcome.html,
-            render_mode=outcome.render_mode,
-            model=outcome.model,
-            model_invocation_ref=outcome.invocation_id,
-            prompt_sha256=outcome.prompt_sha256,
-        )
         written += 1
         if outcome.render_mode == "model_glm":
             model_rendered += 1
