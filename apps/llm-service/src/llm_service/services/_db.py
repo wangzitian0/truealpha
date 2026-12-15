@@ -8,9 +8,10 @@ from contextlib import contextmanager
 from typing import Any, Literal
 
 import psycopg
+from infra2_sdk.storage import Postgres
+from psycopg.rows import dict_row
 from truealpha_runtime.access import AccessContext
 from truealpha_runtime.checks import ObjectStorageCheck
-from truealpha_runtime.db_pool import close_pools, pooled_connection
 
 from llm_service.config import settings
 
@@ -43,6 +44,11 @@ def close_object_storage_check() -> None:
         check.close()
 
 
+def close_pools() -> None:
+    """Close all cached SDK PostgreSQL connection pools cleanly."""
+    Postgres.close_pools()
+
+
 @contextmanager
 def _role_connection(
     *,
@@ -50,12 +56,17 @@ def _role_connection(
     connect_timeout: int | None = None,
     pool_timeout: float | None = None,
 ) -> Iterator[psycopg.Connection[dict[str, Any]]]:
-    with pooled_connection(
-        database_url or settings.database_url,
-        connect_timeout=settings.database_connect_timeout_seconds if connect_timeout is None else connect_timeout,
+    effective_connect_timeout = (
+        settings.database_connect_timeout_seconds if connect_timeout is None else connect_timeout
+    )
+    with Postgres(
+        url=database_url or settings.database_url,
+        connect_timeout=float(effective_connect_timeout),
         pool_timeout=pool_timeout,
-        connect_fn=psycopg.connect,
-        force_direct=database_url is not None,
+    ).connection(
+        row_factory=dict_row,
+        timeout=pool_timeout,
+        direct=database_url is not None,
     ) as conn:
         yield conn
 

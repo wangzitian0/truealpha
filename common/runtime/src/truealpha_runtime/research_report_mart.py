@@ -8,6 +8,8 @@ from decimal import Decimal
 from typing import Any
 
 import psycopg
+from infra2_sdk.storage import Postgres
+from psycopg.rows import dict_row
 from pydantic import ValidationError
 from truealpha_contracts.common import FrozenModel
 from truealpha_contracts.confidence_bands import confidence_band
@@ -16,7 +18,6 @@ from truealpha_contracts.strategy import DecisionOutcome
 from truealpha_contracts.universes import id_prefix_like, universes_with_role
 
 from truealpha_runtime.access import AccessContext
-from truealpha_runtime.db_pool import pooled_connection
 from truealpha_runtime.issuer_modules_mart import (
     NO_SERVED_ROW,
     IssuerModuleReader,
@@ -354,7 +355,7 @@ class MartResearchReadRepository:
         series_upper = series_cand.upper()
         pattern = f"%{token}%" if len(token) >= 2 else clean_upper
         try:
-            with pooled_connection(self._database_url, connect_timeout=5, connect_fn=psycopg.connect) as conn:
+            with Postgres(url=self._database_url, connect_timeout=5.0).connection(row_factory=dict_row) as conn:
                 conn.execute("set local role mart_readonly")
                 conn.execute("select set_config('statement_timeout', '5s', true)")
                 row = conn.execute(
@@ -637,7 +638,7 @@ class PostgresMetricNodeValueRepository:
         if not node_key or not node_key.strip() or not 1 <= limit <= 500:
             raise ValueError("invalid node_key or limit")
         try:
-            with pooled_connection(self._database_url, connect_timeout=5, connect_fn=psycopg.connect) as conn:
+            with Postgres(url=self._database_url, connect_timeout=5.0).connection(row_factory=dict_row) as conn:
                 conn.execute("set local role mart_readonly")
                 conn.execute("select set_config('statement_timeout', '5s', true)")
                 run_id, err = resolve_strategy_governed_run(conn)

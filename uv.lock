@@ -1004,8 +1004,8 @@ wheels = [
 
 [[package]]
 name = "infra2-sdk"
-version = "4.16.1"
-source = { url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.1/infra2_sdk-4.16.1-py3-none-any.whl" }
+version = "4.16.2"
+source = { url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.2/infra2_sdk-4.16.2-py3-none-any.whl" }
 dependencies = [
     { name = "opentelemetry-api" },
     { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
@@ -1013,7 +1013,7 @@ dependencies = [
     { name = "pyyaml" },
 ]
 wheels = [
-    { url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.1/infra2_sdk-4.16.1-py3-none-any.whl", hash = "sha256:909faee190d0f20cf55f2a9a145ace8b82286f97f159224b932a688ac62f1f67" },
+    { url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.2/infra2_sdk-4.16.2-py3-none-any.whl", hash = "sha256:ad11f4add933960e3e6230f0d7aa8570f5e8ab8dd80c42da266c5ade9325ea99" },
 ]
 
 [package.optional-dependencies]
@@ -1038,6 +1038,7 @@ llm = [
 ]
 postgres = [
     { name = "psycopg", extra = ["binary"] },
+    { name = "psycopg-pool" },
 ]
 s3 = [
     { name = "boto3" },
@@ -1077,6 +1078,8 @@ requires-dist = [
     { name = "opentelemetry-sdk", marker = "extra == 'telemetry'", specifier = ">=1.24,<2" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'all'", specifier = ">=3.2,<4" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'postgres'", specifier = ">=3.2,<4" },
+    { name = "psycopg-pool", marker = "extra == 'all'", specifier = ">=3.2,<4" },
+    { name = "psycopg-pool", marker = "extra == 'postgres'", specifier = ">=3.2,<4" },
     { name = "pydantic", specifier = ">=2.7,<3" },
     { name = "pydantic-ai-slim", extras = ["openai", "openrouter", "zai"], marker = "extra == 'all'", specifier = ">=2.71.0,<3" },
     { name = "pydantic-ai-slim", extras = ["openai", "openrouter", "zai"], marker = "extra == 'llm'", specifier = ">=2.71.0,<3" },
@@ -3438,7 +3441,6 @@ dependencies = [
     { name = "httpx" },
     { name = "infra2-sdk", extra = ["http", "postgres", "s3", "telemetry"] },
     { name = "psycopg", extra = ["binary"] },
-    { name = "psycopg-pool" },
     { name = "pydantic-settings" },
     { name = "truealpha-contracts" },
 ]
@@ -3461,11 +3463,10 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.27.0" },
-    { name = "infra2-sdk", extras = ["fastapi"], marker = "extra == 'fastapi'", url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.1/infra2_sdk-4.16.1-py3-none-any.whl" },
-    { name = "infra2-sdk", extras = ["http", "telemetry", "postgres", "s3"], url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.1/infra2_sdk-4.16.1-py3-none-any.whl" },
-    { name = "infra2-sdk", extras = ["llm"], marker = "extra == 'llm'", url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.1/infra2_sdk-4.16.1-py3-none-any.whl" },
+    { name = "infra2-sdk", extras = ["fastapi"], marker = "extra == 'fastapi'", url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.2/infra2_sdk-4.16.2-py3-none-any.whl" },
+    { name = "infra2-sdk", extras = ["http", "telemetry", "postgres", "s3"], url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.2/infra2_sdk-4.16.2-py3-none-any.whl" },
+    { name = "infra2-sdk", extras = ["llm"], marker = "extra == 'llm'", url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.2/infra2_sdk-4.16.2-py3-none-any.whl" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2.0" },
-    { name = "psycopg-pool", specifier = ">=3.2.0" },
     { name = "pydantic-settings", specifier = ">=2.2.0" },
     { name = "truealpha-contracts", editable = "common/contracts" },
 ]

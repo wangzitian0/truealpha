@@ -79,6 +79,21 @@ class CoreRuntimeSettings(BaseSettings):
     def is_deployed(self) -> bool:
         return is_deployed_tier(self.environment_tier)
 
+    def to_postgres(
+        self,
+        *,
+        connect_timeout: float | None = None,
+        statement_timeout: float | None = None,
+        pool_timeout: float | None = None,
+    ) -> Postgres:
+        default_timeout = float(self.database_connect_timeout_seconds)
+        return Postgres(
+            url=self.database_url,
+            connect_timeout=default_timeout if connect_timeout is None else float(connect_timeout),
+            statement_timeout=statement_timeout,
+            pool_timeout=pool_timeout,
+        )
+
 
 class RuntimeSettings(CoreRuntimeSettings):
     s3_endpoint: str | None = _schema_field(None, "s3", required_in=DEPLOYED_TIERS)

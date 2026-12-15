@@ -302,10 +302,8 @@ def test_schema_drift_with_database_preserves_plus_and_unix_socket() -> None:
     assert unix_dsn == "postgresql:///postgres?host=/tmp/pgsock"
 
 
-def test_pooled_connection_routes_explicit_psycopg_connect_through_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
-    import psycopg
+def test_postgres_direct_connection_routes_through_connect(monkeypatch: pytest.MonkeyPatch) -> None:
     from infra2_sdk.storage import Postgres
-    from truealpha_runtime.db_pool import pooled_connection
 
     seen: list[tuple[str, dict[str, object]]] = []
 
@@ -321,12 +319,8 @@ def test_pooled_connection_routes_explicit_psycopg_connect_through_postgres(monk
         return _FakeConn()
 
     monkeypatch.setattr(Postgres, "connect", _fake_connect)
-    with pooled_connection(
-        "postgresql://user:pass@localhost:5432/testdb",
-        connect_timeout=3,
-        connect_fn=psycopg.connect,
-        force_direct=True,
-    ):
+    pg = Postgres(url="postgresql://user:pass@localhost:5432/testdb", connect_timeout=3.0)
+    with pg.connection(direct=True):
         pass
     assert len(seen) == 1
     assert seen[0][0] == "postgresql://user:pass@localhost:5432/testdb"

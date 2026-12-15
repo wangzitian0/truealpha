@@ -1,7 +1,6 @@
 """Runtime dependency boundary."""
 
 from truealpha_runtime.checks import (
-    DatabaseCheck,
     GraphStoreCheck,
     ObjectStorageCheck,
     ProbeResult,
@@ -17,7 +16,6 @@ from truealpha_runtime.storage import S3RawObjectStore, StorageError
 
 __all__ = [
     "CoreRuntimeSettings",
-    "DatabaseCheck",
     "EnvironmentTier",
     "GraphStoreCheck",
     "ObjectStorageCheck",

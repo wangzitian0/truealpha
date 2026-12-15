@@ -37,12 +37,13 @@ def _advance_health_cache_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[fl
 
 
 def _stub_healthy_checks(monkeypatch: pytest.MonkeyPatch) -> None:
-    from truealpha_runtime.checks import DatabaseCheck, GraphStoreCheck
+    import infra2_sdk.storage as sdk_storage
+    from truealpha_runtime.checks import GraphStoreCheck
 
     monkeypatch.setattr(
-        DatabaseCheck,
+        sdk_storage.Postgres,
         "probe",
-        lambda self: ProbeResult(name=self.name, ok=True, detail="ok", duration_ms=0.1),
+        lambda self, *, name="database", **_k: ProbeResult(name=name, ok=True, detail="ok", duration_ms=0.1),
     )
     monkeypatch.setattr(
         GraphStoreCheck,
