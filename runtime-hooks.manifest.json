@@ -135,14 +135,14 @@
       "argv": [
         "sh",
         "-c",
-        "set -- --url \"${APP_URL%/}\" --check-mcp-unauth --timeout-seconds 135 --interval-seconds 3; case \"${ENVIRONMENT:-}\" in preview) ;; *) set -- \"$@\" --sha-field data_engine_git_sha ;; esac; case \"${APP_VERSION_REF:-}\" in \"\"|local) ;; *) set -- \"$@\" --expected-sha \"$APP_VERSION_REF\" ;; esac; exec python3 -m infra2_sdk.delivery surface \"$@\""
+        "set -- --url \"${APP_URL%/}\" --check-mcp-unauth --timeout-seconds 60 --interval-seconds 3; case \"${ENVIRONMENT:-}\" in preview) ;; *) set -- \"$@\" --sha-field data_engine_git_sha ;; esac; case \"${APP_VERSION_REF:-}\" in \"\"|local) ;; *) set -- \"$@\" --expected-sha \"$APP_VERSION_REF\" ;; esac; exec python3 -m infra2_sdk.delivery surface \"$@\""
       ],
       "needs": [
         "running_service"
       ],
       "writes": false,
       "accepts_scale": false,
-      "timeout_seconds": 150,
+      "timeout_seconds": 75,
       "required_env": [
         "APP_URL"
       ],
@@ -165,7 +165,7 @@
       ],
       "writes": false,
       "accepts_scale": false,
-      "timeout_seconds": 210,
+      "timeout_seconds": 145,
       "bootstrap": "cd apps/app-web && bun install --frozen-lockfile && bunx playwright install --only-shell chromium",
       "required_env": [
         "TA_EMAIL",
@@ -174,7 +174,8 @@
       ],
       "cells": [
         "preview.post",
-        "staging.post"
+        "staging.post",
+        "prod.post"
       ]
     },
     {
@@ -210,7 +211,7 @@
       ],
       "writes": false,
       "accepts_scale": false,
-      "timeout_seconds": 90,
+      "timeout_seconds": 80,
       "required_env": [
         "APP_URL"
       ],

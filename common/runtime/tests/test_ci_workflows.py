@@ -30,7 +30,7 @@ EXPECTED_CELL_CHECKS = {
     "staging.operation": ["smoke"],
     "staging.post": ["health", "walk_tree", "prod_surface"],
     "prod.operation": ["smoke"],
-    "prod.post": ["health", "prod_surface"],
+    "prod.post": ["health", "walk_tree", "prod_surface"],
     "scheduled_audit": ["health", "nightly_verdicts"],
 }
 
