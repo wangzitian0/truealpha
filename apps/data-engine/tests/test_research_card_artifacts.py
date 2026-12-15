@@ -384,14 +384,41 @@ def test_cards_lane_records_research_cards_verdict_and_schedule(monkeypatch: Any
     cards.run_research_card_materialization_op(ctx, single_cfg)
     assert recorded == []
 
-    # 6. Formal Dagster schedule emits full-head RunRequest per scheduled universe
+    # 6. Formal Dagster schedule emits ONE sequential full-head RunRequest per tick (#2056, #2068)
+    from data_engine.environment_universes import scheduled_universe_names
+
     sched = cards._build_research_cards_schedule("staging")
     tick = datetime(2026, 11, 30, 4, 30, tzinfo=UTC)
     reqs = list(sched.evaluate_tick(dg.build_schedule_context(scheduled_execution_time=tick)).run_requests)
-    assert reqs
-    assert all(
-        req.run_config["ops"]["run_research_card_materialization_op"]["config"]["subject_key"] == "*" for req in reqs
+    assert len(reqs) == 1
+    sched_cfg = reqs[0].run_config["ops"]["run_research_card_materialization_op"]["config"]
+    assert sched_cfg["subject_key"] == "*"
+    expected_universes = scheduled_universe_names("staging")
+    assert sched_cfg["universe"] == ",".join(expected_universes)
+
+    seen_universes: list[str] = []
+    recorded.clear()
+    monkeypatch.setattr(
+        cards,
+        "_resolve_head_for_cards",
+        lambda _conn, *, universe, run_id: (f"capture-run:{universe}", datetime(2026, 9, 30, 0, 0, tzinfo=UTC)),
     )
+
+    def _track_materialize(_conn: Any, *, universe: str, **_kw: Any) -> dict[str, int]:
+        seen_universes.append(universe)
+        return {"written": 2, "model_glm": 2, "failed": 0, "skipped_existing": 0}
+
+    monkeypatch.setattr(cards, "materialize_head_research_cards", _track_materialize)
+    monkeypatch.setattr(cards, "fallback_existing_count", lambda *_a, **_k: 0)
+    totals = cards.run_research_card_materialization_op(ctx, cards.CardMaterializationConfig(**sched_cfg))
+    assert seen_universes == list(expected_universes)
+    assert totals == {
+        "written": 2 * len(expected_universes),
+        "model_glm": 2 * len(expected_universes),
+        "failed": 0,
+        "skipped_existing": 0,
+    }
+    assert recorded and recorded[0][1] is True
 
 
 def test_strategy_summary_pagination_verify_card_html_and_build_card_prompt(monkeypatch: Any) -> None:
@@ -683,3 +710,151 @@ def test_real_verifier_allows_inline_svg_xmlns_and_blocks_xss_inside_materialize
     assert res == {"written": 1, "model_glm": 1, "failed": 0, "skipped_existing": 0}
     assert len(persisted) == 1
     assert "http://www.w3.org/2000/svg" in persisted[0]
+
+
+def test_materialize_card_list_isolates_sql_error_with_savepoint_and_commits_per_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SQL error during card #1 rolls back only its SAVEPOINT and never triggers InFailedSqlTransaction on card #2 (#2056)."""
+    cutoff = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+
+    def _card(sid: str) -> mod.ResearchCard:
+        return mod.ResearchCard(
+            card_kind=CardKind.COMPANY,
+            title=f"{sid} Card",
+            cutoff_at=cutoff,
+            generated_from_report_id=f"report:{sid}",
+            research_risk_note="Research hypothesis.",
+            source_attribution="TrueAlpha",
+            subjects=(
+                CardSubject(
+                    subject_id=sid,
+                    display_name=sid,
+                    availability=AvailabilityStatus.AVAILABLE,
+                    claim_class=ClaimClass.RESEARCH_HYPOTHESIS,
+                    metrics=(),
+                ),
+            ),
+        )
+
+    class _TxCtx:
+        def __init__(self, conn: _SavepointConn) -> None:
+            self._conn = conn
+            self._saved_failed = False
+
+        def __enter__(self) -> _TxCtx:
+            self._conn.savepoints_entered += 1
+            self._saved_failed = self._conn.in_failed_tx
+            return self
+
+        def __exit__(self, exc_type: Any, _exc: Any, _tb: Any) -> None:
+            if exc_type is not None:
+                self._conn.in_failed_tx = self._saved_failed
+                self._conn.savepoint_rollbacks += 1
+
+    class _SavepointConn:
+        autocommit = False
+
+        def __init__(self) -> None:
+            self.in_failed_tx = False
+            self.savepoints_entered = 0
+            self.savepoint_rollbacks = 0
+            self.commits = 0
+            self.persisted: list[str] = []
+
+        def transaction(self) -> _TxCtx:
+            return _TxCtx(self)
+
+        def commit(self) -> None:
+            if self.in_failed_tx:
+                raise RuntimeError("InFailedSqlTransaction on commit")
+            self.commits += 1
+
+        def execute(self, sql: str, params: Any = None) -> Any:
+            if self.in_failed_tx:
+                raise RuntimeError("InFailedSqlTransaction: current transaction is aborted")
+            if "insert into mart.research_card_artifacts" in sql:
+                subject_key = str(params[3])
+                if subject_key == "FAIL_PERSIST":
+                    self.in_failed_tx = True
+                    raise RuntimeError("simulated SQL insert error")
+                self.persisted.append(subject_key)
+            return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [])
+
+    def _fake_generate(conn: _SavepointConn, *, card: mod.ResearchCard, **_kw: Any) -> Any:
+        sid = card.subjects[0].subject_id
+        if sid == "FAIL_GEN":
+            conn.in_failed_tx = True
+            raise RuntimeError("simulated SQL error in llm.invoke")
+        return SimpleNamespace(
+            html="<html><body>card</body></html>",
+            render_mode="model_glm",
+            model="glm-5.3-flash",
+            invocation_id=f"inv:{sid}",
+            prompt_sha256="c" * 64,
+        )
+
+    monkeypatch.setattr(mod, "generate_xhs_card_html", _fake_generate)
+
+    conn = _SavepointConn()
+    res = mod._materialize_card_list(
+        conn,  # type: ignore[arg-type]
+        [
+            ("run:1", "FAIL_GEN", _card("FAIL_GEN")),
+            ("run:1", "FAIL_PERSIST", _card("FAIL_PERSIST")),
+            ("run:1", "NVDA", _card("NVDA")),
+        ],
+        convention="historical_cagr",
+        universe="topt",
+        now=cutoff,
+    )
+    assert res == {"written": 1, "model_glm": 1, "failed": 2, "skipped_existing": 0}
+    assert conn.savepoints_entered == 3
+    assert conn.savepoint_rollbacks == 2
+    assert conn.commits == 1
+    assert conn.persisted == ["NVDA"]
+    assert conn.in_failed_tx is False
+
+    # Also verify guarded rollback fallback when connection has no .transaction() method.
+    class _NoTxConn:
+        autocommit = False
+
+        def __init__(self) -> None:
+            self.in_failed_tx = False
+            self.rollbacks = 0
+            self.commits = 0
+            self.persisted: list[str] = []
+
+        def commit(self) -> None:
+            self.commits += 1
+
+        def rollback(self) -> None:
+            self.in_failed_tx = False
+            self.rollbacks += 1
+
+        def execute(self, sql: str, params: Any = None) -> Any:
+            if self.in_failed_tx:
+                raise RuntimeError("InFailedSqlTransaction: current transaction is aborted")
+            if "insert into mart.research_card_artifacts" in sql:
+                subject_key = str(params[3])
+                if subject_key == "FAIL_PERSIST":
+                    self.in_failed_tx = True
+                    raise RuntimeError("simulated SQL error")
+                self.persisted.append(subject_key)
+            return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [])
+
+    no_tx_conn = _NoTxConn()
+    res_no_tx = mod._materialize_card_list(
+        no_tx_conn,  # type: ignore[arg-type]
+        [
+            ("run:1", "FAIL_PERSIST", _card("FAIL_PERSIST")),
+            ("run:1", "MSFT", _card("MSFT")),
+        ],
+        convention="historical_cagr",
+        universe="topt",
+        now=cutoff,
+    )
+    assert res_no_tx == {"written": 1, "model_glm": 1, "failed": 1, "skipped_existing": 0}
+    assert no_tx_conn.rollbacks == 1
+    assert no_tx_conn.commits == 1
+    assert no_tx_conn.persisted == ["MSFT"]
