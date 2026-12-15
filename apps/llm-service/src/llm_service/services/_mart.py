@@ -269,10 +269,7 @@ def load_wide_panel_from_cursor(cur: Any, node_keys: tuple[str, ...]) -> dict[st
              v.confidence::text as confidence,
              coalesce(v.availability_status, 'unavailable') as availability_status
       from mart.metric_node_values v
-      left join lateral (
-        select ei.legacy_id from mart.entity_identity ei
-        where ei.entity_id::text = v.issuer_id order by ei.legacy_id limit 1
-      ) ei on true
+      left join mart.entity_identity ei on ei.entity_id::text = v.issuer_id
       where {served_run_predicate("v.run_id")}
         and v.node_key = any(%s::text[])
       order by coalesce(ei.legacy_id, v.issuer_id), v.node_key, v.period desc

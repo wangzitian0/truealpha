@@ -402,7 +402,7 @@ def test_resolve_issuer_identity_bridges_split_cik_and_lei_rows_via_basic_info(
             if sql.startswith(("savepoint", "release savepoint", "rollback to savepoint")):
                 self._rows = []
                 return
-            if "from mart.issuer_basic_info" in sql:
+            if "from mart.issuer_profiles" in sql:
                 if self.fail_basic_info:
                     raise psycopg.errors.UndefinedTable("missing view")
                 self._rows = [bi_row]
@@ -424,14 +424,14 @@ def test_resolve_issuer_identity_bridges_split_cik_and_lei_rows_via_basic_info(
     assert "JPM" in cands
     assert legacy["d2efd84f-e4c7-5d78-83c7-73f4e74e3047"] == "issuer:lei:8I5DZWZKVSZI1NUHU748"
 
-    # Missing/inaccessible mart.issuer_basic_info rolls back its nested savepoint without breaking Pass 1
+    # Missing/inaccessible mart.issuer_profiles bridge rolls back its nested savepoint without breaking Pass 1
     degraded_cur = _FakeCur(fail_basic_info=True)
     fallback_cands, _ = issuer_modules_mart.resolve_issuer_identity_from_cursor(degraded_cur, "issuer:cik:0000019617")
     assert "ded21770-989c-5e92-9e15-e3dfac0e35a1" in fallback_cands
     assert "rollback to savepoint _issuer_bi_sp" in degraded_cur.sqls
 
     def _fake_query(_url: str, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-        if "from mart.issuer_basic_info" in sql:
+        if "from mart.issuer_profiles" in sql:
             return [bi_row]
         queries = set(params[0]) if params else set()
         out = []

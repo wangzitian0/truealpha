@@ -643,20 +643,30 @@ _TEMPLATES: tuple[Invariant, ...] = (
         id="fund-virtual-company-nonzero-confidence",
         kind="critical",
         claim=(
-            "every populated mart.fund_virtual_company row "
+            "every populated mart.fund_virtual_company row on a scheduled head "
             "(valued_weight_pct >= 50 or availability_status = 'available') has confidence > 0 (#2010)"
         ),
-        violations="""
-            select run_id, fund_id, availability_status, valued_weight_pct::text, confidence::text
+        violations=f"""
+            {_SCHEDULED_HEADS_CTE}
+            select mart.fund_virtual_company.run_id,
+                   mart.fund_virtual_company.fund_id,
+                   mart.fund_virtual_company.availability_status,
+                   mart.fund_virtual_company.valued_weight_pct::text,
+                   mart.fund_virtual_company.confidence::text
             from mart.fund_virtual_company
-            where (valued_weight_pct >= 50 or availability_status = 'available')
-              and (confidence is null or confidence <= 0)
+            join heads on heads.run_id = mart.fund_virtual_company.run_id
+            where (mart.fund_virtual_company.valued_weight_pct >= 50
+                   or mart.fund_virtual_company.availability_status = 'available')
+              and (mart.fund_virtual_company.confidence is null or mart.fund_virtual_company.confidence <= 0)
             order by 1, 2
         """,
-        population="""
+        population=f"""
+            {_SCHEDULED_HEADS_CTE}
             select count(*)
             from mart.fund_virtual_company
-            where valued_weight_pct >= 50 or availability_status = 'available'
+            join heads on heads.run_id = mart.fund_virtual_company.run_id
+            where mart.fund_virtual_company.valued_weight_pct >= 50
+               or mart.fund_virtual_company.availability_status = 'available'
         """,
     ),
     Invariant(

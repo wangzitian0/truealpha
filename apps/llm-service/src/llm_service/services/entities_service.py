@@ -81,33 +81,56 @@ THEME_ROWS_SQL = """
 """
 
 _COMPANY_DECISION_SQL = f"""
-  select d.issuer_id, d.strategy_run_id, sr.corpus_sha256,
-         to_char(d.cutoff_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as cutoff_at,
-         d.eligible, d.tier,
-         d.capital_adjusted_labor_efficiency::text as capital_adjusted_labor_efficiency,
-         d.labor_efficiency_metric,
-         d.valuation_gap::text as valuation_gap,
-         d.current_price_to_sales::text as current_price_to_sales,
-         d.target_price_to_sales::text as target_price_to_sales,
-         d.current_price_to_gross_profit::text as current_price_to_gross_profit,
-         d.target_price_to_gross_profit::text as target_price_to_gross_profit,
-         d.outcome, d.exclusion_reason, d.rank,
-         d.target_weight::text as target_weight,
-         d.peg::text as peg, d.peg_rank, d.peg_reason_codes,
-         d.availability_status,
-         d.source_evidence_status,
+  with top_decision as (
+    select d.issuer_id, d.strategy_run_id, sr.corpus_sha256,
+           to_char(d.cutoff_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as cutoff_at,
+           d.eligible, d.tier,
+           d.capital_adjusted_labor_efficiency::text as capital_adjusted_labor_efficiency,
+           d.labor_efficiency_metric,
+           d.valuation_gap::text as valuation_gap,
+           d.current_price_to_sales::text as current_price_to_sales,
+           d.target_price_to_sales::text as target_price_to_sales,
+           d.current_price_to_gross_profit::text as current_price_to_gross_profit,
+           d.target_price_to_gross_profit::text as target_price_to_gross_profit,
+           d.outcome, d.exclusion_reason, d.rank,
+           d.target_weight::text as target_weight,
+           d.peg::text as peg, d.peg_rank, d.peg_reason_codes,
+           d.availability_status,
+           d.source_evidence_status,
+           scope.capture_run_id
+    from mart.strategy_decisions d
+    left join mart.strategy_runs sr on sr.strategy_run_id = d.strategy_run_id
+    left join mart.strategy_run_capture scope on scope.strategy_run_id = d.strategy_run_id
+    where d.issuer_id = any(%s::text[])
+      and {served_run_predicate("scope.capture_run_id")}
+    order by d.cutoff_at desc
+    limit 1
+  )
+  select td.issuer_id, td.strategy_run_id, td.corpus_sha256,
+         td.cutoff_at,
+         td.eligible, td.tier,
+         td.capital_adjusted_labor_efficiency,
+         td.labor_efficiency_metric,
+         td.valuation_gap,
+         td.current_price_to_sales,
+         td.target_price_to_sales,
+         td.current_price_to_gross_profit,
+         td.target_price_to_gross_profit,
+         td.outcome, td.exclusion_reason, td.rank,
+         td.target_weight,
+         td.peg, td.peg_rank, td.peg_reason_codes,
+         td.availability_status,
+         td.source_evidence_status,
          m.confidence, m.reason_codes,
          sh.head_age_hours, sh.head_limit_hours, sh.head_freshness,
          (sh.head_run_id is not null) as head_governed
-  from mart.strategy_decisions d
-  left join mart.strategy_runs sr on sr.strategy_run_id = d.strategy_run_id
-  left join mart.strategy_run_capture scope on scope.strategy_run_id = d.strategy_run_id
+  from top_decision td
   left join lateral (
     select m.confidence::text as confidence, m.reason_codes
     from mart.metric_node_values m
-    where m.run_id = scope.capture_run_id
-      and m.issuer_id = d.issuer_id
-      and m.node_key = coalesce(d.labor_efficiency_metric, 'gppe_uniform_charge_v0')
+    where m.run_id = td.capture_run_id
+      and m.issuer_id = td.issuer_id
+      and m.node_key = coalesce(td.labor_efficiency_metric, 'gppe_uniform_charge_v0')
     order by m.period desc, m.node_id
     limit 1
   ) m on true
@@ -118,15 +141,12 @@ _COMPANY_DECISION_SQL = f"""
            h.freshness as head_freshness
     from mart.served_head h
     join mart.served_artifact sa on sa.artifact_key = h.artifact_key
-    where h.run_id = scope.capture_run_id
+    where h.run_id = td.capture_run_id
       and h.run_id is not null
       and sa.served_to = 'consumers'
     order by h.advanced_at desc
     limit 1
   ) sh on true
-  where d.issuer_id = any(%s::text[])
-    and {served_run_predicate("scope.capture_run_id")}
-  order by d.cutoff_at desc limit 1
 """
 _FUND_VIRTUAL_COLS = (
     "f.fund_id, coalesce(f.fund_name, f.fund_id) as fund_name,"
@@ -626,18 +646,119 @@ def _extract_cik_candidates(candidates: list[str]) -> list[str]:
 
 
 _ISSUER_BASIC_INFO_SQL = """
-select canonical_name, primary_ticker, primary_exchange, cik, sic,
-       sic_description, sector_gics_or_sic, fiscal_year_end,
-       state_of_incorporation, entity_type,
-       market_cap::text as market_cap,
-       market_cap_confidence::text as market_cap_confidence,
-       shares_outstanding::text as shares_outstanding,
-       close_price::text as close_price,
-       as_of_cutoff
-from mart.issuer_basic_info
-where issuer_id = any(%s::text[])
-   or (cardinality(%s::text[]) > 0 and cik = any(%s::text[]))
-order by (issuer_id = any(%s::text[])) desc, (market_cap is not null) desc
+with matched_issuers as materialized (
+  select ei.entity_id
+  from mart.entity_identity ei
+  where ei.kind = 'issuer'
+    and ei.entity_id::text = any(%s::text[])
+  union
+  select ei.entity_id
+  from mart.entity_identity ei
+  where ei.kind = 'issuer'
+    and ei.cik is not null
+    and lpad(btrim(ei.cik), 10, '0') = any(%s::text[])
+  union
+  select p.issuer_id as entity_id
+  from mart.issuer_profiles p
+  where p.cik = any(array(
+    select c::integer from unnest(%s::text[]) as c
+    where c ~ '^[0-9]{1,10}$' and c::bigint between 1 and 2147483647
+  ))
+),
+matched_keys as materialized (
+  select ei.entity_id,
+         ei.entity_id::text as issuer_id,
+         ei.legacy_id,
+         ei.name,
+         ei.current_ticker,
+         ei.cik,
+         ei.listing_id
+  from matched_issuers mi
+  join mart.entity_identity ei on ei.entity_id = mi.entity_id
+  where ei.kind = 'issuer'
+),
+active_heads as materialized (
+  select h.run_id, h.advanced_at
+  from mart.served_head h
+  join mart.served_artifact sa on sa.artifact_key = h.artifact_key
+  where h.run_id is not null
+    and sa.served_to = 'consumers'::text
+),
+lookup_keys as materialized (
+  select issuer_id as lookup_id from matched_keys
+  union
+  select legacy_id as lookup_id from matched_keys where legacy_id is not null
+),
+latest_nodes as (
+  select distinct on (m.issuer_id, m.node_key)
+         m.issuer_id,
+         m.node_key,
+         m.value,
+         m.confidence,
+         m.period
+  from mart.metric_node_values m
+  join active_heads h on h.run_id = m.run_id
+  join lookup_keys lk on lk.lookup_id = m.issuer_id
+  where m.node_key in ('market_cap', 'shares_outstanding', 'price')
+  order by m.issuer_id, m.node_key, h.advanced_at desc, m.period desc, m.run_id desc
+),
+mkt_by_issuer as (
+  select issuer_id,
+         max(case when node_key = 'market_cap' then value end) as market_cap,
+         max(case when node_key = 'market_cap' then confidence end) as market_cap_confidence,
+         max(case when node_key = 'shares_outstanding' then value end) as shares_outstanding,
+         max(case when node_key = 'price' then value end) as close_price,
+         max(period) as as_of_cutoff
+  from latest_nodes
+  group by issuer_id
+)
+select ei.name as canonical_name,
+       coalesce(
+         case
+           when split_part(ei.listing_id, ':', 2) in ('xnas', 'xnys', 'arcx', 'bats')
+             then nullif(upper(split_part(ei.listing_id, ':', 3)), '')
+         end,
+         ei.current_ticker
+       ) as primary_ticker,
+       coalesce(p.primary_exchange, nullif(split_part(ei.listing_id, ':', 2), '')) as primary_exchange,
+       coalesce(lpad(p.cik::text, 10, '0'), ei.cik) as cik,
+       p.sic,
+       p.sic_description,
+       coalesce(p.sic_description, p.category) as sector_gics_or_sic,
+       p.fiscal_year_end,
+       p.state_of_incorporation,
+       p.entity_type,
+       coalesce(mkt_e.market_cap, mkt_l.market_cap)::text as market_cap,
+       coalesce(mkt_e.market_cap_confidence, mkt_l.market_cap_confidence)::text as market_cap_confidence,
+       coalesce(mkt_e.shares_outstanding, mkt_l.shares_outstanding)::text as shares_outstanding,
+       coalesce(mkt_e.close_price, mkt_l.close_price)::text as close_price,
+       coalesce(mkt_e.as_of_cutoff, mkt_l.as_of_cutoff) as as_of_cutoff
+from matched_keys ei
+left join lateral (
+  select p.cik,
+         p.sic,
+         p.sic_description,
+         p.category,
+         p.fiscal_year_end,
+         p.state_of_incorporation,
+         p.entity_type,
+         p.primary_exchange,
+         (p.issuer_id = ei.entity_id) as exact_match
+  from mart.issuer_profiles p
+  where p.issuer_id = ei.entity_id
+     or (ei.cik ~ '^[0-9]+$' and ei.cik::bigint between 1 and 2147483647 and p.cik = ei.cik::integer)
+  order by (p.issuer_id = ei.entity_id) desc, p.knowable_at desc, p.recorded_at desc
+  limit 1
+) p on true
+left join mkt_by_issuer mkt_e on mkt_e.issuer_id = ei.issuer_id
+left join mkt_by_issuer mkt_l on ei.legacy_id is not null and mkt_l.issuer_id = ei.legacy_id
+order by (ei.issuer_id = any(%s::text[])) desc,
+         (coalesce(mkt_e.market_cap, mkt_l.market_cap) is not null) desc,
+         (p.exact_match is true) desc,
+         (p.sic is not null) desc,
+         (coalesce(p.primary_exchange, nullif(split_part(ei.listing_id, ':', 2), '')) ~ '^[A-Z]+$') desc,
+         (ei.current_ticker is not null) desc,
+         ei.issuer_id
 limit 1
 """
 

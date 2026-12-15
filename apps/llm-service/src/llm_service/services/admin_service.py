@@ -1181,53 +1181,17 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
               where source is not null and {REGISTERED_RAW_SOURCE_FILTER}
             )
             select s.source,
-                   agg.fetches_total,
-                   agg.fetches_24h,
-                   agg.last_fetch_ts::text as last_fetch
+                   null::int as fetches_total,
+                   (select count(*)::int from raw.fetches f where f.source = s.source and f.recorded_at > now() - interval '24 hours') as fetches_24h,
+                   (select f.recorded_at from raw.fetches f where f.source = s.source order by f.recorded_at desc limit 1)::text as last_fetch
             from filtered_sources s
-            cross join lateral (
-              select (select count(*)::int from raw.fetches f where f.source = s.source) as fetches_total,
-                     (select count(*)::int from raw.fetches f where f.source = s.source and f.recorded_at > now() - interval '24 hours') as fetches_24h,
-                     (select f.recorded_at from raw.fetches f where f.source = s.source order by f.recorded_at desc limit 1) as last_fetch_ts
-            ) agg
-            order by agg.last_fetch_ts desc nulls last, agg.fetches_total desc
+            order by last_fetch desc nulls last, fetches_24h desc
             limit 12
             """,
             label="sources",
             timings=timings,
             degraded=degraded,
         )
-        if "sources" in degraded:
-            sources = _optional_rows(
-                cur,
-                f"""
-                with recursive distinct_sources as (
-                  (select source from raw.fetches order by source asc limit 1)
-                  union all
-                  select (
-                    select f.source from raw.fetches f
-                    where f.source > d.source
-                    order by f.source asc limit 1
-                  )
-                  from distinct_sources d
-                  where d.source is not null
-                ),
-                filtered_sources as (
-                  select source from distinct_sources
-                  where source is not null and {REGISTERED_RAW_SOURCE_FILTER}
-                )
-                select s.source,
-                       null::int as fetches_total,
-                       (select count(*)::int from raw.fetches f where f.source = s.source and f.recorded_at > now() - interval '24 hours') as fetches_24h,
-                       (select f.recorded_at from raw.fetches f where f.source = s.source order by f.recorded_at desc limit 1)::text as last_fetch
-                from filtered_sources s
-                order by last_fetch desc nulls last, fetches_24h desc
-                limit 12
-                """,
-                label="sources_fast",
-                timings=timings,
-                degraded=degraded,
-            )
         recent_status = _optional_rows(
             cur,
             "select run_id, universe_id, cutoff::text as cutoff_str, "
@@ -1269,7 +1233,7 @@ def get_datahub_stats(*, database_url: str | None = None) -> DatahubStatsRespons
         ledger_bundle = _optional_rows(
             cur,
             f"""
-            with base_14d as materialized (
+            with base_14d as not materialized (
               select l.called_at,
                      (l.called_at at time zone 'utc')::date as day,
                      l.source,
