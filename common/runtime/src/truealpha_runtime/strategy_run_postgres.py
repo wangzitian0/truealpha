@@ -7,6 +7,7 @@ from decimal import InvalidOperation
 from typing import Any
 
 import psycopg
+from infra2_sdk.storage import Postgres
 from psycopg.rows import dict_row
 from pydantic import ValidationError
 from truealpha_contracts.execution import AvailabilityStatus
@@ -15,7 +16,6 @@ from truealpha_contracts.strategy import DecisionOutcome
 from truealpha_contracts.universes import id_prefix_like, universes_with_role
 
 from truealpha_runtime.access import AccessContext
-from truealpha_runtime.db_pool import pooled_connection
 from truealpha_runtime.strategy_run import (
     StrategyRunDecision,
     StrategyRunDefinition,
@@ -395,12 +395,7 @@ class PostgresStrategyRunRepository:
     ) -> StrategyRunReport | StrategyRunUnavailable:
         try:
             with (
-                pooled_connection(
-                    self._database_url,
-                    connect_timeout=5,
-                    use_dict_row=False,
-                    connect_fn=psycopg.connect,
-                ) as connection,
+                Postgres(url=self._database_url, connect_timeout=5.0).connection() as connection,
                 connection.cursor(row_factory=dict_row) as cursor,
             ):
                 cursor.execute("set local role mart_readonly")

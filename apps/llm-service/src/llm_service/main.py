@@ -15,7 +15,7 @@ from infra2_sdk.config import EnvironmentManifest, assert_env
 from infra2_sdk.service import init_service, serve
 from starlette.types import ASGIApp, Receive, Scope, Send
 from truealpha_contracts.environment_contract import load_environment_contract
-from truealpha_runtime.checks import DatabaseCheck, GraphStoreCheck, redact_postgres_exception, redact_s3_exception
+from truealpha_runtime.checks import GraphStoreCheck, redact_postgres_exception, redact_s3_exception
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from llm_service.api.v1 import admin, auth, entities, library, panel, strategy
@@ -286,9 +286,17 @@ app.include_router(admin.router)
 init_service(
     app,
     "truealpha-llm-service",
-    manifest=EnvironmentManifest.from_model(Settings, source="apps/llm-service"),
+    manifest=EnvironmentManifest.from_model(
+        Settings,
+        source="apps/llm-service",
+        include_shared_env=("runtime_identity", "telemetry"),
+    ),
     checks={
-        "database": DatabaseCheck(settings),
+        "database": lambda: settings.to_postgres(
+            connect_timeout=min(float(settings.database_connect_timeout_seconds), 2.0),
+            statement_timeout=1.5,
+            pool_timeout=1.5,
+        ).probe(name="database", pooled=True),
         "graph_store": GraphStoreCheck(settings, role="app_ops_reader"),
         "object_storage": get_object_storage_check(settings),
     },

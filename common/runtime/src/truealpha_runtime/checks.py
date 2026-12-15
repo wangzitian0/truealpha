@@ -11,7 +11,6 @@ from infra2_sdk.storage import S3, Postgres
 from infra2_sdk.telemetry import redact
 
 from truealpha_runtime.config import RuntimeSettings
-from truealpha_runtime.db_pool import pooled_connection
 
 if TYPE_CHECKING:
     from truealpha_runtime.storage import S3RawObjectStore
@@ -39,45 +38,6 @@ def _run_probe(name: str, fn: Callable[[], ProbeResult], on_error: Callable[[Exc
         )
 
 
-class DatabaseCheck:
-    name = "database"
-
-    def __init__(self, settings: RuntimeSettings) -> None:
-        self.settings = settings
-
-    def probe(self) -> ProbeResult:
-        started = time.perf_counter()
-
-        def _check() -> ProbeResult:
-            with pooled_connection(
-                self.settings.database_url,
-                connect_timeout=min(int(self.settings.database_connect_timeout_seconds), 2),
-                pool_timeout=1.5,
-                use_dict_row=False,
-            ) as connection:
-                connection.execute("set local statement_timeout = '1500ms'")
-                connection.execute("select 1").fetchone()
-            return ProbeResult(
-                name=self.name,
-                ok=True,
-                detail="ok",
-                duration_ms=(time.perf_counter() - started) * 1000,
-            )
-
-        return _run_probe(
-            self.name,
-            _check,
-            lambda exc: redact_postgres_exception(
-                exc,
-                database_url=self.settings.database_url,
-                connect_timeout_seconds=self.settings.database_connect_timeout_seconds,
-            ),
-        )
-
-    def __call__(self) -> ProbeResult:
-        return self.probe()
-
-
 _ALLOWED_GRAPH_ROLES: frozenset[str] = frozenset({"app_ops_reader"})
 
 
@@ -94,12 +54,10 @@ class GraphStoreCheck:
         started = time.perf_counter()
 
         def _check() -> ProbeResult:
-            with pooled_connection(
-                self.settings.database_url,
-                connect_timeout=min(int(self.settings.database_connect_timeout_seconds), 2),
+            with self.settings.to_postgres(
+                connect_timeout=min(float(self.settings.database_connect_timeout_seconds), 2.0),
                 pool_timeout=1.5,
-                use_dict_row=False,
-            ) as connection:
+            ).connection() as connection:
                 if self._role is not None:
                     connection.execute(f"set local role {self._role}")  # noqa: S608 — role checked against closed literal set
                 connection.execute("set local statement_timeout = '1500ms'")
@@ -233,7 +191,6 @@ class ObjectStorageCheck:
 
 
 __all__ = [
-    "DatabaseCheck",
     "GraphStoreCheck",
     "ObjectStorageCheck",
     "ProbeResult",

@@ -40,8 +40,9 @@ def test_the_manifest_declares_the_name_as_a_code_default(name: str) -> None:
 
 
 def test_the_otel_endpoint_default_keeps_telemetry_off() -> None:
-    """`Telemetry.init` exports only when an endpoint is set. An empty default is the off state."""
-    assert Settings.model_fields["otel_exporter_otlp_endpoint"].default == ""
+    """`Telemetry.init` exports only when an endpoint is set; shared telemetry keys come from `infra2_sdk`."""
+    assert "otel_exporter_otlp_endpoint" not in Settings.model_fields
+    assert _fields()["OTEL_EXPORTER_OTLP_ENDPOINT"]["empty_ok"] is True
 
 
 def test_the_webserver_port_default_is_the_image_port() -> None:

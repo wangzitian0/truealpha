@@ -17,17 +17,6 @@ esac
 
 # Boot validation (#1210). Refuse to start when a deployed-required or manifest-required
 # variable is missing or blank. Checks names only and never prints values.
-python -c "
-import os
-from infra2_sdk.config import EnvironmentTier, assert_env, resolve_tier
-raw = (os.environ.get('ENVIRONMENT') or '').strip()
-try:
-    tier = resolve_tier(raw) if raw else EnvironmentTier.PRODUCTION
-except ValueError:
-    tier = EnvironmentTier.PRODUCTION
-if tier in {EnvironmentTier.LOCAL_DEV, EnvironmentTier.LOCAL_TEST, EnvironmentTier.GITHUB_CI}:
-    tier = EnvironmentTier.PRODUCTION
-assert_env('apps/data-engine/required-env.generated.json', tier=tier)
-"
+python -m infra2_sdk.config assert apps/data-engine/required-env.generated.json --deployed
 
 exec "$@"

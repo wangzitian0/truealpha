@@ -5,12 +5,11 @@ from __future__ import annotations
 from typing import Any, Final, Literal, Protocol
 
 import psycopg
+from infra2_sdk.storage import Postgres
 from psycopg.rows import dict_row
 from pydantic import SerializerFunctionWrapHandler, model_serializer
 from truealpha_contracts.common import FrozenModel, drop_none_fields
 from truealpha_contracts.execution import AvailabilityStatus, InputEvidenceStatus
-
-from truealpha_runtime.db_pool import pooled_connection
 
 NO_SERVED_ROW: Final = "no_row_in_served_head"
 
@@ -241,7 +240,7 @@ def _display_keys_for_row(row: dict[str, Any]) -> tuple[str, ...]:
 
 def _query_rows(database_url: str, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
     with (
-        pooled_connection(database_url, connect_timeout=5, connect_fn=psycopg.connect) as conn,
+        Postgres(url=database_url, connect_timeout=5.0).connection() as conn,
         conn.cursor(row_factory=dict_row) as cur,
     ):
         cur.execute("set local role mart_readonly")

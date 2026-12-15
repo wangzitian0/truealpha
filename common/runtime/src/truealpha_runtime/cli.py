@@ -5,7 +5,7 @@ from typing import Protocol
 
 from infra2_sdk.service import ProbeResult
 
-from truealpha_runtime.checks import DatabaseCheck, GraphStoreCheck, ObjectStorageCheck
+from truealpha_runtime.checks import GraphStoreCheck, ObjectStorageCheck
 from truealpha_runtime.config import RuntimeSettings
 from truealpha_runtime.storage import S3RawObjectStore, StorageError
 
@@ -16,6 +16,20 @@ class _ProbeCheck(Protocol):
     name: str
 
     def probe(self) -> ProbeResult: ...
+
+
+class _DatabaseProbeCheck:
+    name = "database"
+
+    def __init__(self, settings: RuntimeSettings) -> None:
+        self._postgres = settings.to_postgres(
+            connect_timeout=min(float(settings.database_connect_timeout_seconds), 2.0),
+            statement_timeout=1.5,
+            pool_timeout=1.5,
+        )
+
+    def probe(self) -> ProbeResult:
+        return self._postgres.probe(name=self.name, pooled=True)
 
 
 def _run_probes(checks: tuple[_ProbeCheck, ...]) -> tuple[ProbeResult, ...]:
@@ -64,7 +78,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if report.mismatched or report.failed or not report.scanned else 0
     if not args.live:
         return 0
-    checks: tuple[_ProbeCheck, ...] = (DatabaseCheck(settings), GraphStoreCheck(settings), ObjectStorageCheck(settings))
+    checks: tuple[_ProbeCheck, ...] = (
+        _DatabaseProbeCheck(settings),
+        GraphStoreCheck(settings),
+        ObjectStorageCheck(settings),
+    )
     results = _run_probes(checks)
     unhealthy = False
     for check, result in zip(checks, results, strict=True):

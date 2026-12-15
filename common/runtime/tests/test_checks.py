@@ -8,7 +8,6 @@ from botocore.exceptions import ClientError
 from infra2_sdk.service import ProbeResult
 from truealpha_runtime import checks as checks_module
 from truealpha_runtime.checks import (
-    DatabaseCheck,
     GraphStoreCheck,
     ObjectStorageCheck,
     redact_postgres_exception,
@@ -60,7 +59,11 @@ def test_database_check_reports_present_when_select_1_succeeds(monkeypatch: pyte
         database_url="postgresql://user:pass@localhost:5432/testdb",
         _env_file=None,
     )
-    result = DatabaseCheck(settings).probe()
+    result = settings.to_postgres(
+        connect_timeout=min(float(settings.database_connect_timeout_seconds), 2.0),
+        statement_timeout=1.5,
+        pool_timeout=1.5,
+    ).probe(name="database", pooled=True)
 
     assert isinstance(result, ProbeResult)
     assert result.ok is True
@@ -83,7 +86,11 @@ def test_database_check_redacts_credentials_on_connection_failure(
         database_url=f"postgresql://user:{secret_password}@localhost:5432/testdb",
         _env_file=None,
     )
-    result = DatabaseCheck(settings).probe()
+    result = settings.to_postgres(
+        connect_timeout=min(float(settings.database_connect_timeout_seconds), 2.0),
+        statement_timeout=1.5,
+        pool_timeout=1.5,
+    ).probe(name="database", pooled=True)
 
     assert result.ok is False
     assert result.name == "database"
@@ -115,7 +122,12 @@ def test_database_check_redacts_dsn_and_password_on_leaky_connection_error(
 ) -> None:
     monkeypatch.setattr(psycopg, "connect", _raise_leaky)
 
-    result = DatabaseCheck(_leaky_settings()).probe()
+    leaky = _leaky_settings()
+    result = leaky.to_postgres(
+        connect_timeout=min(float(leaky.database_connect_timeout_seconds), 2.0),
+        statement_timeout=1.5,
+        pool_timeout=1.5,
+    ).probe(name="database", pooled=True)
 
     assert result.ok is False
     assert result.detail.startswith("LeakyError: ")

@@ -59,13 +59,6 @@ class Settings(RuntimeSettings):
     dagster_postgres_url: str = _f("", "dagster", empty_ok=True, sensitive=True)
     # The compose gives the webserver role this port; the image CMD uses 3001 (Dockerfile).
     dagster_webserver_port: int = _f(3001, "dagster")
-    # infra2_sdk.telemetry.Telemetry.init reads these three names itself (dagster_defs.py).
-    # An empty endpoint keeps telemetry off. The service name defaults to "truealpha".
-    otel_exporter_otlp_endpoint: str = _f("", "otel", empty_ok=True)
-    otel_service_name: str = _f("truealpha", "otel")
-    otel_resource_attributes: str = _f("", "otel", empty_ok=True)
-    infra_service_id: str = _f("", "runtime", empty_ok=True)
-    service_version: str = _f("", "runtime", empty_ok=True)
 
 
 settings = Settings()

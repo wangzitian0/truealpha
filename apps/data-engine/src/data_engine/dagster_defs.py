@@ -96,7 +96,11 @@ __all__ = [
 
 _TELEMETRY = Telemetry.init(
     "truealpha",
-    manifest=EnvironmentManifest.from_model(Settings, source="apps/data-engine"),
+    manifest=EnvironmentManifest.from_model(
+        Settings,
+        source="apps/data-engine",
+        include_shared_env=("runtime_identity", "telemetry"),
+    ),
     log_level=logging.INFO,
 )
 for _noisy_logger in ("dagster", "grpc", "httpx", "httpcore"):

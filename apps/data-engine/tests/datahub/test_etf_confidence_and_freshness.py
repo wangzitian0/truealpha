@@ -200,9 +200,9 @@ def test_load_etf_subject_sql_ranks_canonical_uuid_above_legacy_series(monkeypat
         def fetchone(self) -> None:
             return None
 
-    from truealpha_runtime import research_report_mart as rrm
+    import psycopg
 
-    monkeypatch.setattr(rrm, "pooled_connection", lambda *_a, **_k: _FakeConn())
+    monkeypatch.setattr(psycopg, "connect", lambda *_a, **_k: _FakeConn())
     repo = MartResearchReadRepository(
         database_url="postgresql://unused",
         strategy_repository=object(),  # type: ignore[arg-type]
