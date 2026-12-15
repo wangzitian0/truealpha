@@ -9,58 +9,39 @@
 #   dagster-daemon    run -m data_engine.dagster_defs   (sole recurring-run authority, #27)
 # Both roles load the same digest-pinned image and the same `data_engine.dagster_defs`
 # Definitions, so a schedule the daemon launches is the exact code the webserver renders.
-FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS deps-thirdparty
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS uv_base
+RUN cp "$(command -v uv)" /uv-bin && python3 -c "import os; os.utime('/uv-bin', (0, 0))"
+
+FROM uv_base AS export
 WORKDIR /app
-ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 COPY pyproject.toml uv.lock ./
 COPY common/contracts/pyproject.toml ./common/contracts/pyproject.toml
 COPY common/factors/pyproject.toml ./common/factors/pyproject.toml
 COPY common/runtime/pyproject.toml ./common/runtime/pyproject.toml
 COPY apps/data-engine/pyproject.toml ./apps/data-engine/pyproject.toml
 COPY apps/llm-service/pyproject.toml ./apps/llm-service/pyproject.toml
-# Install third-party dependencies (excluding infra2-sdk) into .venv. This layer stays
-# cached across infra2-sdk bumps and workspace code edits (#2100).
-RUN uv export --frozen --no-dev --no-emit-workspace --package truealpha-data-engine -o /tmp/requirements-all.txt \
-    && uv export --frozen --no-dev --no-emit-workspace --no-emit-package infra2-sdk --package truealpha-data-engine -o /tmp/requirements-thirdparty.txt \
-    && uv venv /app/.venv
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /app/.venv/bin/python --no-deps --require-hashes -r /tmp/requirements-thirdparty.txt
+RUN mkdir -p /out \
+    && uv export --frozen --quiet --no-dev --no-header --no-annotate --no-emit-workspace \
+        --no-emit-package infra2-sdk --package truealpha-data-engine \
+        --output-file /out/requirements-thirdparty.txt \
+    && uv export --frozen --quiet --no-dev --no-header --no-annotate --no-emit-workspace \
+        --package truealpha-data-engine \
+        --output-file /out/requirements-full.txt \
+    && python3 -c 'import os, pathlib, re; pat = re.compile(r"^[^\s].*(?:\n[ \t]+.*)*", re.MULTILINE); tp = set(pat.findall(pathlib.Path("/out/requirements-thirdparty.txt").read_text(encoding="utf-8"))); sdk = [m for m in pat.findall(pathlib.Path("/out/requirements-full.txt").read_text(encoding="utf-8")) if m not in tp]; assert len(sdk) == 1 and sdk[0].startswith("infra2-sdk @ "), sdk; pathlib.Path("/out/requirements-sdk.txt").write_text(sdk[0] + "\n", encoding="utf-8"); os.utime("/out/requirements-thirdparty.txt", (0, 0)); os.utime("/out/requirements-sdk.txt", (0, 0))'
 
-# Second stage installs only infra2-sdk on top of deps-thirdparty and computes /sdk-overlay.
-FROM deps-thirdparty AS deps
-RUN python3 -c 'import pathlib; \
-    all_lines = [l for l in pathlib.Path("/tmp/requirements-all.txt").read_text().splitlines() if l.strip() and not l.startswith("#")]; \
-    tp_lines = [l for l in pathlib.Path("/tmp/requirements-thirdparty.txt").read_text().splitlines() if l.strip() and not l.startswith("#")]; \
-    split = lambda ls: [b for i, l in enumerate(ls) if not l[0].isspace() for b in ["\n".join(ls[i:next((j for j in range(i + 1, len(ls)) if not ls[j][0].isspace()), len(ls))])]]; \
-    tp = set(split(tp_lines)); \
-    sdk = [b for b in split(all_lines) if b not in tp]; \
-    pathlib.Path("/tmp/requirements-sdk.txt").write_text("\n".join(sdk) + ("\n" if sdk else ""))' \
-    && test -s /tmp/requirements-sdk.txt
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /app/.venv/bin/python --no-deps --require-hashes -r /tmp/requirements-sdk.txt
-RUN --mount=type=bind,from=deps-thirdparty,source=/app/.venv,target=/thirdparty-venv \
-    --mount=type=bind,source=scripts/build_venv_overlay.py,target=/tmp/build_venv_overlay.py \
-    python3 /tmp/build_venv_overlay.py /thirdparty-venv /app/.venv /sdk-overlay
-
-# Third stage installs only local workspace packages as built wheels and computes /venv-overlay.
-# A source edit then changes the third runtime COPY layer only (#1975, #2100).
-FROM deps AS build
+FROM uv_base AS wheels
+WORKDIR /app
 COPY common/contracts ./common/contracts
 COPY common/factors ./common/factors
 COPY common/runtime ./common/runtime
 COPY apps/data-engine ./apps/data-engine
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --python /app/.venv/bin/python --no-deps ./common/contracts ./common/factors ./common/runtime ./apps/data-engine
-# /venv-overlay gets each venv entry that is new, and each regular file that differs from the
-# `deps` venv in mode, size, modification time or content. A directory or a symlink that is in
-# both venvs is compared by type, mode and link target only: a change of its modification time or
-# of its owner alone is not copied. Each overlay directory gets the mode and the times of the
-# same directory in the full venv. The build fails when the install deleted an entry, or
-# changed the type, the mode or the link target of a directory or a symlink: the overlay COPY of
-# the runtime stage cannot express that.
-RUN --mount=type=bind,from=deps,source=/app/.venv,target=/deps-venv \
-    --mount=type=bind,source=scripts/build_venv_overlay.py,target=/tmp/build_venv_overlay.py \
-    python3 /tmp/build_venv_overlay.py /deps-venv /app/.venv /venv-overlay
+    mkdir -p /wheels \
+    && uv build --wheel --out-dir /wheels ./common/contracts \
+    && uv build --wheel --out-dir /wheels ./common/factors \
+    && uv build --wheel --out-dir /wheels ./common/runtime \
+    && uv build --wheel --out-dir /wheels ./apps/data-engine \
+    && python3 -c 'import glob, os; [os.utime(p, (0, 0)) for p in glob.glob("/wheels/*.whl")]'
 
 FROM python:3.12-slim-bookworm AS runtime
 WORKDIR /app
@@ -69,12 +50,28 @@ WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends postgresql-client \
     && rm -rf /var/lib/apt/lists/*
-# Three layers make /app/.venv: third-party packages, infra2-sdk, then the workspace packages.
-# Unchanged earlier layers keep their digests while the build cache holds `deps-thirdparty` and
-# `deps`, so a deployment host does not pull them again at each release (#1975, #2100).
-COPY --from=deps-thirdparty /app/.venv /app/.venv
-COPY --from=deps /sdk-overlay/ /app/.venv/
-COPY --from=build /venv-overlay/ /app/.venv/
+# Three content-addressed Python layers (#2100):
+# 1) Third-party wheels (~196 MB): cache key depends only on /out/requirements-thirdparty.txt,
+#    preserving the GHCR layer digest verbatim across code edits, test edits, and infra2-sdk bumps.
+RUN --mount=type=bind,from=uv_base,source=/uv-bin,target=/usr/local/bin/uv \
+    --mount=type=bind,from=export,source=/out/requirements-thirdparty.txt,target=/tmp/requirements-thirdparty.txt \
+    --mount=type=cache,target=/root/.cache/uv \
+    UV_PYTHON_DOWNLOADS=never uv venv --python /usr/local/bin/python3 /app/.venv \
+    && UV_PYTHON_DOWNLOADS=never uv pip install --python /app/.venv/bin/python \
+        --compile-bytecode --link-mode copy --no-deps --require-hashes \
+        -r /tmp/requirements-thirdparty.txt
+# 2) infra2-sdk wheel (~200 KB): re-runs only on SDK version bumps.
+RUN --mount=type=bind,from=uv_base,source=/uv-bin,target=/usr/local/bin/uv \
+    --mount=type=bind,from=export,source=/out/requirements-sdk.txt,target=/tmp/requirements-sdk.txt \
+    --mount=type=cache,target=/root/.cache/uv \
+    UV_PYTHON_DOWNLOADS=never uv pip install --python /app/.venv/bin/python \
+        --compile-bytecode --link-mode copy --no-deps --require-hashes \
+        -r /tmp/requirements-sdk.txt
+# 3) Workspace wheels: re-runs on common/* or apps/data-engine edits.
+RUN --mount=type=bind,from=uv_base,source=/uv-bin,target=/usr/local/bin/uv \
+    --mount=type=bind,from=wheels,source=/wheels,target=/wheels \
+    UV_PYTHON_DOWNLOADS=never uv pip install --python /app/.venv/bin/python \
+        --compile-bytecode --link-mode copy --no-deps /wheels/*.whl
 ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
 
 # Dagster run/event/schedule metadata lives in the environment's Postgres
