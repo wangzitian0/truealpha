@@ -938,8 +938,8 @@ def test_health_redacts_internal_hosts_and_passwords_from_public_response(
 
     monkeypatch.setattr(psycopg, "connect", _fail_connect)
     monkeypatch.setattr(
-        "truealpha_runtime.storage.S3RawObjectStore._require_endpoint",
-        lambda self: (_ for _ in ()).throw(RuntimeError("http://rustfs.internal:9000 refused")),
+        "infra2_sdk.storage.S3.probe",
+        lambda self, **_kw: (_ for _ in ()).throw(RuntimeError("http://rustfs.internal:9000 refused")),
     )
     resp = TestClient(app).get("/health")
     assert resp.status_code == 200

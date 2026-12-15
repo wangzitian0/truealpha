@@ -80,7 +80,7 @@ def pooled_connection(
         kwargs: dict[str, Any] = {}
         if use_dict_row:
             kwargs["row_factory"] = dict_row
-        if connect_fn is None and _is_unpatched_connect(psycopg.connect):
+        if _is_unpatched_connect(connector) and _is_unpatched_connect(psycopg.connect):
             with Postgres(url=dsn, connect_timeout=float(connect_timeout)).connect(**kwargs) as conn:
                 yield conn
             return

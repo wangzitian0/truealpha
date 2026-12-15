@@ -59,17 +59,21 @@ class _Captured:
     error: BaseException | None = None
 
 
-_PROVIDER_DEFAULT_BASE_URLS = {
-    "openai": "https://api.openai.com/v1",
-    "openrouter": "https://openrouter.ai/api/v1",
-    "zai": "https://api.z.ai/api/coding/paas/v4",
-}
+_OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
 
 def _chat_completions_url(base_url: str | None, provider: str = "zai") -> str:
     clean_base = (base_url or "").strip().rstrip("/")
     if not clean_base:
-        clean_base = _PROVIDER_DEFAULT_BASE_URLS.get(provider.strip().lower(), "")
+        normalized = provider.strip().lower()
+        if normalized == "openai":
+            clean_base = _OPENAI_DEFAULT_BASE_URL
+        else:
+            try:
+                resolved = LlmSettings(provider=normalized, api_key="placeholder").base_url
+            except ValueError:
+                resolved = None
+            clean_base = (resolved or "").rstrip("/")
     return f"{clean_base}/{ENDPOINT}" if clean_base else ENDPOINT
 
 

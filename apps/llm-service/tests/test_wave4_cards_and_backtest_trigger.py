@@ -502,7 +502,9 @@ def test_backtest_trigger_cli_uses_shared_contract(
         def __exit__(self, *_a: object) -> None:
             return None
 
-    monkeypatch.setattr(cli.psycopg, "connect", lambda *_a, **_k: _Conn())
+    import psycopg
+
+    monkeypatch.setattr(psycopg, "connect", lambda *_a, **_k: _Conn())
     rc = cli.main(
         [
             "--definition-resource",

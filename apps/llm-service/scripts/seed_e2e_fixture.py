@@ -11,6 +11,7 @@ from pathlib import Path
 
 import bcrypt
 import psycopg
+from infra2_sdk.storage import Postgres
 from truealpha_contracts.environment_contract import load_environment_contract
 from truealpha_contracts.universes import universes_with_role
 
@@ -386,7 +387,7 @@ def main() -> int:
     corpus_sha = preview["corpus_sha256"]
     preview_run_id = f"strategy-run:{_sha(f'e2e-preview-run:{corpus_sha}:{PREVIEW_CUTOFF}')}"
 
-    with psycopg.connect(db_url) as conn:
+    with Postgres(url=db_url).connect() as conn:
         conn.execute("insert into app.tenants (tenant_id) values (%s) on conflict do nothing", (E2E_TENANT_ID,))
         for pid, email, kind in E2E_PRINCIPALS:
             conn.execute(

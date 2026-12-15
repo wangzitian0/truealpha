@@ -4,6 +4,7 @@ import hashlib
 import threading
 import time
 from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from infra2_sdk.service import ProbeResult
 from infra2_sdk.storage import S3, Postgres
@@ -11,7 +12,9 @@ from infra2_sdk.telemetry import redact
 
 from truealpha_runtime.config import RuntimeSettings
 from truealpha_runtime.db_pool import pooled_connection
-from truealpha_runtime.storage import S3RawObjectStore
+
+if TYPE_CHECKING:
+    from truealpha_runtime.storage import S3RawObjectStore
 
 
 def redact_postgres_exception(exc: Exception, *, database_url: str, connect_timeout_seconds: int = 5) -> str:
@@ -137,91 +140,93 @@ def _secret_digest(value: str | None) -> str:
     return hashlib.sha256((value or "").encode("utf-8")).hexdigest()
 
 
+def redact_s3_exception(exc: Exception, settings: Any) -> str:
+    """Scrub S3 credentials from an exception using SDK telemetry redaction."""
+    raw_access = getattr(settings, "s3_access_key", None)
+    access_secret = raw_access.strip() if isinstance(raw_access, str) else ""
+    raw_secret = getattr(settings, "s3_secret_key", None)
+    get_secret = getattr(raw_secret, "get_secret_value", None)
+    if callable(get_secret):
+        secret_val = str(get_secret()).strip()
+    elif isinstance(raw_secret, str):
+        secret_val = raw_secret.strip()
+    else:
+        secret_val = ""
+    secrets = tuple(v for v in (access_secret, secret_val) if v)
+    return redact(exc, extra_secrets=secrets)
+
+
 class ObjectStorageCheck:
     name = "object_storage"
 
     def __init__(self, settings: RuntimeSettings, *, store: S3RawObjectStore | None = None) -> None:
         self.settings = settings
         self._injected_store = store
-        self._store: S3RawObjectStore | None = None
-        self._store_key: tuple[str, str, str, str] | None = None
+        self._store_key: tuple[str, str, str, str, str, int] | None = None
         self._s3_cfg: S3 | None = None
         self._lock = threading.Lock()
 
-    def _get_store(self) -> tuple[S3RawObjectStore, S3 | None]:
-        if self._injected_store is not None:
-            return self._injected_store, None
+    def _get_s3(self) -> S3:
         key = (
             _secret_digest(self.settings.s3_endpoint),
             _secret_digest(self.settings.s3_access_key),
             _secret_digest(self.settings.s3_secret_key.get_secret_value()),
             self.settings.s3_bucket,
+            self.settings.s3_region,
+            int(self.settings.s3_connect_timeout_seconds),
         )
         with self._lock:
-            if self._store is None or self._store_key != key:
-                old_store = self._store
+            if self._s3_cfg is not None and self._store_key == key:
+                return self._s3_cfg
+        timeout_budget = float(self.settings.s3_connect_timeout_seconds)
+        new_s3 = self.settings.to_s3_settings(
+            connect_timeout=min(timeout_budget, 1.5),
+            read_timeout=min(timeout_budget, 1.0),
+        )
+        old_s3: S3 | None = None
+        discard_s3: S3 | None = None
+        with self._lock:
+            if self._s3_cfg is not None and self._store_key == key:
+                discard_s3 = new_s3
+                active = self._s3_cfg
+            else:
                 old_s3 = self._s3_cfg
-                self._store = S3RawObjectStore(self.settings)
+                self._s3_cfg = new_s3
                 self._store_key = key
-                self._s3_cfg = None
-                if old_s3 is not None:
-                    old_s3.close()
-                if old_store is not None:
-                    close_fn = getattr(old_store, "close", None)
-                    if callable(close_fn):
-                        close_fn()
-            store = self._store
-            if self._s3_cfg is None and not getattr(store, "_has_injected_client", False):
-                store._require_endpoint()
-                timeout_budget = float(self.settings.s3_connect_timeout_seconds)
-                self._s3_cfg = self.settings.to_s3_settings(
-                    connect_timeout=min(timeout_budget, 1.5),
-                    read_timeout=min(timeout_budget, 1.0),
-                )
-            return store, self._s3_cfg
+                active = new_s3
+        if discard_s3 is not None:
+            discard_s3.close()
+        if old_s3 is not None:
+            old_s3.close()
+        return active
 
     def close(self) -> None:
         with self._lock:
-            old_store = self._store
             old_s3 = self._s3_cfg
-            self._store = None
             self._store_key = None
             self._s3_cfg = None
         if old_s3 is not None:
             old_s3.close()
-        if old_store is not None:
-            close_fn = getattr(old_store, "close", None)
-            if callable(close_fn):
-                close_fn()
 
     def probe(self) -> ProbeResult:
         def _check() -> ProbeResult:
-            store, probe_s3 = self._get_store()
-            store._require_endpoint()
-            s3_cfg = probe_s3 if probe_s3 is not None else store.s3_settings
-            if isinstance(s3_cfg, S3) and not store._has_injected_client:
-                return s3_cfg.probe(name=self.name)
-            started = time.perf_counter()
-            store.client.head_bucket(Bucket=s3_cfg.bucket)
-            return ProbeResult(
-                name=self.name,
-                ok=True,
-                detail="ok",
-                duration_ms=(time.perf_counter() - started) * 1000,
-            )
-
-        def _redact_s3(exc: Exception) -> str:
-            secrets = tuple(
-                v
-                for v in (
-                    self.settings.s3_access_key.strip(),
-                    self.settings.s3_secret_key.get_secret_value().strip(),
+            if self._injected_store is not None:
+                store = self._injected_store
+                store._require_endpoint()
+                s3_cfg = store.s3_settings
+                if isinstance(s3_cfg, S3) and not getattr(store, "_has_injected_client", False):
+                    return s3_cfg.probe(name=self.name)
+                started = time.perf_counter()
+                store.client.head_bucket(Bucket=s3_cfg.bucket)
+                return ProbeResult(
+                    name=self.name,
+                    ok=True,
+                    detail="ok",
+                    duration_ms=(time.perf_counter() - started) * 1000,
                 )
-                if v
-            )
-            return redact(exc, extra_secrets=secrets)
+            return self._get_s3().probe(name=self.name)
 
-        return _run_probe(self.name, _check, _redact_s3)
+        return _run_probe(self.name, _check, lambda exc: redact_s3_exception(exc, self.settings))
 
     def __call__(self) -> ProbeResult:
         return self.probe()
@@ -233,4 +238,5 @@ __all__ = [
     "ObjectStorageCheck",
     "ProbeResult",
     "redact_postgres_exception",
+    "redact_s3_exception",
 ]

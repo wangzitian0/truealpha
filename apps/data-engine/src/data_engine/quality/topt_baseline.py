@@ -266,11 +266,11 @@ def read_server(*, budget_mib: int, proc_root: Path = PROC_ROOT, reader: Callabl
 
 
 def read_schema(database_url: str) -> Row:
-    import psycopg
+    from infra2_sdk.storage import Postgres
 
     required_schemas = {"raw", "staging", "mart", "app"}
     try:
-        with psycopg.connect(database_url, connect_timeout=5, autocommit=True) as conn:
+        with Postgres(url=database_url, connect_timeout=5.0).connect(autocommit=True) as conn:
             conn.read_only = True
             schemas = {
                 str(row[0])

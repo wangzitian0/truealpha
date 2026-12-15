@@ -322,6 +322,8 @@ def test_chat_completions_url_respects_provider_and_retries_model_connection_err
     assert llm_agent._chat_completions_url(None, "openai") == "https://api.openai.com/v1/chat.completions"
     assert llm_agent._chat_completions_url(None, "openrouter") == "https://openrouter.ai/api/v1/chat.completions"
     assert llm_agent._chat_completions_url(None, "zai") == "https://api.z.ai/api/coding/paas/v4/chat.completions"
+    assert llm_agent._chat_completions_url(None, "openai-compatible") == "chat.completions"
+    assert llm_agent._chat_completions_url(None, "custom") == "chat.completions"
 
     spec = model_policy.retry_spec().model_copy(
         update={"max_attempts": 3, "deadline_seconds": 30.0, "base_delay_seconds": 0.1, "jitter_percent": 0}
