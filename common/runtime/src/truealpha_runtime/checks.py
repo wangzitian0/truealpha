@@ -57,7 +57,7 @@ class GraphStoreCheck:
             with self.settings.to_postgres(
                 connect_timeout=min(float(self.settings.database_connect_timeout_seconds), 2.0),
                 pool_timeout=1.5,
-            ).connection() as connection:
+            ).connection(timeout=1.5) as connection:
                 if self._role is not None:
                     connection.execute(f"set local role {self._role}")  # noqa: S608 — role checked against closed literal set
                 connection.execute("set local statement_timeout = '1500ms'")
