@@ -519,11 +519,12 @@ def test_entity_detail_resolves_candidates_once_and_avoids_duplicate_strategy_pa
     assert mart_conn_calls == 1
     assert identity_resolve_calls == 1
     assert len(executed_sqls) == 7
-    assert any("from mart.issuer_basic_info" in sql for sql in executed_sqls)
+    assert any("from mart.issuer_profiles" in sql for sql in executed_sqls)
+    assert not any("from mart.issuer_basic_info" in sql for sql in executed_sqls)
     assert all("= any(%s::text[])" in sql for sql in executed_sqls)
     assert all("mart.entity_display_resolution" not in sql for sql in executed_sqls)
     assert not any("in (select ei." in sql for sql in executed_sqls)
-    assert not any("mart.entity_identity" in sql for sql in executed_sqls[1:])
+    assert not any("mart.entity_identity" in sql for sql in executed_sqls[2:])
 
 
 def test_get_trace_avoids_loading_strategy_page_and_pools_single_connection(
@@ -1188,7 +1189,7 @@ def test_get_datahub_stats_separates_critical_and_fact_invariants_and_coalesces_
 
         def fetchall(self) -> list[dict[str, Any]]:
             low = self._sql.lower()
-            if "with base_14d as materialized" in low:
+            if "with base_14d as not materialized" in low:
                 return [
                     {
                         "row_kind": "window",
@@ -1399,16 +1400,18 @@ def test_get_datahub_stats_exposes_honest_degraded_without_stale_fallback_and_de
             if "as health_max" in low:
                 return
             query_calls += 1
-            if gate is not None and "raw.fetches" in low and "null::int as fetches_total" not in low:
+            if gate is not None and "raw.fetches" in low:
                 gate[0].set()
                 gate[1].wait(timeout=2.0)
-            if timeout_sources and "raw.fetches" in low and "null::int as fetches_total" not in low:
+            if timeout_sources and "raw.fetches" in low:
                 raise psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
 
         def fetchall(self) -> list[dict[str, Any]]:
             low = self._sql.lower()
             if "raw.fetches" in low:
-                return [{"source": "sec", "fetches_total": 42, "fetches_24h": 5, "last_fetch": "2026-12-08 01:00:00Z"}]
+                return [
+                    {"source": "sec", "fetches_total": None, "fetches_24h": 5, "last_fetch": "2026-12-08 01:00:00Z"}
+                ]
             return []
 
         def fetchone(self) -> dict[str, Any] | None:
@@ -1425,17 +1428,18 @@ def test_get_datahub_stats_exposes_honest_degraded_without_stale_fallback_and_de
 
     try:
         healthy = admin_service.get_datahub_stats()
-        assert healthy.sources and healthy.sources[0]["fetches_total"] == 42
+        assert healthy.sources and healthy.sources[0]["fetches_total"] is None
+        assert healthy.sources[0]["fetches_24h"] == 5
         assert healthy.degraded == []
         assert healthy.cached_at is not None
 
-        # Watermark changes while sources full-count times out -> NEVER serve stale cache silently; expose degraded section
+        # Watermark changes while sources times out -> NEVER serve stale cache silently; expose degraded section
         wm_state["inv_max"] = 2
         timeout_sources = True
         partial = admin_service.get_datahub_stats()
         assert partial is not healthy
         assert "sources" in partial.degraded
-        assert partial.sources and partial.sources[0]["source"] == "sec"
+        assert partial.sources == []
 
         # Timed-out response is NOT cached, and concurrent cold callers share one singleflight DB pass
         single_pass_calls = query_calls

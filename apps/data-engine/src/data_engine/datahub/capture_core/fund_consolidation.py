@@ -21,14 +21,185 @@ with vintage as (
     from mart.fund_holdings_resolved
     where transaction_time <= %(cutoff)s
     order by fund_id, transaction_time desc, report_period desc
+),
+vintage_holdings as materialized (
+    select row_number() over (
+               order by h.fund_id, h.percent_of_net_assets desc nulls last, h.holding_name, h.listing_id, h.issuer_entity
+           ) as holding_row_id,
+           h.fund_id,
+           coalesce(nullif(h.fund_name, ''), h.fund_id) as fund_name,
+           h.report_period,
+           h.transaction_time,
+           h.holding_name,
+           h.percent_of_net_assets,
+           h.listing_id,
+           coalesce(
+               lpad(nullif(ltrim(ei_hold.cik, '0'), ''), 10, '0'),
+               lpad(substring(h.issuer_entity from '^(?:issuer|company):cik:0*([0-9]+)$'), 10, '0')
+           ) as holding_cik
+    from mart.fund_holdings_resolved h
+    join vintage using (fund_id, report_period, transaction_time)
+    left join mart.entity_identity ei_hold on ei_hold.entity_id::text = h.issuer_entity
+),
+target_runs as materialized (
+    select %(run_id)s::text as capture_run_id
+    union
+    select sh.run_id as capture_run_id
+    from mart.served_head sh
+    join mart.served_artifact sa on sa.artifact_key = sh.artifact_key
+    where sh.run_id is not null
+      and sa.served_to = 'consumers'
+),
+governed_runs as materialized (
+    select distinct strategy_run_id
+    from mart.governed_strategy_run
+),
+scoped_strategies as materialized (
+    select b.capture_run_id,
+           sr.strategy_run_id,
+           sr.executed_at,
+           sr.created_at,
+           (g.strategy_run_id is not null) as is_governed
+    from target_runs tr
+    join mart.strategy_run_capture_bindings b on b.capture_run_id = tr.capture_run_id
+    join mart.strategy_runs sr on sr.strategy_run_id = b.strategy_run_id
+    left join governed_runs g on g.strategy_run_id = sr.strategy_run_id
+),
+decision_pool as materialized (
+    select ss.capture_run_id,
+           ss.strategy_run_id,
+           ss.is_governed,
+           ss.executed_at,
+           ss.created_at,
+           d.issuer_id,
+           d.valuation_gap,
+           d.availability_status,
+           d.current_price_to_gross_profit,
+           coalesce(m.factor_input ->> 'operating_branch', 'non_financial') as operating_branch,
+           m.listing_id as raw_listing_id,
+           coalesce(ei_list.listing_id, m.listing_id) as resolved_listing_id,
+           coalesce(
+               lpad(nullif(ltrim(ei_issuer.cik, '0'), ''), 10, '0'),
+               lpad(substring(d.issuer_id from '^(?:issuer|company):cik:0*([0-9]+)$'), 10, '0')
+           ) as decision_cik
+    from scoped_strategies ss
+    join mart.strategy_decisions d on d.strategy_run_id = ss.strategy_run_id
+    left join staging.core_snapshots s on s.run_id = ss.capture_run_id
+    left join staging.core_snapshot_members m on m.snapshot_id = s.snapshot_id and m.issuer_id = d.issuer_id
+    left join mart.entity_identity ei_list on ei_list.entity_id::text = m.listing_id
+    left join mart.entity_identity ei_issuer on ei_issuer.entity_id::text = d.issuer_id
+    where d.cutoff_at <= %(cutoff)s
+),
+by_listing as (
+    select vh.holding_row_id,
+           true as matched_by_listing,
+           dp.capture_run_id,
+           dp.strategy_run_id,
+           dp.is_governed,
+           dp.executed_at,
+           dp.created_at,
+           dp.issuer_id,
+           dp.valuation_gap,
+           dp.availability_status,
+           dp.current_price_to_gross_profit,
+           dp.operating_branch,
+           dp.raw_listing_id
+    from vintage_holdings vh
+    join decision_pool dp on dp.resolved_listing_id = vh.listing_id
+),
+by_cik as (
+    select vh.holding_row_id,
+           false as matched_by_listing,
+           dp.capture_run_id,
+           dp.strategy_run_id,
+           dp.is_governed,
+           dp.executed_at,
+           dp.created_at,
+           dp.issuer_id,
+           dp.valuation_gap,
+           dp.availability_status,
+           dp.current_price_to_gross_profit,
+           dp.operating_branch,
+           dp.raw_listing_id
+    from vintage_holdings vh
+    join decision_pool dp on dp.decision_cik = vh.holding_cik
+    where vh.holding_cik is not null
+      and dp.decision_cik is not null
+      and (dp.resolved_listing_id is null or vh.listing_id is null or dp.resolved_listing_id <> vh.listing_id)
+),
+matched_candidates as (
+    select * from by_listing
+    union all
+    select * from by_cik
+),
+winning_match as materialized (
+    select distinct on (mc.holding_row_id)
+           mc.holding_row_id,
+           mc.capture_run_id,
+           mc.issuer_id,
+           mc.operating_branch,
+           mc.valuation_gap,
+           mc.availability_status,
+           mc.current_price_to_gross_profit
+    from matched_candidates mc
+    order by mc.holding_row_id,
+             (mc.capture_run_id = %(run_id)s) desc,
+             mc.matched_by_listing desc,
+             (mc.valuation_gap is not null) desc,
+             mc.is_governed desc,
+             mc.executed_at desc,
+             mc.created_at desc,
+             mc.strategy_run_id desc,
+             mc.raw_listing_id nulls last
+),
+winning_keys as materialized (
+    select distinct capture_run_id, issuer_id, operating_branch
+    from winning_match
+),
+winning_metrics as materialized (
+    select wk.capture_run_id,
+           wk.issuer_id,
+           wk.operating_branch,
+           mnv.confidence,
+           mnv.value as gppe,
+           rev_n.value as revenue,
+           gp_n.value as gross_profit,
+           emp_n.value as employees
+    from winning_keys wk
+    left join lateral (
+        select mnv.confidence, mnv.value
+        from mart.metric_node_values mnv
+        where mnv.run_id = wk.capture_run_id
+          and mnv.issuer_id = wk.issuer_id
+          and mnv.availability_status in ('available', 'low_confidence')
+          and mnv.value is not null
+          and {gppe_branch_predicate("mnv", "wk", bank_param="%(bank_key)s", base_param="%(base_key)s")}
+        order by (mnv.node_key = %(bank_key)s) desc, mnv.period desc
+        limit 1
+    ) mnv on true
+    left join lateral (
+        select m.value from mart.metric_node_values m
+        where m.run_id = wk.capture_run_id and m.issuer_id = wk.issuer_id and m.node_key = 'revenue'
+        order by m.period desc limit 1
+    ) rev_n on true
+    left join lateral (
+        select m.value from mart.metric_node_values m
+        where m.run_id = wk.capture_run_id and m.issuer_id = wk.issuer_id and m.node_key = 'gross_profit'
+        order by m.period desc limit 1
+    ) gp_n on true
+    left join lateral (
+        select m.value from mart.metric_node_values m
+        where m.run_id = wk.capture_run_id and m.issuer_id = wk.issuer_id and m.node_key = 'employees_total'
+        order by m.period desc limit 1
+    ) emp_n on true
 )
-select h.fund_id,
-       coalesce(nullif(h.fund_name, ''), h.fund_id) as fund_name,
-       h.report_period,
-       h.transaction_time,
-       h.holding_name,
-       h.percent_of_net_assets,
-       h.listing_id,
+select vh.fund_id,
+       vh.fund_name,
+       vh.report_period,
+       vh.transaction_time,
+       vh.holding_name,
+       vh.percent_of_net_assets,
+       vh.listing_id,
        core.valuation_gap,
        core.availability,
        core.confidence,
@@ -38,116 +209,29 @@ select h.fund_id,
        core.employees,
        core.gppe,
        core.valuation_basis
-from mart.fund_holdings_resolved h
-join vintage using (fund_id, report_period, transaction_time)
-left join lateral (
-    select d.valuation_gap,
-           case when d.availability_status = 'available' then 'available' else 'unavailable' end as availability,
+from vintage_holdings vh
+left join (
+    select wm.holding_row_id,
+           wm.valuation_gap,
+           case when wm.availability_status = 'available' then 'available' else 'unavailable' end as availability,
            coalesce(mnv.confidence, 0) as confidence,
-           d.availability_status,
-           rev_n.value as revenue,
-           gp_n.value as gross_profit,
-           emp_n.value as employees,
-           mnv.value as gppe,
+           wm.availability_status,
+           mnv.revenue,
+           mnv.gross_profit,
+           mnv.employees,
+           mnv.gppe,
            case
-               when d.current_price_to_gross_profit is not null then 'price_to_gross_profit'
-               when d.valuation_gap is not null then 'price_to_sales'
+               when wm.current_price_to_gross_profit is not null then 'price_to_gross_profit'
+               when wm.valuation_gap is not null then 'price_to_sales'
            end as valuation_basis
-    from mart.strategy_run_capture scope
-    join mart.strategy_runs sr on sr.strategy_run_id = scope.strategy_run_id
-    join mart.strategy_decisions d on d.strategy_run_id = scope.strategy_run_id
-    left join mart.capture_issuer_lineage cil
-      on cil.run_id = scope.capture_run_id
-     and cil.issuer_id = d.issuer_id
-    left join lateral (
-        select mnv.confidence, mnv.value
-        from mart.metric_node_values mnv
-        where mnv.run_id = scope.capture_run_id
-          and mnv.issuer_id = d.issuer_id
-          and mnv.availability_status in ('available', 'low_confidence')
-          and mnv.value is not null
-          and {gppe_branch_predicate("mnv", "cil", bank_param="%(bank_key)s", base_param="%(base_key)s")}
-        order by (mnv.node_key = %(bank_key)s) desc, mnv.period desc
-        limit 1
-    ) mnv on true
-    left join lateral (
-        select m.value from mart.metric_node_values m
-        where m.run_id = scope.capture_run_id and m.issuer_id = d.issuer_id and m.node_key = 'revenue'
-        order by m.period desc limit 1
-    ) rev_n on true
-    left join lateral (
-        select m.value from mart.metric_node_values m
-        where m.run_id = scope.capture_run_id and m.issuer_id = d.issuer_id and m.node_key = 'gross_profit'
-        order by m.period desc limit 1
-    ) gp_n on true
-    left join lateral (
-        select m.value from mart.metric_node_values m
-        where m.run_id = scope.capture_run_id and m.issuer_id = d.issuer_id and m.node_key = 'employees_total'
-        order by m.period desc limit 1
-    ) emp_n on true
-    left join lateral (
-        select ei_row.listing_id
-        from mart.entity_identity ei_row
-        where ei_row.entity_id::text = cil.listing_id
-        limit 1
-    ) ei on true
-    left join lateral (
-        select ei_row.cik
-        from mart.entity_identity ei_row
-        where ei_row.entity_id::text = d.issuer_id
-        limit 1
-    ) ei_issuer on true
-    where (
-        scope.capture_run_id = %(run_id)s
-        or scope.capture_run_id in (
-            select sh.run_id
-            from mart.served_head sh
-            join mart.served_artifact sa on sa.artifact_key = sh.artifact_key
-            where sh.run_id is not null
-              and sa.served_to = 'consumers'
-        )
-    )
-      and d.cutoff_at <= %(cutoff)s
-      and (
-          coalesce(ei.listing_id, cil.listing_id) = h.listing_id
-          or (
-              coalesce(
-                  lpad(nullif(ltrim(ei_issuer.cik, '0'), ''), 10, '0'),
-                  lpad(substring(d.issuer_id from '^(?:issuer|company):cik:0*([0-9]+)$'), 10, '0')
-              ) is not null
-              and coalesce(
-                  lpad(nullif(ltrim(ei_issuer.cik, '0'), ''), 10, '0'),
-                  lpad(substring(d.issuer_id from '^(?:issuer|company):cik:0*([0-9]+)$'), 10, '0')
-              ) = coalesce(
-                  lpad(nullif(ltrim(ei_hold.cik, '0'), ''), 10, '0'),
-                  lpad(substring(h.issuer_entity from '^(?:issuer|company):cik:0*([0-9]+)$'), 10, '0')
-              )
-          )
-      )
-    order by (scope.capture_run_id = %(run_id)s) desc,
-             (coalesce(ei.listing_id, cil.listing_id) = h.listing_id) desc,
-             d.valuation_gap is not null desc,
-             exists (
-                 select 1 from mart.governed_strategy_run g
-                 where g.strategy_run_id = sr.strategy_run_id
-             ) desc,
-             sr.executed_at desc,
-             sr.created_at desc,
-             sr.strategy_run_id desc,
-             cil.listing_id nulls last
-    limit 1
-) core on true
-order by h.fund_id, h.percent_of_net_assets desc nulls last, h.holding_name
+    from winning_match wm
+    left join winning_metrics mnv
+      on mnv.capture_run_id = wm.capture_run_id
+     and mnv.issuer_id = wm.issuer_id
+     and mnv.operating_branch = wm.operating_branch
+) core on core.holding_row_id = vh.holding_row_id
+order by vh.fund_id, vh.percent_of_net_assets desc nulls last, vh.holding_name
 """
-
-_LINES_SQL = _LINES_SQL.replace(
-    "from mart.fund_holdings_resolved h\njoin vintage",
-    "from mart.fund_holdings_resolved h\n"
-    "left join lateral (\n"
-    "    select ei_h.cik from mart.entity_identity ei_h where ei_h.entity_id::text = h.issuer_entity limit 1\n"
-    ") ei_hold on true\n"
-    "join vintage",
-)
 
 
 @dataclass(frozen=True)

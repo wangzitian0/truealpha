@@ -1344,6 +1344,10 @@ def test_fund_virtual_company_nonzero_confidence_invariant_registered_critical(
     inv = next(item for item in _module.INVARIANTS if item.id == "fund-virtual-company-nonzero-confidence")
     assert inv.kind == "critical"
     assert "valued_weight_pct >= 50" in inv.violations and "confidence <= 0" in inv.violations
+    assert "join heads on heads.run_id = mart.fund_virtual_company.run_id" in inv.violations.lower()
+    assert "join heads on heads.run_id = mart.fund_virtual_company.run_id" in inv.population.lower()
+    assert "mart.served_head h" in inv.violations.lower()
+    assert "mart.served_head h" in inv.population.lower()
     ok_code = check(
         "postgresql://unused",
         invariants=(inv,),
@@ -1363,3 +1367,41 @@ def test_fund_virtual_company_nonzero_confidence_invariant_registered_critical(
     )
     assert fail_code == 1
     assert "etf:voo" in capsys.readouterr().err
+
+
+def test_fund_virtual_company_nonzero_confidence_ignores_stale_unserved_runs(
+    conn: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Only scheduled served heads are checked by fund-virtual-company-nonzero-confidence."""
+    head_run = _seed_head(
+        conn,
+        REVENUE_UNIVERSE,
+        [_issuer("good", "good0", revenue_period_end=date(2025, 12, 31))],
+    )
+    stale_run = f"capture-run:{'9' * 64}"
+    conn.execute("set local session_replication_role = replica")
+    fvc_sql = """
+        insert into mart.fund_virtual_company (
+            run_id, fund_id, fund_name, report_period, transaction_time, cutoff,
+            definition_version, definition_sha256, weighted_valuation_gap,
+            total_weight_pct, resolved_weight_pct, valued_weight_pct,
+            lines, valued_lines, confidence, reason_codes,
+            availability_status, source_evidence_status, valuation_basis
+        ) values (
+            %s, %s, 'Test ETF', '2026-03-31', '2026-03-31T00:00:00Z', '2026-03-31T00:00:00Z',
+            'v0', %s, 0.1,
+            100, 90, 80,
+            10, 8, %s, array[]::text[],
+            'available', 'verified', 'price_to_sales'
+        )
+    """
+    # Healthy scheduled head row (confidence=0.9) + stale unserved row (confidence=0) -> passes
+    conn.execute(fvc_sql, (head_run, "etf:head_ok", SEED_SHA256, Decimal("0.9")))
+    conn.execute(fvc_sql, (stale_run, "etf:stale", SEED_SHA256, Decimal("0")))
+    code_stale, out_stale = _parity_verdict(conn, capsys, "fund-virtual-company-nonzero-confidence")
+    assert code_stale == 0, out_stale
+
+    # Bad scheduled head row (confidence=0) -> caught, stale row still ignored
+    conn.execute(fvc_sql, (head_run, "etf:head", SEED_SHA256, Decimal("0")))
+    code_head, out_head = _parity_verdict(conn, capsys, "fund-virtual-company-nonzero-confidence")
+    assert code_head == 1 and "etf:head" in out_head and "etf:stale" not in out_head

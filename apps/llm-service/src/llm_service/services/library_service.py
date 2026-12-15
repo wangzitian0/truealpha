@@ -745,12 +745,7 @@ def list_research_cards(
               from mart.research_card_artifacts a
               join mart.served_head h on h.run_id = a.run_id
               join mart.served_artifact sa on sa.artifact_key = h.artifact_key
-              left join lateral (
-                select ei.legacy_id from mart.entity_identity ei
-                where ei.entity_id::text = a.subject_key
-                order by ei.legacy_id
-                limit 1
-              ) ei on true
+              left join mart.entity_identity ei on ei.entity_id::text = a.subject_key
               where h.run_id is not null
                 and sa.served_to = 'consumers'
                 and (%s::text is null or a.card_kind = %s)

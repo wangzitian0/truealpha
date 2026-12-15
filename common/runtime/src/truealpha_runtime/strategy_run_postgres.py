@@ -166,9 +166,7 @@ def _decisions_from_sql(convention: str) -> str:
     ) m on true"""
         + "".join(peg_joins)
         + """
-    left join lateral (
-        select ei.legacy_id from mart.entity_identity ei where ei.entity_id::text = d.issuer_id limit 1
-    ) ei on true
+    left join mart.entity_identity ei on ei.entity_id::text = d.issuer_id
     where d.strategy_run_id = %s
     order by d.cutoff_at, coalesce(ei.legacy_id, d.issuer_id)
 """
@@ -224,10 +222,7 @@ def read_strategy_provenance(cursor: Any, strategy_run_id: str) -> dict[str, dic
         left join mart.strategy_run_capture scope on scope.strategy_run_id = d.strategy_run_id
         left join mart.capture_issuer_lineage t
           on t.run_id = scope.capture_run_id and t.issuer_id = d.issuer_id and t.cutoff = d.cutoff_at
-        left join lateral (
-          select ei.legacy_id from mart.entity_identity ei
-          where ei.entity_id::text = d.issuer_id order by ei.legacy_id limit 1
-        ) ei on true
+        left join mart.entity_identity ei on ei.entity_id::text = d.issuer_id
         where d.strategy_run_id = %s
         """,
         (strategy_run_id,),
@@ -245,10 +240,7 @@ def read_trace_lineage(
         join mart.strategy_run_capture scope on scope.strategy_run_id = d.strategy_run_id
         join mart.capture_issuer_lineage m
           on m.run_id = scope.capture_run_id and m.issuer_id = d.issuer_id and m.cutoff = d.cutoff_at
-        left join lateral (
-          select ei.legacy_id from mart.entity_identity ei
-          where ei.entity_id::text = d.issuer_id order by ei.legacy_id limit 1
-        ) ei on true
+        left join mart.entity_identity ei on ei.entity_id::text = d.issuer_id
         where d.strategy_run_id = %s
           and (d.issuer_id = %s or coalesce(ei.legacy_id, d.issuer_id) = %s)
           and d.cutoff_at = %s::timestamptz
