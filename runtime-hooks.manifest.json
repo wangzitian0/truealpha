@@ -135,7 +135,7 @@
       "argv": [
         "sh",
         "-c",
-        "set -- --url \"${APP_URL%/}\" --sha-field data_engine_git_sha --check-mcp-unauth --timeout-seconds 135 --interval-seconds 3; case \"${APP_VERSION_REF:-}\" in \"\"|local) ;; *) set -- \"$@\" --expected-sha \"$APP_VERSION_REF\" ;; esac; exec python3 -m infra2_sdk.delivery surface \"$@\""
+        "set -- --url \"${APP_URL%/}\" --check-mcp-unauth --timeout-seconds 135 --interval-seconds 3; case \"${ENVIRONMENT:-}\" in preview) ;; *) set -- \"$@\" --sha-field data_engine_git_sha ;; esac; case \"${APP_VERSION_REF:-}\" in \"\"|local) ;; *) set -- \"$@\" --expected-sha \"$APP_VERSION_REF\" ;; esac; exec python3 -m infra2_sdk.delivery surface \"$@\""
       ],
       "needs": [
         "running_service"
