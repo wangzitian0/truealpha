@@ -176,23 +176,20 @@
       ]
     },
     {
-      "id": "prod_surface",
+      "id": "surface",
       "argv": [
         "sh",
         "-c",
-        "PYTHONPATH=common/runtime/src python3 -m truealpha_tools.prod_surface --check-mcp-unauth"
+        "set -- --url \"${APP_URL%/}\" --sha-field data_engine_git_sha --check-mcp-unauth --timeout-seconds 135 --interval-seconds 3; case \"${APP_VERSION_REF:-}\" in \"\"|local) ;; *) set -- \"$@\" --expected-sha \"$APP_VERSION_REF\" ;; esac; exec python3 -m infra2_sdk.delivery surface \"$@\""
       ],
       "needs": [
         "running_service"
       ],
       "writes": false,
       "accepts_scale": false,
-      "timeout_seconds": 210,
+      "timeout_seconds": 150,
       "required_env": [
         "APP_URL"
-      ],
-      "optional_env": [
-        "MCP_BEARER_TOKEN"
       ],
       "cells": [
         "staging.post",
@@ -200,20 +197,23 @@
       ]
     },
     {
-      "id": "surface",
+      "id": "prod_surface",
       "argv": [
         "sh",
         "-c",
-        "set -- --url \"${APP_URL%/}\" --sha-field data_engine_git_sha --check-mcp-unauth --timeout-seconds 45 --interval-seconds 3; case \"${APP_VERSION_REF:-}\" in \"\"|local) ;; *) set -- \"$@\" --expected-version \"$APP_VERSION_REF\" ;; esac; exec python3 -m infra2_sdk.delivery surface \"$@\""
+        "PYTHONPATH=common/runtime/src python3 -m truealpha_tools.prod_surface --retry-timeout 30 --skip-mcp-unauth"
       ],
       "needs": [
         "running_service"
       ],
       "writes": false,
       "accepts_scale": false,
-      "timeout_seconds": 60,
+      "timeout_seconds": 90,
       "required_env": [
         "APP_URL"
+      ],
+      "optional_env": [
+        "MCP_BEARER_TOKEN"
       ],
       "cells": [
         "staging.post",

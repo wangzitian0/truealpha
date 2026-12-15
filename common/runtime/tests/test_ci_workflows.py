@@ -28,9 +28,9 @@ EXPECTED_CELL_CHECKS = {
     "preview.operation": ["smoke"],
     "preview.post": ["health", "walk_tree"],
     "staging.operation": ["smoke"],
-    "staging.post": ["health", "walk_tree", "prod_surface", "surface"],
+    "staging.post": ["health", "walk_tree", "surface", "prod_surface"],
     "prod.operation": ["smoke"],
-    "prod.post": ["health", "prod_surface", "surface"],
+    "prod.post": ["health", "surface", "prod_surface"],
     "scheduled_audit": ["health", "nightly_verdicts"],
 }
 
@@ -130,11 +130,18 @@ def test_browser_check_uses_headless_shell_and_each_cell_fits_its_budget() -> No
 
 def test_prod_surface_manifest_timeout_outlasts_its_retry_window() -> None:
     """The hook runner stops a check at its manifest timeout; prod_surface must end by itself first (#1973, #1977)."""
+    import shlex
+
     from truealpha_tools import prod_surface
 
-    # The check starts no request after its hard end: the retry window plus the margin that the code names.
-    hard_end = prod_surface.hard_end_seconds(prod_surface.DEFAULT_RETRY_TIMEOUT_SECONDS)
     check = next(row for row in _load_hooks().checks if row.id == "prod_surface")
+    tokens = shlex.split(check.argv[-1])
+    retry_timeout = prod_surface.DEFAULT_RETRY_TIMEOUT_SECONDS
+    if "--retry-timeout" in tokens:
+        idx = tokens.index("--retry-timeout")
+        retry_timeout = float(tokens[idx + 1])
+    # The check starts no request after its hard end: the retry window plus the margin that the code names.
+    hard_end = prod_surface.hard_end_seconds(retry_timeout)
     assert check.timeout_seconds >= hard_end, (check.timeout_seconds, hard_end)
 
 

@@ -87,6 +87,7 @@
   "common/contracts/tests/test_public_api.py": 0.03,
   "common/contracts/tests/test_reasons.py": 0.0,
   "common/contracts/tests/test_research.py": 0.0,
+  "common/contracts/tests/test_skills_mirror_parity.py": 0.1,
   "common/contracts/tests/test_strategy_definition_registry.py": 0.01,
   "common/contracts/tests/test_strategy_v1.py": 0.02,
   "common/contracts/tests/test_universe.py": 0.06,
