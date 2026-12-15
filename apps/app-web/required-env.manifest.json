@@ -58,8 +58,8 @@
       "required": false,
       "has_default": true,
       "sensitive": false,
-      "empty_ok": true,
-      "group": "runtime_identity",
+      "empty_ok": false,
+      "group": "runtime",
       "description": ""
     },
     {
@@ -148,7 +148,7 @@
       "required": false,
       "has_default": true,
       "sensitive": false,
-      "empty_ok": true,
+      "empty_ok": false,
       "group": "telemetry",
       "description": "Service name attached to browser OTel spans."
     },
