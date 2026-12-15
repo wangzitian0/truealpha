@@ -58,8 +58,8 @@
       "required": false,
       "has_default": true,
       "sensitive": false,
-      "empty_ok": false,
-      "group": "runtime",
+      "empty_ok": true,
+      "group": "runtime_identity",
       "description": ""
     },
     {
@@ -89,7 +89,7 @@
       "has_default": true,
       "sensitive": false,
       "empty_ok": true,
-      "group": "runtime",
+      "group": "runtime_identity",
       "description": "Platform service identifier injected by infra2."
     },
     {
@@ -99,7 +99,7 @@
       "has_default": true,
       "sensitive": false,
       "empty_ok": true,
-      "group": "runtime",
+      "group": "runtime_identity",
       "description": "Deployed service release version injected by infra2."
     },
     {
@@ -148,7 +148,7 @@
       "required": false,
       "has_default": true,
       "sensitive": false,
-      "empty_ok": false,
+      "empty_ok": true,
       "group": "telemetry",
       "description": "Service name attached to browser OTel spans."
     },
