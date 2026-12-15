@@ -59,7 +59,6 @@ class Settings(RuntimeSettings):
     dagster_postgres_url: str = _f("", "dagster", empty_ok=True, sensitive=True)
     # The compose gives the webserver role this port; the image CMD uses 3001 (Dockerfile).
     dagster_webserver_port: int = _f(3001, "dagster")
-    otel_service_name: str = _f("truealpha", "telemetry")
 
 
 settings = Settings()
