@@ -30,7 +30,7 @@ def _fields() -> dict[str, dict[str, object]]:
     return {entry["env"]: entry for entry in json.loads(MANIFEST.read_text(encoding="utf-8"))["fields"]}
 
 
-@pytest.mark.parametrize("name", [*OTEL_NAMES, "DAGSTER_WEBSERVER_PORT"])
+@pytest.mark.parametrize("name", [*OTEL_NAMES, RuntimeEnvKey.PORT.value])
 def test_the_manifest_declares_the_name_as_a_code_default(name: str) -> None:
     entry = _fields().get(name)
     assert entry is not None, f"{name} reaches the container but the manifest does not declare it"
@@ -42,3 +42,11 @@ def test_the_otel_endpoint_default_keeps_telemetry_off() -> None:
     """`Telemetry.init` exports only when an endpoint is set; shared telemetry keys come from `infra2_sdk`."""
     assert "otel_exporter_otlp_endpoint" not in Settings.model_fields
     assert _fields()["OTEL_EXPORTER_OTLP_ENDPOINT"]["empty_ok"] is True
+
+
+def test_retired_and_misplaced_fields_are_removed_from_data_engine_manifest() -> None:
+    fields = _fields()
+    assert Settings.model_fields["port"].default == 3001
+    assert "DAGSTER_WEBSERVER_PORT" not in fields
+    assert "OPENPANEL_CLIENT_ID" not in fields
+    assert "S3_USE_PATH_STYLE" in fields

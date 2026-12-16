@@ -8,6 +8,7 @@ from truealpha_runtime.checks import (
 from truealpha_runtime.config import (
     CoreRuntimeSettings,
     EnvironmentTier,
+    ObjectStorageSettings,
     RuntimeSettings,
     database_url_field,
     resolve_environment_tier,
@@ -19,6 +20,7 @@ __all__ = [
     "EnvironmentTier",
     "GraphStoreCheck",
     "ObjectStorageCheck",
+    "ObjectStorageSettings",
     "ProbeResult",
     "RuntimeSettings",
     "S3RawObjectStore",

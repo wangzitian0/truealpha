@@ -1,4 +1,6 @@
+import json
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from botocore.exceptions import ClientError
@@ -88,10 +90,27 @@ def test_an_empty_environment_value_does_not_shadow_the_default(monkeypatch):
     assert settings.s3_bucket == "truealpha-raw"
 
 
-def test_runtime_settings_converts_to_s3_settings():
-    from truealpha_runtime import CoreRuntimeSettings
+def test_runtime_settings_converts_to_s3_settings(monkeypatch: pytest.MonkeyPatch):
+    from llm_service.config import Settings as LlmServiceSettings
+    from truealpha_runtime import CoreRuntimeSettings, ObjectStorageSettings
 
-    assert issubclass(RuntimeSettings, CoreRuntimeSettings)
+    repo = Path(__file__).resolve().parents[3]
+    assert issubclass(ObjectStorageSettings, CoreRuntimeSettings)
+    assert issubclass(RuntimeSettings, ObjectStorageSettings)
+    assert issubclass(LlmServiceSettings, ObjectStorageSettings)
+    assert "s3_raw_prefix" not in ObjectStorageSettings.model_fields
+    assert "s3_raw_prefix" not in LlmServiceSettings.model_fields
+    llm_envs = {
+        f["env"] for f in json.loads((repo / "apps/llm-service/required-env.generated.json").read_text())["fields"]
+    }
+    de_envs = {
+        f["env"] for f in json.loads((repo / "apps/data-engine/required-env.generated.json").read_text())["fields"]
+    }
+    assert "S3_RAW_PREFIX" not in llm_envs
+    assert "S3_RAW_PREFIX" in de_envs
+    assert "S3_USE_PATH_STYLE" in llm_envs
+    assert "S3_USE_PATH_STYLE" in de_envs
+
     assert set(CoreRuntimeSettings.model_fields) == {
         "environment",
         "git_commit_sha",
@@ -113,6 +132,32 @@ def test_runtime_settings_converts_to_s3_settings():
     assert settings.s3_raw_prefix == "raw"
     assert s3.use_path_style is True
     assert isinstance(s3, S3)
+
+    monkeypatch.setenv("S3_USE_PATH_STYLE", "false")
+    vh_s3 = RuntimeSettings(
+        _env_file=None,
+        environment="test",
+        s3_bucket="my-bucket",
+        s3_endpoint="https://s3.example.test",
+        s3_access_key="s3local",
+        s3_secret_key="s3_local_secret",
+    ).to_s3_settings()
+    assert vh_s3.use_path_style is False
+
+    from data_engine.config import Settings as DataEngineSettings
+
+    sdk_llm = DataEngineSettings(
+        _env_file=None,
+        environment="test",
+        llm_provider="openai-compatible",
+        llm_base_url="https://api.example.test/v1",
+        llm_api_key="test-key",
+        llm_small_model="m-small",
+        llm_large_model="m-large",
+    ).to_llm_settings(small_model="m-override")
+    assert sdk_llm.small_model == "m-override"
+    assert sdk_llm.large_model == "m-large"
+    assert sdk_llm.api_key == "test-key"
 
     with pytest.raises(ValueError, match="S3_ENDPOINT"):
         RuntimeSettings(_env_file=None, environment="test", s3_endpoint=None).to_s3_settings()

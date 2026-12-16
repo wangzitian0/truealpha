@@ -127,8 +127,8 @@
     {
       "description": "",
       "empty_ok": false,
-      "env": "S3_RAW_PREFIX",
-      "field": "s3_raw_prefix",
+      "env": "S3_USE_PATH_STYLE",
+      "field": "s3_use_path_style",
       "group": "s3",
       "has_default": true,
       "required": false,

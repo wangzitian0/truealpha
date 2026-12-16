@@ -8,7 +8,7 @@ from infra2_sdk.service import ProbeResult
 from infra2_sdk.storage import S3, Postgres
 from infra2_sdk.telemetry import redact
 
-from truealpha_runtime.config import RuntimeSettings
+from truealpha_runtime.config import CoreRuntimeSettings, ObjectStorageSettings
 from truealpha_runtime.storage import CachedS3
 
 if TYPE_CHECKING:
@@ -43,7 +43,7 @@ _ALLOWED_GRAPH_ROLES: frozenset[str] = frozenset({"app_ops_reader"})
 class GraphStoreCheck:
     name = "graph_store"
 
-    def __init__(self, settings: RuntimeSettings, *, role: str | None = None) -> None:
+    def __init__(self, settings: CoreRuntimeSettings, *, role: str | None = None) -> None:
         if role is not None and role not in _ALLOWED_GRAPH_ROLES:
             raise ValueError(f"unsupported graph store database role: {role}")
         self.settings = settings
@@ -112,13 +112,13 @@ def redact_s3_exception(exc: Exception, settings: Any) -> str:
 class ObjectStorageCheck:
     name = "object_storage"
 
-    def __init__(self, settings: RuntimeSettings, *, store: S3RawObjectStore | None = None) -> None:
+    def __init__(self, settings: ObjectStorageSettings, *, store: S3RawObjectStore | None = None) -> None:
         self.settings = settings
         self._injected_store = store
         self._cache = CachedS3(connect_timeout=1.5, read_timeout=1.0)
 
     @property
-    def _store_key(self) -> tuple[str, str, str, str, str, int] | None:
+    def _store_key(self) -> tuple[str, str, str, str, str, bool, int] | None:
         return self._cache.key
 
     def _get_s3(self) -> S3:
