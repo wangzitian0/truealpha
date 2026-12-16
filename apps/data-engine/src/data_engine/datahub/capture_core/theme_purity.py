@@ -155,14 +155,16 @@ def _latest_revenue_periods_by_cik(
     identity_unions = (
         """
         union
-        select distinct lpad(btrim(ei.cik), 10, '0') as cik_pad, ei.entity_id::text as alias_id
-        from mart.entity_identity ei
-        where lpad(btrim(ei.cik), 10, '0') = any(%(ciks)s::text[])
+        select distinct t.cik_pad, ei.entity_id::text as alias_id
+        from target_ciks t
+        join mart.entity_identity ei
+          on lpad(btrim(ei.cik), 10, '0') = t.cik_pad
         union
-        select distinct lpad(btrim(ei.cik), 10, '0') as cik_pad, ei.legacy_id as alias_id
-        from mart.entity_identity ei
-        where lpad(btrim(ei.cik), 10, '0') = any(%(ciks)s::text[])
-          and ei.legacy_id is not null
+        select distinct t.cik_pad, ei.legacy_id as alias_id
+        from target_ciks t
+        join mart.entity_identity ei
+          on lpad(btrim(ei.cik), 10, '0') = t.cik_pad
+        where ei.legacy_id is not null
         """
         if has_identity
         else ""
@@ -171,7 +173,7 @@ def _latest_revenue_periods_by_cik(
         connection,
         f"""
         with target_ciks as (
-            select unnest(%(ciks)s::text[]) as cik_pad
+            select unnest(%s::text[]) as cik_pad
         ),
         candidate_issuers as (
             select distinct t.cik_pad, ('issuer:cik:' || t.cik_pad) as alias_id
@@ -186,11 +188,11 @@ def _latest_revenue_periods_by_cik(
         join staging.capture_normalized_observations o
           on o.observation_id = p.observation_id
         where o.semantic_type = 'financial-fact'
-          and o.knowable_at <= %(cutoff)s
+          and o.knowable_at <= %s
           and (p.normalized_payload ->> 'revenue_period_end') ~ '^\\d{{4}}-\\d{{2}}-\\d{{2}}$'
         group by ci.cik_pad
         """,
-        {"ciks": cik_strs, "cutoff": cutoff},
+        (cik_strs, cutoff),
     )
     out: dict[int, date] = {}
     for row in rows:
