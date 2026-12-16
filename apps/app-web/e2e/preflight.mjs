@@ -3,6 +3,8 @@
  * bounded transport/timeout errors without retrying credential or rate-limit responses.
  */
 
+import { gotoStable } from "./navigation.mjs";
+
 /** @typedef {{ requestMs: number, maxAttempts: number }} PreflightTimeouts */
 
 /** @type {Readonly<PreflightTimeouts>} */
@@ -20,6 +22,36 @@ const firstLine = (error) => String(error?.message ?? error).split("\n")[0];
  */
 async function closeAll(contexts) {
   await Promise.allSettled(contexts.map((context) => context.close()));
+}
+
+/**
+ * Sign in via the real `/login` `<form>` UI in Playwright so form hydration,
+ * client validation, and cookie issuance are verified end-to-end.
+ */
+async function loginViaForm(context, { base, email, password, timeouts, log }) {
+  const page = await context.newPage();
+  try {
+    await gotoStable(page, `${base}/login`, { log });
+    await page.locator('input[type="email"]').fill(email);
+    await page.locator('input[type="password"]').fill(password);
+    const [loginResponse] = await Promise.all([
+      page.waitForResponse(
+        (res) => res.request().method() === "POST" && new URL(res.url()).pathname === "/api/v1/auth/login",
+        { timeout: timeouts.requestMs },
+      ),
+      page.locator('button[type="submit"]').click(),
+    ]);
+    const status = loginResponse.status();
+    if (status === 200) {
+      await page.waitForURL((url) => url.pathname !== "/login", {
+        timeout: timeouts.requestMs,
+        waitUntil: "commit",
+      });
+    }
+    return status;
+  } finally {
+    await page.close();
+  }
 }
 
 /**
@@ -45,29 +77,37 @@ export async function preflightIdentities(
       const context = await browser.newContext({ viewport: VIEWPORT });
       openedContexts.push(context);
       const failed = [];
-      let login = null;
+      let status = null;
+      const useFormLogin = role === "administrator" && typeof context.newPage === "function";
 
       for (let attempt = 1; attempt <= timeouts.maxAttempts; attempt += 1) {
         try {
-          login = await context.request.post(`${base}/api/v1/auth/login`, {
-            data: { email, password },
-            timeout: timeouts.requestMs,
-          });
+          if (useFormLogin) {
+            status = await loginViaForm(context, { base, email, password, timeouts, log });
+          } else {
+            const login = await context.request.post(`${base}/api/v1/auth/login`, {
+              data: { email, password },
+              timeout: timeouts.requestMs,
+            });
+            status = login.status();
+          }
           break;
         } catch (error) {
           failed.push(`attempt ${attempt}: ${firstLine(error)}`);
           if (attempt < timeouts.maxAttempts) {
-            log(`  retry POST /api/v1/auth/login (${role}): attempt ${attempt} failed: ${firstLine(error)}`);
+            const label = useFormLogin ? "GET /login" : "POST /api/v1/auth/login";
+            log(`  retry ${label} (${role}): attempt ${attempt} failed: ${firstLine(error)}`);
           }
         }
       }
 
-      if (!login) {
+      if (status === null) {
+        const label = useFormLogin ? "GET /login" : "POST /api/v1/auth/login";
         throw new Error(
-          `POST /api/v1/auth/login (${role}) failed all ${timeouts.maxAttempts} attempts — ${failed.join("; ")}`,
+          `${label} (${role}) failed all ${timeouts.maxAttempts} attempts — ${failed.join("; ")}`,
         );
       }
-      sessions.push({ role, status: login.status(), context });
+      sessions.push({ role, status, context });
     }
   } catch (error) {
     await closeAll(openedContexts);

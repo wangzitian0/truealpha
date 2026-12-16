@@ -50,6 +50,7 @@ class Verdict:
     ran_at: datetime
     ok: bool | None
     summary: str
+    last_ok_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +127,70 @@ def scheduled_lanes(contract_text: str, environment: str | None = None) -> list[
     return scheduled
 
 
+def scheduled_lane_prefixes(contract_text: str, environment: str | None = None) -> list[tuple[str, str]]:
+    """Return `(lane_name, id_prefix)` pairs for all universes scheduled in `environment`."""
+    contract = json.loads(contract_text)
+    records = contract.get("universes")
+    if not isinstance(records, dict) or not all(
+        isinstance(record, dict) and isinstance(record.get("lane_name"), str) for record in records.values()
+    ):
+        raise VerdictCheckFailure("the environment contract holds no universe records this tool can read")
+    environments = contract.get("environments", {})
+    if not environment:
+        specs = list(environments.values())
+    else:
+        name = resolve_tier(environment).value
+        specs = [environments[name]] if name in environments else []
+    scheduled: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for spec in specs:
+        for entry in _universe_entries(spec):
+            if entry["status"] != "scheduled":
+                continue
+            key = entry["key"]
+            record = records[key]
+            lane = record["lane_name"]
+            if lane in seen:
+                continue
+            seen.add(lane)
+            prefix = str(record.get("id_prefix") or f"universe:{key}-")
+            scheduled.append((lane, prefix))
+    return scheduled
+
+
+def _governed_pointer_failures(
+    governed_pointers: object,
+    scheduled_specs: Sequence[tuple[str, str]] | None,
+) -> list[str]:
+    if not isinstance(governed_pointers, list) or len(governed_pointers) == 0:
+        return [f"governed_pointers is missing or empty ({governed_pointers!r})"]
+    entries: list[tuple[str, object, object]] = []
+    for item in governed_pointers:
+        if not isinstance(item, dict) or not isinstance(item.get("universe_id"), str):
+            return [f"governed_pointers holds a malformed entry: {item!r}"]
+        entries.append((item["universe_id"], item.get("freshness"), item.get("availability")))
+
+    failures: list[str] = []
+    if scheduled_specs:
+        for lane, prefix in scheduled_specs:
+            matches = [
+                (uid, freshness, availability)
+                for uid, freshness, availability in entries
+                if uid == lane or uid.startswith(prefix)
+            ]
+            if not matches:
+                failures.append(f"governed_pointers: missing pointer for scheduled lane {lane}")
+                continue
+            for uid, freshness, availability in matches:
+                if freshness != "fresh" or availability != "available":
+                    failures.append(f"governed_pointers: {uid} freshness={freshness!r} availability={availability!r}")
+    else:
+        for uid, freshness, availability in entries:
+            if freshness != "fresh" or availability != "available":
+                failures.append(f"governed_pointers: {uid} freshness={freshness!r} availability={availability!r}")
+    return failures
+
+
 def expected_in(expectations: dict[str, Expectation], scheduled: Sequence[str]) -> dict[str, Expectation]:
     return {
         name: expectation
@@ -170,7 +235,15 @@ def read_report(url: str, http_get: HttpGet) -> HealthReport:
             ok = entry["ok"]
             if ok is not None and not isinstance(ok, bool):
                 raise TypeError(f"ok is {ok!r}, not a boolean or null")
-            verdicts.append(Verdict(str(entry["check"]), ran_at, ok, str(entry.get("summary", ""))))
+            raw_last_ok = entry.get("last_ok_at")
+            last_ok_at: datetime | None = None
+            if raw_last_ok is not None:
+                last_ok_at = datetime.fromisoformat(str(raw_last_ok))
+                if last_ok_at.tzinfo is None:
+                    last_ok_at = last_ok_at.replace(tzinfo=UTC)
+            verdicts.append(
+                Verdict(str(entry["check"]), ran_at, ok, str(entry.get("summary", "")), last_ok_at=last_ok_at)
+            )
         except (KeyError, TypeError, ValueError) as exc:
             raise VerdictCheckFailure(f"{url} reports a malformed verdict entry: {entry!r}") from exc
     return HealthReport(verdicts, release, governed_pointers)
@@ -321,8 +394,21 @@ def judge(
         elif verdict.ok is None:
             if age > expectation.max_age_hours:
                 failures.append(_stale_message(name, verdict, age, expectation))
-            elif notes is not None:
-                notes.append(f"{name}: pending ({verdict.summary})")
+            elif verdict.last_ok_at is None:
+                failures.append(f"{name}: pending ({verdict.summary}) with no prior ok verdict (last_ok_at missing)")
+            else:
+                last_ok_age = (now - verdict.last_ok_at).total_seconds() / 3600.0
+                if last_ok_age < -FUTURE_TOLERANCE_HOURS:
+                    failures.append(
+                        f"{name}: last_ok_at is dated {verdict.last_ok_at.isoformat()} ({-last_ok_age:.1f} h in the future)"
+                    )
+                elif last_ok_age > expectation.max_age_hours:
+                    failures.append(
+                        f"{name}: pending ({verdict.summary}) and last ok verdict was "
+                        f"{verdict.last_ok_at.isoformat()} ({last_ok_age:.1f} h ago, limit {expectation.max_age_hours:g} h)"
+                    )
+                elif notes is not None:
+                    notes.append(f"{name}: pending ({verdict.summary})")
         elif not verdict.ok:
             if age > expectation.max_age_hours:
                 failures.append(_stale_message(name, verdict, age, expectation))
@@ -366,8 +452,8 @@ def check_nightly_verdicts(
         print(f"nightly verdict check failed: {exc}", file=sys.stderr)
         return 1
     if report.verdicts is None:
-        print(f"{name} serves a release that predates nightly_verdicts on /api/health; nothing to bound yet")
-        return 0
+        print(f"nightly verdict check failed: {name} reported missing nightly_verdicts", file=sys.stderr)
+        return 1
     try:
         expectations, source = expectations_for(
             report.release, reader, environment=environment, contract_reader=contract_reader
@@ -375,7 +461,26 @@ def check_nightly_verdicts(
     except VerdictCheckFailure as exc:
         print(f"nightly verdict check failed: {exc}", file=sys.stderr)
         return 1
+    scheduled_specs: list[tuple[str, str]] | None = None
+    try:
+        if report.release is not None:
+            contract_fn = contract_reader or git_release_reader(path=RELEASE_CONTRACT_PATH)
+            contract_text = contract_fn(report.release)
+        else:
+            contract_text = CONTRACT_PATH.read_text(encoding="utf-8")
+        if contract_text is not None:
+            scheduled_specs = scheduled_lane_prefixes(contract_text, environment or None)
+    except (VerdictCheckFailure, OSError, json.JSONDecodeError, AttributeError, TypeError):
+        scheduled_specs = None
+    pointer_failures = _governed_pointer_failures(report.governed_pointers, scheduled_specs)
     if expectations is None:
+        if not report.verdicts:
+            print(f"nightly verdict check failed: {name} reported empty nightly_verdicts", file=sys.stderr)
+            return 1
+        if pointer_failures:
+            for failure in pointer_failures:
+                print(f"nightly verdict check failed: {name} {failure}", file=sys.stderr)
+            return 1
         print(f"{name}: the data engine release {source}; nothing to bound yet")
         return 0
     reference = now or datetime.now(UTC)
@@ -383,7 +488,10 @@ def check_nightly_verdicts(
     facts: list[str] = []
     release = report.release
     since = (lambda check: first_declared(check, release)) if first_declared and release else None
-    failures = judge(report.verdicts, expectations, reference, first_declared=since, notes=notes, facts=facts)
+    failures = [
+        *pointer_failures,
+        *judge(report.verdicts, expectations, reference, first_declared=since, notes=notes, facts=facts),
+    ]
     for note in notes:
         print(f"{name}: pending: {note}")
     for fact in facts:

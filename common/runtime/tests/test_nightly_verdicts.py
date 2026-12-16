@@ -26,10 +26,34 @@ NOW = datetime(2026, 9, 16, 7, 0, tzinfo=UTC)
 EXPECTED = _module.load_expectations()
 
 
-def _health(verdicts: object, *, status: int = 200, release: str = "v0.0.70") -> object:
+def _fresh_pointers(
+    universes: tuple[str, ...] = (
+        "universe:topt-us-2026-03-31",
+        "universe:qqq-us-2026-03-31",
+        "universe:sp500-us-2026-03-31",
+    ),
+) -> list[dict[str, object]]:
+    return [{"universe_id": uid, "freshness": "fresh", "availability": "available"} for uid in universes]
+
+
+def _health(
+    verdicts: object,
+    *,
+    status: int = 200,
+    release: str = "v0.0.70",
+    governed_pointers: object = None,
+) -> object:
+    pointers = _fresh_pointers() if governed_pointers is None else governed_pointers
+
     def http_get(url: str) -> tuple[int, str]:
         return status, json.dumps(
-            {"status": "ok", "git_sha": release, "data_engine_git_sha": release, "nightly_verdicts": verdicts}
+            {
+                "status": "ok",
+                "git_sha": release,
+                "data_engine_git_sha": release,
+                "governed_pointers": pointers,
+                "nightly_verdicts": verdicts,
+            }
         )
 
     return http_get
@@ -45,18 +69,41 @@ def _main_contract(_ref: str) -> str:
     return (REPO_ROOT / _module.RELEASE_CONTRACT_PATH).read_text(encoding="utf-8")
 
 
-def _verdict(name: str, hours_ago: float, *, ok: bool | None = True, summary: str = "ok") -> dict[str, object]:
-    return {"check": name, "ran_at": (NOW - timedelta(hours=hours_ago)).isoformat(), "ok": ok, "summary": summary}
+def _verdict(
+    name: str,
+    hours_ago: float,
+    *,
+    ok: bool | None = True,
+    summary: str = "ok",
+    last_ok_hours_ago: float | None = None,
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "check": name,
+        "ran_at": (NOW - timedelta(hours=hours_ago)).isoformat(),
+        "ok": ok,
+        "summary": summary,
+    }
+    if last_ok_hours_ago is not None:
+        payload["last_ok_at"] = (NOW - timedelta(hours=last_ok_hours_ago)).isoformat()
+    elif ok is True:
+        payload["last_ok_at"] = payload["ran_at"]
+    return payload
 
 
 def _all_green(hours_ago: float = 7.0) -> list[dict[str, object]]:
     return [_verdict(name, hours_ago) for name in sorted(EXPECTED)]
 
 
-def _run(verdicts: object, **kwargs: object) -> int:
+def _run(verdicts: object, *, governed_pointers: object = None, **kwargs: object) -> int:
     kwargs.setdefault("reader", _main_set)
     kwargs.setdefault("contract_reader", _main_contract)
-    return check(URL, environment="production", http_get=_health(verdicts), now=NOW, **kwargs)
+    return check(
+        URL,
+        environment="production",
+        http_get=_health(verdicts, governed_pointers=governed_pointers),
+        now=NOW,
+        **kwargs,
+    )
 
 
 def test_every_check_green_and_on_time_passes(capsys: pytest.CaptureFixture[str]) -> None:
@@ -141,10 +188,25 @@ def test_the_bound_is_twice_the_cadence() -> None:
 
 def test_a_pending_verdict_passes_and_is_reported_in_notes(capsys: pytest.CaptureFixture[str]) -> None:
     verdicts = [v for v in _all_green() if v["check"] != "job_run_health"]
-    verdicts.append(_verdict("job_run_health", 2.0, ok=None, summary="no scheduled or forced run yet"))
+    verdicts.append(
+        _verdict("job_run_health", 2.0, ok=None, summary="no scheduled or forced run yet", last_ok_hours_ago=12.0)
+    )
     assert _run(verdicts) == 0
     out = capsys.readouterr().out
     assert "pending: job_run_health: pending (no scheduled or forced run yet)" in out
+
+
+def test_a_pending_verdict_without_fresh_last_ok_at_fails(capsys: pytest.CaptureFixture[str]) -> None:
+    limit = EXPECTED["job_run_health"].max_age_hours
+    missing_last_ok = [v for v in _all_green() if v["check"] != "job_run_health"]
+    missing_last_ok.append(_verdict("job_run_health", 2.0, ok=None, summary="pending"))
+    assert _run(missing_last_ok) == 1
+    assert "last_ok_at missing" in capsys.readouterr().err
+
+    stale_last_ok = [v for v in _all_green() if v["check"] != "job_run_health"]
+    stale_last_ok.append(_verdict("job_run_health", 2.0, ok=None, summary="pending", last_ok_hours_ago=limit + 1.0))
+    assert _run(stale_last_ok) == 1
+    assert "last ok verdict was" in capsys.readouterr().err
 
 
 def test_a_stale_pending_verdict_fails(capsys: pytest.CaptureFixture[str]) -> None:
@@ -195,22 +257,29 @@ def test_a_future_dated_verdict_fails_instead_of_masking_the_schedule(capsys: py
     assert _run(skewed) == 0, "ordinary clock skew is not a failure"
 
 
-def test_a_release_before_the_report_is_not_a_failure(capsys: pytest.CaptureFixture[str]) -> None:
-    def http_get(url: str) -> tuple[int, str]:
-        return 200, json.dumps({"status": "ok", "git_sha": "v0.0.56"})
+def test_a_missing_or_empty_verdict_report_fails_never_passes_by_omission(capsys: pytest.CaptureFixture[str]) -> None:
+    def missing_http_get(url: str) -> tuple[int, str]:
+        return 200, json.dumps({"status": "ok", "git_sha": "v0.0.56", "governed_pointers": _fresh_pointers()})
 
     assert (
         check(
-            URL, environment="production", http_get=http_get, reader=_main_set, contract_reader=_main_contract, now=NOW
+            URL,
+            environment="production",
+            http_get=missing_http_get,
+            reader=_main_set,
+            contract_reader=_main_contract,
+            now=NOW,
         )
-        == 0
+        == 1
     )
-    assert "predates" in capsys.readouterr().out
+    assert "missing nightly_verdicts" in capsys.readouterr().err
+    assert _run([], reader=lambda ref: None) == 1
+    assert "empty nightly_verdicts" in capsys.readouterr().err
 
 
 def test_a_data_engine_release_before_the_expectations_bounds_nothing(capsys: pytest.CaptureFixture[str]) -> None:
-    """The service reports the field while the engine that writes the rows is older."""
-    assert _run([], reader=lambda ref: None) == 0
+    """When verdicts are present and pointers are fresh, a pre-expectations release does not fail."""
+    assert _run(_all_green(), reader=lambda ref: None) == 0
     assert "predates" in capsys.readouterr().out
 
 
@@ -233,7 +302,12 @@ def test_the_expectations_are_read_at_the_data_engines_release() -> None:
 
     def http_get(url: str) -> tuple[int, str]:
         return 200, json.dumps(
-            {"git_sha": "v0.0.71", "data_engine_git_sha": "v0.0.70", "nightly_verdicts": _all_green()}
+            {
+                "git_sha": "v0.0.71",
+                "data_engine_git_sha": "v0.0.70",
+                "governed_pointers": _fresh_pointers(),
+                "nightly_verdicts": _all_green(),
+            }
         )
 
     assert check(URL, http_get=http_get, reader=reader, contract_reader=_main_contract, now=NOW) == 0
@@ -583,7 +657,14 @@ def _health_without_sp500(reference: datetime):
     ]
 
     def get(url: str) -> tuple[int, str]:
-        return 200, json.dumps({"git_sha": "v0.0.70", "data_engine_git_sha": "v0.0.70", "nightly_verdicts": verdicts})
+        return 200, json.dumps(
+            {
+                "git_sha": "v0.0.70",
+                "data_engine_git_sha": "v0.0.70",
+                "governed_pointers": _fresh_pointers(("universe:topt-us-2026-03-31", "universe:qqq-us-2026-03-31")),
+                "nightly_verdicts": verdicts,
+            }
+        )
 
     return get
 
@@ -1036,3 +1117,22 @@ def test_nightly_verdicts_default_http_get_sends_ops_user_agent(monkeypatch: pyt
     nv_status, nv_body = _module._default_http_get("https://truealpha-staging.example.test/api/health")
     assert nv_status == 200 and "ok" in nv_body
     assert captured_headers[0]["user-agent"] == "truealpha-ops-audit/1.0"
+
+
+def test_governed_pointers_enforcement(capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(_all_green(), governed_pointers=[]) == 1
+    assert "governed_pointers is missing or empty" in capsys.readouterr().err
+
+    assert _run(_all_green(), governed_pointers="unknown") == 1
+    assert "governed_pointers is missing or empty" in capsys.readouterr().err
+
+    stale_topt = [
+        {"universe_id": "universe:topt-us-2026-03-31", "freshness": "stale", "availability": "available"},
+        {"universe_id": "universe:qqq-us-2026-03-31", "freshness": "fresh", "availability": "available"},
+    ]
+    assert _run(_all_green(), governed_pointers=stale_topt) == 1
+    assert "freshness='stale'" in capsys.readouterr().err
+
+    missing_qqq = [{"universe_id": "universe:topt-us-2026-03-31", "freshness": "fresh", "availability": "available"}]
+    assert _run(_all_green(), governed_pointers=missing_qqq) == 1
+    assert "missing pointer for scheduled lane universe-list:qqq" in capsys.readouterr().err

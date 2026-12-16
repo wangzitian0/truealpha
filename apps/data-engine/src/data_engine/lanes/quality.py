@@ -32,7 +32,7 @@ from data_engine.environment_universes import (
 )
 from data_engine.external_op import external_op
 from data_engine.lanes.capture import TICKS
-from data_engine.lanes.standards import HEAD_REPORTS_JOB_NAME, STANDARD_BACKFILL_JOB_NAME, run_universe
+from data_engine.lanes.standards import HEAD_REPORTS_JOB_NAME, run_universe
 from data_engine.quality import job_run_health, llm_semantic_audit, output_invariants, surface_proof, topt_baseline
 from data_engine.quality.nightly_verdicts import (
     TICK_TAG,
@@ -47,7 +47,7 @@ from data_engine.sources import gateway
 
 OUTPUT_INVARIANTS_JOB_NAME = "output_invariants_check"
 OUTPUT_INVARIANTS_CRON = load_environment_contract().lane_cron("output_invariants_schedule")
-SURFACE_SETTLE_TIMEOUT = timedelta(minutes=100)
+SURFACE_SETTLE_TIMEOUT = timedelta(minutes=15)
 SURFACE_SETTLE_POLL_SECONDS = 60.0
 HEAD_REPORTS_GRACE = timedelta(minutes=10)
 
@@ -211,7 +211,7 @@ def runs_in_flight(
     ticks = {tick.job_name: tick.lane_name for tick in TICKS if tick.lane_name in served}
     target_lane = _normalize_lane(universe) if universe else None
     found: dict[str, str] = {}
-    for job_name in (*ticks, HEAD_REPORTS_JOB_NAME, STANDARD_BACKFILL_JOB_NAME):
+    for job_name in (*ticks, HEAD_REPORTS_JOB_NAME):
         flt = dg.RunsFilter(job_name=job_name, statuses=statuses, created_after=created_after)
         items = (
             [(rec.dagster_run, _run_timestamp(rec)) for rec in instance.get_run_records(filters=flt)]
@@ -295,7 +295,7 @@ def _await_settled(context: dg.OpExecutionContext, *, universe: str | None = Non
         if run_id in _SETTLED_OUTPUT_INVARIANTS_RUNS:
             context.log.info(f"skipping duplicate settle wait for {job_name} run {run_id[:8]}")
             return
-    deadline = time.monotonic() + SURFACE_SETTLE_TIMEOUT.total_seconds()
+    deadline = time.monotonic() + min(SURFACE_SETTLE_TIMEOUT.total_seconds(), 900.0)
     try:
         while True:
             try:
@@ -664,10 +664,16 @@ job_run_health_schedule = _tick_schedule("job_run_health_schedule", job_run_heal
 @external_op
 def run_topt_baseline(context: dg.OpExecutionContext) -> str:
     contract = load_environment_contract()
+    _await_settled(context, universe="topt")
 
     def _evaluate(
-        connection: psycopg.Connection, _outcome: Any, now: datetime
+        connection: psycopg.Connection, outcome: Any, now: datetime
     ) -> tuple[str, bool, dict[str, Any], dict[str, Any]]:
+        topt_settling = surface_proof.fresh_heads_without_reports(connection, now=now, grace=HEAD_REPORTS_GRACE).get(
+            "topt"
+        )
+        inst = getattr(context, "instance", None)
+        in_flight = runs_in_flight(inst, now=now, universe="topt").get("topt") if inst is not None else None
         judgement = topt_baseline.judge(
             gppe=topt_baseline.read_q1(connection),
             quota=topt_baseline.read_quota(
@@ -676,6 +682,21 @@ def run_topt_baseline(context: dg.OpExecutionContext) -> str:
             server=topt_baseline.read_server(budget_mib=contract.code_server_capacity.server_mib),
             schema=topt_baseline.read_schema(settings.database_url),
         )
+        settling_reason = topt_settling or in_flight
+        if (
+            not judgement.ok
+            and settling_reason
+            and [row.key for row in judgement.failed] == ["Q1"]
+            and "no coverage report names this head" in judgement.failed[0].text
+        ):
+            outcome.pending = True
+            pending_summary = f"pending: {settling_reason}"
+            return (
+                pending_summary,
+                False,
+                {"failed": 0, "not_measured": len(judgement.unmeasured), "pending": 1},
+                {"failed": [], "pending": True, "summary": pending_summary},
+            )
         return (
             judgement.summary,
             not judgement.ok,

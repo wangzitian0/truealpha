@@ -1,18 +1,23 @@
 """Provide LLM orchestration and MCP transport service."""
 
+import contextlib
+import json
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
+import httpx
 import psycopg
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
 from infra2_sdk.config import EnvironmentManifest, assert_env
-from infra2_sdk.service import init_service, serve
+from infra2_sdk.service import ProbeResult, init_service, serve
+from pydantic import SecretStr
 from starlette.types import ASGIApp, Receive, Scope, Send
 from truealpha_contracts.environment_contract import load_environment_contract
 from truealpha_runtime.checks import GraphStoreCheck, redact_postgres_exception, redact_s3_exception
@@ -31,7 +36,8 @@ logger = logging.getLogger(__name__)
 ENV_MANIFEST_PATH = Path("apps/llm-service/required-env.generated.json")
 TRUSTED_PROXIES = ("127.0.0.1", "::1")
 NIGHTLY_VERDICTS_SQL = (
-    "select distinct on (check_name) check_name, ran_at, ok, summary "
+    "select distinct on (check_name) check_name, ran_at, ok, summary, "
+    "max(ran_at) filter (where ok is true) over (partition by check_name) as last_ok_at "
     "from ops.nightly_verdicts order by check_name, ran_at desc, recorded_at desc"
 )
 GOVERNED_POINTERS_SQL = (
@@ -214,9 +220,14 @@ def _verdict_spec(contract: Any, check: str) -> Any:
 def _nightly_verdicts(cursor: Any, contract: Any) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for row in cursor.fetchall():
-        check, ran_at, ok, summary = (
-            (row["check_name"], row["ran_at"], row["ok"], row["summary"]) if isinstance(row, dict) else row
-        )
+        if isinstance(row, dict):
+            check, ran_at, ok, summary = row["check_name"], row["ran_at"], row["ok"], row["summary"]
+            last_ok_at = row.get("last_ok_at")
+        elif len(row) >= 5:
+            check, ran_at, ok, summary, last_ok_at = row[:5]
+        else:
+            check, ran_at, ok, summary = row[:4]
+            last_ok_at = ran_at if ok is True else None
         check_name = str(check)
         if contract.expects_verdict(check_name, settings.environment):
             spec = _verdict_spec(contract, check_name)
@@ -225,6 +236,7 @@ def _nightly_verdicts(cursor: Any, contract: Any) -> list[dict[str, Any]]:
                 "ran_at": ran_at.isoformat(),
                 "ok": None if ok is None else bool(ok),
                 "summary": str(summary),
+                "last_ok_at": None if last_ok_at is None else last_ok_at.isoformat(),
             }
             if spec is not None:
                 entry["kind"] = spec.kind
@@ -286,6 +298,131 @@ def _data_engine_health_extra() -> dict[str, Any]:
     }
 
 
+def _secret_value(raw: object) -> str:
+    if isinstance(raw, SecretStr):
+        return raw.get_secret_value()
+    return str(raw or "")
+
+
+def _parse_mcp_jsonrpc(resp: httpx.Response) -> dict[str, Any] | None:
+    content_type = resp.headers.get("content-type", "").lower()
+    if "text/event-stream" in content_type:
+        for line in resp.text.splitlines():
+            if not line.startswith("data:"):
+                continue
+            raw = line[5:].strip()
+            if not raw:
+                continue
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict) and ("result" in parsed or "error" in parsed):
+                return parsed
+        return None
+    try:
+        parsed = resp.json()
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+async def _check_mcp() -> ProbeResult:
+    """Verify the mounted `/mcp/` route enforces Bearer auth and serves initialized `tools/list`."""
+    started = time.perf_counter()
+
+    def _elapsed() -> float:
+        return (time.perf_counter() - started) * 1000.0
+
+    tokens = [
+        t
+        for t in (
+            _secret_value(getattr(settings, "mcp_readonly_token", "")),
+            _secret_value(getattr(settings, "mcp_bearer_token", "")),
+        )
+        if t
+    ]
+    if not tokens:
+        return ProbeResult(name="mcp", ok=False, detail="mcp bearer token unconfigured", duration_ms=_elapsed())
+
+    mcp_headers = {"Accept": "application/json, text/event-stream"}
+    init_body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "health-probe", "version": "1"},
+        },
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 50000)),
+        base_url="http://127.0.0.1",
+        timeout=2.0,
+    ) as client:
+        unauth = await client.post("/mcp/", headers=mcp_headers, json=init_body)
+        if unauth.status_code != 401:
+            return ProbeResult(
+                name="mcp",
+                ok=False,
+                detail=f"unauthenticated /mcp/ answered {unauth.status_code}, expected 401",
+                duration_ms=_elapsed(),
+            )
+        for token in tokens:
+            auth_headers = {**mcp_headers, "Authorization": f"Bearer {token}"}
+            session_id = ""
+            try:
+                init_resp = await client.post("/mcp/", headers=auth_headers, json=init_body)
+                if init_resp.status_code != 200:
+                    return ProbeResult(
+                        name="mcp",
+                        ok=False,
+                        detail=f"mcp initialize answered {init_resp.status_code}",
+                        duration_ms=_elapsed(),
+                    )
+                session_id = init_resp.headers.get("mcp-session-id", "")
+                session_headers = {**auth_headers, **({"mcp-session-id": session_id} if session_id else {})}
+                notif_resp = await client.post(
+                    "/mcp/",
+                    headers=session_headers,
+                    json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                )
+                if notif_resp.status_code >= 400:
+                    return ProbeResult(
+                        name="mcp",
+                        ok=False,
+                        detail=f"mcp notifications/initialized answered {notif_resp.status_code}",
+                        duration_ms=_elapsed(),
+                    )
+                list_resp = await client.post(
+                    "/mcp/",
+                    headers=session_headers,
+                    json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                )
+                if list_resp.status_code != 200:
+                    return ProbeResult(
+                        name="mcp",
+                        ok=False,
+                        detail=f"mcp tools/list answered {list_resp.status_code}",
+                        duration_ms=_elapsed(),
+                    )
+                payload = _parse_mcp_jsonrpc(list_resp)
+                tools = (payload.get("result") or {}).get("tools") if payload else None
+                if not isinstance(tools, list) or len(tools) == 0:
+                    return ProbeResult(
+                        name="mcp",
+                        ok=False,
+                        detail="mcp tools/list returned empty tools list",
+                        duration_ms=_elapsed(),
+                    )
+            finally:
+                if session_id:
+                    with contextlib.suppress(Exception):
+                        await client.delete("/mcp/", headers={**auth_headers, "mcp-session-id": session_id})
+    return ProbeResult(name="mcp", ok=True, detail="ok", duration_ms=_elapsed())
+
+
 app.include_router(panel.router)
 app.include_router(strategy.router)
 app.include_router(entities.router)
@@ -308,6 +445,7 @@ init_service(
             pool_timeout=1.5,
         ).probe(name="database", pooled=True),
         "graph_store": GraphStoreCheck(settings, role="app_ops_reader"),
+        "mcp": _check_mcp,
         "object_storage": get_object_storage_check(settings),
     },
     health_extra=_data_engine_health_extra,

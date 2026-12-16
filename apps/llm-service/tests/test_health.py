@@ -51,6 +51,7 @@ def _stub_healthy_checks(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda self: ProbeResult(name=self.name, ok=True, detail="ok", duration_ms=0.1),
     )
     _stub_healthy_s3(monkeypatch)
+    monkeypatch.setattr(main.settings, "mcp_bearer_token", SecretStr(MCP_TEST_TOKEN))
 
 
 def _stub_healthy_s3(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -81,14 +82,16 @@ def test_health(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(psycopg, "connect", _offline)
     monkeypatch.setattr(main.settings, "s3_endpoint", "")
+    monkeypatch.setattr(main.settings, "mcp_bearer_token", None)
+    monkeypatch.setattr(main.settings, "mcp_readonly_token", None)
     resp = TestClient(app).get("/health")
     assert resp.status_code == 200
     payload = resp.json()
     assert payload.pop("governed_pointers") == "unknown"
     assert payload.pop("nightly_verdicts") == "unknown"
     checks = payload.pop("checks")
-    assert set(checks) == {"database", "graph_store", "object_storage"}
-    for name in ("database", "graph_store", "object_storage"):
+    assert set(checks) == {"database", "graph_store", "mcp", "object_storage"}
+    for name in ("database", "graph_store", "mcp", "object_storage"):
         assert checks[name]["ok"] is False
         assert checks[name]["detail"] == "failed"
         assert isinstance(checks[name]["duration_ms"], float)
@@ -97,7 +100,7 @@ def test_health(monkeypatch: pytest.MonkeyPatch):
         "service": "truealpha-llm-service",
         "version": "unknown",
         "git_sha": "unknown",
-        "reasons": ["database: failed", "graph_store: failed", "object_storage: failed"],
+        "reasons": ["database: failed", "graph_store: failed", "mcp: failed", "object_storage: failed"],
         "data_engine_git_sha": "unknown",
         "data_engine_image_digest": "unknown",
     }
@@ -106,12 +109,13 @@ def test_health(monkeypatch: pytest.MonkeyPatch):
 def test_health_when_all_dependencies_are_healthy(monkeypatch: pytest.MonkeyPatch) -> None:
     _stub_no_db_when_unarmed(monkeypatch)
     _stub_healthy_checks(monkeypatch)
-    resp = TestClient(app).get("/health")
+    with TestClient(app) as client:
+        resp = client.get("/health")
     assert resp.status_code == 200
     payload = resp.json()
     assert payload["status"] == "healthy"
     assert payload["reasons"] == []
-    assert set(payload["checks"]) == {"database", "graph_store", "object_storage"}
+    assert set(payload["checks"]) == {"database", "graph_store", "mcp", "object_storage"}
     assert all(entry["ok"] is True and entry["detail"] == "ok" for entry in payload["checks"].values())
 
 
@@ -231,6 +235,7 @@ def test_health_reports_the_newest_verdict_per_nightly_check(monkeypatch) -> Non
             "ran_at": "2026-09-16T00:15:00+00:00",
             "ok": False,
             "summary": "failed: auth-rejected: the provider answered HTTP 401",
+            "last_ok_at": None,
             "kind": "critical",
             "max_age_hours": 48.0,
         },
@@ -239,6 +244,7 @@ def test_health_reports_the_newest_verdict_per_nightly_check(monkeypatch) -> Non
             "ran_at": "2026-09-16T00:15:00+00:00",
             "ok": True,
             "summary": "19 held, 0 deferred, 0 empty",
+            "last_ok_at": "2026-09-16T00:15:00+00:00",
             "kind": "critical",
             "max_age_hours": 48.0,
         },
@@ -247,6 +253,7 @@ def test_health_reports_the_newest_verdict_per_nightly_check(monkeypatch) -> Non
             "ran_at": "2026-09-16T00:15:00+00:00",
             "ok": True,
             "summary": "20/20 published",
+            "last_ok_at": "2026-09-16T00:15:00+00:00",
             "kind": "fact",
             "max_age_hours": 48.0,
         },
@@ -255,6 +262,7 @@ def test_health_reports_the_newest_verdict_per_nightly_check(monkeypatch) -> Non
             "ran_at": "2026-09-16T00:15:00+00:00",
             "ok": True,
             "summary": "fresh",
+            "last_ok_at": "2026-09-16T00:15:00+00:00",
             "kind": "critical",
             "max_age_hours": 144.0,
         },
@@ -262,6 +270,7 @@ def test_health_reports_the_newest_verdict_per_nightly_check(monkeypatch) -> Non
     # The read is the newest row per check, never every row of an append-only table.
     (verdict_sql,) = [sql for sql in connection.asked if "ops.nightly_verdicts" in sql]
     assert "distinct on (check_name)" in verdict_sql and "ran_at desc" in verdict_sql
+    assert "last_ok_at" in verdict_sql and "ok is true" in verdict_sql
     # A cap would silently drop checks past it, which the tool then reports as missing.
     assert "limit" not in verdict_sql.lower()
     # Additive: every fact the endpoint reported before is still there.
@@ -309,7 +318,8 @@ def test_a_pending_verdict_is_reported_as_null_not_as_red(monkeypatch) -> None:
     import psycopg
 
     ran = datetime(2026, 9, 17, 6, 15, tzinfo=UTC)
-    connection = _VerdictsOnly([("topt_baseline", ran, None, "no scheduled or forced run yet")])
+    prior_ok = datetime(2026, 9, 16, 6, 15, tzinfo=UTC)
+    connection = _VerdictsOnly([("topt_baseline", ran, None, "no scheduled or forced run yet", prior_ok)])
     monkeypatch.setattr(psycopg, "connect", lambda *_a, **_k: connection)
     payload = TestClient(app).get("/health").json()
     assert payload["nightly_verdicts"] == [
@@ -318,6 +328,7 @@ def test_a_pending_verdict_is_reported_as_null_not_as_red(monkeypatch) -> None:
             "ran_at": "2026-09-17T06:15:00+00:00",
             "ok": None,
             "summary": "no scheduled or forced run yet",
+            "last_ok_at": "2026-09-16T06:15:00+00:00",
             "kind": "critical",
             "max_age_hours": 48.0,
         }
@@ -490,7 +501,8 @@ def test_a_stale_or_withheld_head_does_not_turn_the_status_red(monkeypatch) -> N
     the freshness check's page, not a reason to take the service out of rotation."""
     _stub_healthy_checks(monkeypatch)
     monkeypatch.setattr(psycopg, "connect", lambda *_a, **_k: _PointersOnly(SERVED_ROWS))
-    response = TestClient(app).get("/health")
+    with TestClient(app) as client:
+        response = client.get("/health")
     assert response.status_code == 200
     assert response.json()["status"] == "healthy"
     assert {entry["freshness"] for entry in response.json()["governed_pointers"]} >= {"stale", "fresh"}
@@ -545,7 +557,8 @@ def test_no_served_row_and_a_head_in_some_environment_reports_unknown(monkeypatc
     _stub_healthy_checks(monkeypatch)
     connection = _PointersOnly([], environments=[(1,)])
     monkeypatch.setattr(psycopg, "connect", lambda *_a, **_k: connection)
-    payload = TestClient(app).get("/health").json()
+    with TestClient(app) as client:
+        payload = client.get("/health").json()
     assert payload["governed_pointers"] == "unknown"
     assert payload["status"] == "healthy"
     assert main.HEAD_ENVIRONMENTS_SQL in connection.asked
@@ -645,8 +658,10 @@ def clone(template_database: str) -> Iterator[Callable[..., str]]:
 
 def health_of(monkeypatch, database: str) -> dict:
     _stub_healthy_s3(monkeypatch)
+    monkeypatch.setattr(main.settings, "mcp_bearer_token", SecretStr(MCP_TEST_TOKEN))
     monkeypatch.setattr(psycopg, "connect", lambda *_a, **_k: REAL_CONNECT(database))
-    return TestClient(app).get("/health").json()
+    with TestClient(app) as client:
+        return client.get("/health").json()
 
 
 def test_health_ages_real_heads_through_the_real_served_head(monkeypatch, clone) -> None:
@@ -889,22 +904,21 @@ def test_init_service_registers_only_health_with_extra(
     """infra2_sdk.service.init_service provides only OpenAPI /health with health_extra."""
     _stub_no_db_when_unarmed(monkeypatch)
     _stub_healthy_checks(monkeypatch)
-    client = TestClient(app)
+    with TestClient(app) as client:
+        assert client.get("/livez").status_code == 404
+        assert client.get("/readyz").status_code == 404
 
-    assert client.get("/livez").status_code == 404
-    assert client.get("/readyz").status_code == 404
+        health = client.get("/health")
+        assert health.status_code == 200
+        body = health.json()
+        assert body["status"] == "healthy"
+        assert body["service"] == "truealpha-llm-service"
+        assert set(body) == TOP_LEVEL_KEYS
 
-    health = client.get("/health")
-    assert health.status_code == 200
-    body = health.json()
-    assert body["status"] == "healthy"
-    assert body["service"] == "truealpha-llm-service"
-    assert set(body) == TOP_LEVEL_KEYS
-
-    api_health = client.get("/api/health")
-    assert api_health.status_code == 200
-    assert api_health.json() == body
-    assert "/api/health" not in app.openapi()["paths"]
+        api_health = client.get("/api/health")
+        assert api_health.status_code == 200
+        assert api_health.json() == body
+        assert "/api/health" not in app.openapi()["paths"]
 
 
 def test_health_caches_checks_for_five_seconds_and_expires_after(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -931,17 +945,17 @@ def test_health_caches_checks_for_five_seconds_and_expires_after(monkeypatch: py
             [],
         ),
     )
-    client = TestClient(app)
-    first = client.get("/health").json()
-    _HEALTH_CLOCK[0] += 4.0
-    second = client.get("/health").json()
-    assert first["data_engine_git_sha"] == second["data_engine_git_sha"] == "sha-1"
-    assert calls == 1
+    with TestClient(app) as client:
+        first = client.get("/health").json()
+        _HEALTH_CLOCK[0] += 4.0
+        second = client.get("/health").json()
+        assert first["data_engine_git_sha"] == second["data_engine_git_sha"] == "sha-1"
+        assert calls == 1
 
-    _HEALTH_CLOCK[0] += 2.0
-    third = client.get("/health").json()
-    assert third["data_engine_git_sha"] == "sha-2"
-    assert calls == 2
+        _HEALTH_CLOCK[0] += 2.0
+        third = client.get("/health").json()
+        assert third["data_engine_git_sha"] == "sha-2"
+        assert calls == 2
 
 
 def test_health_redacts_internal_hosts_and_passwords_from_public_response(
@@ -974,3 +988,27 @@ def test_health_redacts_internal_hosts_and_passwords_from_public_response(
     payload = resp.json()
     assert payload["status"] == "degraded"
     assert all(entry["detail"] == "failed" for entry in payload["checks"].values())
+
+
+def test_mcp_health_check_requires_token_and_verifies_bearer_and_readonly_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_no_db_when_unarmed(monkeypatch)
+    _stub_healthy_checks(monkeypatch)
+    monkeypatch.setattr(main.settings, "mcp_bearer_token", None)
+    monkeypatch.setattr(main.settings, "mcp_readonly_token", None)
+    with TestClient(app) as client:
+        unconfigured = client.get("/health").json()
+        assert unconfigured["checks"]["mcp"]["ok"] is False
+        assert unconfigured["status"] == "degraded"
+
+        _HEALTH_CLOCK[0] += 10.0
+        monkeypatch.setattr(main.settings, "mcp_bearer_token", SecretStr(MCP_TEST_TOKEN))
+        monkeypatch.setattr(main.settings, "mcp_readonly_token", SecretStr("readonly-test-token"))
+        configured = client.get("/health").json()
+        assert configured["checks"]["mcp"] == {
+            "ok": True,
+            "detail": "ok",
+            "duration_ms": configured["checks"]["mcp"]["duration_ms"],
+        }
+        assert configured["status"] == "healthy"
