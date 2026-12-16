@@ -104,7 +104,10 @@ export default async function LibraryPage({
             {docs.map((doc) => (
               <li key={doc.document_id} className="flex items-center justify-between px-4 py-3 text-sm">
                 <div>
-                  <Link href={`/research/library/${encodeURIComponent(doc.document_id)}`} className="font-mono text-accent hover:underline">{doc.document_id}</Link>
+                  <Link href={`/research/library/${encodeURIComponent(doc.document_id)}`} className="inline-flex items-center gap-2 text-accent hover:underline">
+                    <span>Saved Note</span>
+                    <code data-evidence="true" className="font-mono text-xs text-gray-400">{doc.document_id}</code>
+                  </Link>
                   <div className="text-xs text-gray-500">Created {doc.created_at}</div>
                 </div>
                 <DeleteDocumentButton documentId={doc.document_id} />

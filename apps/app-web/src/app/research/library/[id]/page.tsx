@@ -19,7 +19,10 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <Link href="/research/library" className="text-xs text-accent hover:underline">← Back to library</Link>
-          <h1 id="doc-detail-heading" className="mt-1 font-mono text-xl font-bold text-white">{detail.document.document_id}</h1>
+          <div className="mt-1 flex flex-wrap items-center gap-3">
+            <h1 id="doc-detail-heading" className="text-xl font-bold text-white">Saved Note</h1>
+            <span data-evidence="true" className="rounded border border-border bg-card px-2 py-0.5 font-mono text-xs text-gray-400">{detail.document.document_id}</span>
+          </div>
           <p className="text-xs text-gray-500">Created {detail.document.created_at} · {revs.length} revision(s)</p>
         </div>
         {isHtml && detail.latest_content && (
@@ -35,7 +38,7 @@ export default async function DocumentDetailPage({ params }: { params: Promise<{
         <h2 className="mb-2 text-sm font-semibold">Revisions</h2>
         <ul className="space-y-2 font-mono text-xs text-gray-400">
           {revs.map((rev) => (
-            <li key={rev.revision_id}>{rev.revision_id} · {rev.source_artifact_id} · {rev.artifact_content_type} · {rev.artifact_byte_length} bytes</li>
+            <li key={rev.revision_id}><span data-evidence="true">{rev.revision_id}</span> · <span data-evidence="true">{rev.source_artifact_id}</span> · {rev.artifact_content_type} · {rev.artifact_byte_length} bytes</li>
           ))}
         </ul>
       </div>
