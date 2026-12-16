@@ -10,8 +10,8 @@ from typing import Any, Literal
 
 from truealpha_contracts.confidence_bands import confidence_band_thresholds
 
-from data_engine.contracts.standards import MetricStandard
-from data_engine.datahub._helpers import OBSERVATION_VINTAGE_JOIN, has_table, safe_fetchall
+from data_engine.contracts.standards import FactPlane, MetricStandard
+from data_engine.datahub._helpers import has_table, safe_fetchall
 from data_engine.datahub.canonical_issuer import signed_predecessor_ciks
 from data_engine.datahub.capture_core.headcount import is_eligible_headcount_row
 from data_engine.datahub.capture_core.universe_corpus import TOPT_CORPUS_FILENAME, load_corpus
@@ -21,15 +21,34 @@ from data_engine.datahub.resolve_coordinates import alias_of, is_uuid, lookup_en
 
 TOPT_UNIVERSE = "topt"
 _HEADCOUNT_TABLE = "staging.issuer_headcount_facts"
-_NEWER_ANNUAL_FILING_SQL = (
-    "select 1 from raw.fetches where source = 'sec' and source_record_id like %s "
-    "and source_published_at > %s and source_published_at <= %s "
-    "and coalesce(metadata->>'form', '10-K') in ('10-K', '20-F') "
-    f"union all select 1 {OBSERVATION_VINTAGE_JOIN} "
-    "where o.semantic_type = 'financial-fact' and v.source_record_id = %s "
-    "and o.knowable_at > %s and o.knowable_at <= %s "
-    "and p.normalized_payload->'vintage'->'revenue'->>'form' in ('10-K', '20-F') limit 1"
+_BATCH_NEWER_ANNUAL_FILING_SQL = """
+with candidates as (
+    select *
+    from unnest(%s::bigint[], %s::text[], %s::text[], %s::timestamptz[])
+        as t(cik, filing_prefix, companyfacts_id, fact_knowable_at)
 )
+select distinct c.cik
+from candidates c
+join raw.fetches f
+  on f.source = 'sec'
+ and substring(f.source_record_id from '^filing-document:CIK[^:]+:') = c.filing_prefix
+ and f.source_published_at > c.fact_knowable_at
+ and f.source_published_at <= %s
+ and coalesce(f.metadata->>'form', '10-K') in ('10-K', '20-F')
+union
+select distinct c.cik
+from candidates c
+join raw.capture_source_vintages v
+  on v.source_record_id = c.companyfacts_id
+join staging.capture_normalized_observations o
+  on o.source_vintage_id = v.source_vintage_id
+join staging.capture_observation_payloads p
+  on p.observation_id = o.observation_id
+where o.semantic_type = 'financial-fact'
+  and o.knowable_at > c.fact_knowable_at
+  and o.knowable_at <= %s
+  and p.normalized_payload->'vintage'->'revenue'->>'form' in ('10-K', '20-F')
+"""
 
 OpenReason = Literal["no_fact", "seed_only", "stale"]
 
@@ -106,49 +125,83 @@ def resolve_missing_ciks(issuers: list[UniverseIssuer], ticker_index: dict[str, 
     ]
 
 
-def _resolve_headcount_row(connection: Any, cik: int, cutoff: datetime, priority: list[str], first_row: Any) -> Any:
-    if len(first_row) >= 4 and not is_eligible_headcount_row(
-        knowable_at=first_row[1], source=str(first_row[0]), evidence_ref=str(first_row[2]), period_end=first_row[3]
-    ):
-        return None
-    if not hasattr(connection, "execute"):
-        return first_row
+def _batched_best_facts(
+    connection: Any,
+    ciks: list[int],
+    *,
+    plane: FactPlane,
+    cutoff: datetime,
+    priority: list[str],
+    withdrawn: list[str],
+) -> dict[int, tuple[str, datetime]]:
+    if not ciks or not hasattr(connection, "execute"):
+        return {}
+    is_headcount = plane.table == _HEADCOUNT_TABLE
+    withdrawn_clause = "and extractor <> all(%s::text[])" if withdrawn else ""
+    params: tuple[Any, ...] = (ciks, cutoff, *([withdrawn] if withdrawn else []), priority)
+    best_by_cik: dict[int, tuple[str, datetime]] = {}
+    if is_headcount:
+        cursor = connection.execute(
+            f"""
+            select {plane.issuer_column}, source, knowable_at, evidence_ref, period_end
+            from {plane.table}
+            where {plane.issuer_column} = any(%s) and knowable_at <= %s
+            and source <> 'curated-10k-2025'
+            {withdrawn_clause}
+            order by {plane.issuer_column}, array_position(%s::text[], source) nulls last, knowable_at desc, id desc
+            """,  # noqa: S608
+            params,
+        )
+        rows = cursor.fetchall() if hasattr(cursor, "fetchall") else []
+        for row in rows:
+            cik_int = int(row[0])
+            if cik_int in best_by_cik:
+                continue
+            source = str(row[1])
+            knowable_at = row[2]
+            if len(row) < 5 or is_eligible_headcount_row(
+                knowable_at=knowable_at,
+                source=source,
+                evidence_ref=str(row[3]),
+                period_end=row[4],
+            ):
+                best_by_cik[cik_int] = (source, knowable_at)
+        return best_by_cik
+
     cursor = connection.execute(
-        f"select source, knowable_at, evidence_ref, period_end from {_HEADCOUNT_TABLE} "
-        "where cik = %s and knowable_at <= %s and source <> 'curated-10k-2025' "
-        "order by array_position(%s::text[], source) nulls last, knowable_at desc, id desc",
-        (cik, cutoff, priority),
+        f"""
+        select distinct on ({plane.issuer_column}) {plane.issuer_column}, source, knowable_at
+        from {plane.table}
+        where {plane.issuer_column} = any(%s) and knowable_at <= %s
+        {withdrawn_clause}
+        order by {plane.issuer_column}, array_position(%s::text[], source) nulls last, knowable_at desc, id desc
+        """,  # noqa: S608
+        params,
     )
     rows = cursor.fetchall() if hasattr(cursor, "fetchall") else []
-    if not rows:
-        return first_row
-    return next(
-        (
-            r
-            for r in rows
-            if len(r) < 4
-            or is_eligible_headcount_row(knowable_at=r[1], source=str(r[0]), evidence_ref=str(r[2]), period_end=r[3])
-        ),
-        None,
-    )
+    for row in rows:
+        best_by_cik[int(row[0])] = (str(row[1]), row[2])
+    return best_by_cik
 
 
-def _has_newer_annual_filing(connection: Any, cik: int, fact_knowable_at: datetime, cutoff: datetime) -> bool:
-    if not hasattr(connection, "execute"):
-        return False
+def _batched_newer_annual_filings(
+    connection: Any,
+    fresh_candidates: dict[int, datetime],
+    *,
+    cutoff: datetime,
+) -> set[int]:
+    if not fresh_candidates or not hasattr(connection, "execute"):
+        return set()
+    ordered_ciks = sorted(fresh_candidates)
+    filing_prefixes = [f"filing-document:CIK{cik:010d}:" for cik in ordered_ciks]
+    companyfacts_ids = [f"companyfacts:CIK{cik:010d}" for cik in ordered_ciks]
+    fact_knowable_ats = [fresh_candidates[cik] for cik in ordered_ciks]
     cursor = connection.execute(
-        _NEWER_ANNUAL_FILING_SQL,
-        (
-            f"filing-document:CIK{cik:010d}:%",
-            fact_knowable_at,
-            cutoff,
-            f"companyfacts:CIK{cik:010d}",
-            fact_knowable_at,
-            cutoff,
-        ),
+        _BATCH_NEWER_ANNUAL_FILING_SQL,
+        (ordered_ciks, filing_prefixes, companyfacts_ids, fact_knowable_ats, cutoff, cutoff),
     )
-    row = cursor.fetchone() if hasattr(cursor, "fetchone") else None
-    return row is not None
+    rows = cursor.fetchall() if hasattr(cursor, "fetchall") else []
+    return {int(row[0]) for row in rows if row and row[0] is not None}
 
 
 def open_cells(
@@ -156,36 +209,40 @@ def open_cells(
 ) -> list[OpenCell]:
     if cutoff.tzinfo is None or cutoff.utcoffset() is None:
         raise ValueError("cutoff must be timezone-aware")
+    if not issuers:
+        return []
     stale_before = cutoff - timedelta(days=standard.max_age_days)
     plane = standard.plane
     priority = list(plane.reconciliation_policy.source_priority)
     withdrawn = list(plane.withdrawn_extractors)
-    headcount_filter = "and source <> 'curated-10k-2025'" if plane.table == _HEADCOUNT_TABLE else ""
+    ciks = sorted({issuer.cik for issuer in issuers if issuer.cik is not None})
+    best_by_cik = _batched_best_facts(
+        connection,
+        ciks,
+        plane=plane,
+        cutoff=cutoff,
+        priority=priority,
+        withdrawn=withdrawn,
+    )
+    fresh_candidates: dict[int, datetime] = {}
+    for cik in ciks:
+        fact = best_by_cik.get(cik)
+        if fact is not None and fact[0] in standard.evidence_bearing_sources and fact[1] >= stale_before:
+            fresh_candidates[cik] = fact[1]
+    newer_filing_ciks = _batched_newer_annual_filings(connection, fresh_candidates, cutoff=cutoff)
+
     cells: list[OpenCell] = []
     for issuer in issuers:
         if issuer.cik is None:
             cells.append(OpenCell(issuer, "no_fact", None, None))
             continue
-        row = connection.execute(
-            f"""
-            select source, knowable_at
-            from {plane.table}
-            where {plane.issuer_column} = %s and knowable_at <= %s
-            {headcount_filter}
-            {"and extractor <> all(%s::text[])" if withdrawn else ""}
-            order by array_position(%s::text[], source) nulls last, knowable_at desc, id desc
-            limit 1
-            """,  # noqa: S608
-            (issuer.cik, cutoff, *([withdrawn] if withdrawn else []), priority),
-        ).fetchone()
-        if row is not None and plane.table == _HEADCOUNT_TABLE:
-            row = _resolve_headcount_row(connection, issuer.cik, cutoff, priority, row)
-        if row is None:
+        fact = best_by_cik.get(issuer.cik)
+        if fact is None:
             cells.append(OpenCell(issuer, "no_fact", None, None))
-        elif row[0] not in standard.evidence_bearing_sources:
-            cells.append(OpenCell(issuer, "seed_only", row[0], row[1]))
-        elif row[1] < stale_before or _has_newer_annual_filing(connection, issuer.cik, row[1], cutoff):
-            cells.append(OpenCell(issuer, "stale", row[0], row[1]))
+        elif fact[0] not in standard.evidence_bearing_sources:
+            cells.append(OpenCell(issuer, "seed_only", fact[0], fact[1]))
+        elif fact[1] < stale_before or issuer.cik in newer_filing_ciks:
+            cells.append(OpenCell(issuer, "stale", fact[0], fact[1]))
     return cells
 
 

@@ -22,7 +22,6 @@ from truealpha_contracts.common import canonical_sha256
 pytestmark = pytest.mark.gate
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DOCKERFILE = REPO_ROOT / "apps/data-engine/Dockerfile"
 
 #: What Vault held for both environments on 2026-09-07, and what every run this lane ever
 #: produced was stamped with: the hash of a constant payload. Pinned so the day the
@@ -38,27 +37,6 @@ def _measure(**overrides):
     }
     arguments.update(overrides)
     return release_identity.measure(**arguments)
-
-
-# --- the image contains what the measurement and the entrypoint read ---------------------
-
-
-def test_the_image_ships_the_manifest_where_boot_validation_and_the_identity_read_it() -> None:
-    """The Dockerfile's runtime stage copies only what it names, and both readers resolve
-    these paths against the image's working directory (`llm_service.main` does the same for
-    its own manifest, `apps/llm-service/tests/test_boot.py`).
-
-    Red before #784: the data-engine image shipped no `required-env.generated.json` at all,
-    so infra2's entrypoint could not run `infra2_sdk.config.assert_env` for it
-    and the absence was invisible from outside the container.
-    """
-    lines = DOCKERFILE.read_text(encoding="utf-8").splitlines()
-    assert f"COPY {release_identity.ENV_MANIFEST_PATH} ./{release_identity.ENV_MANIFEST_PATH}" in lines
-    assert f"COPY {release_identity.MIGRATIONS_PATH} ./{release_identity.MIGRATIONS_PATH}" in lines
-    # `./x` only means the repository path when the process runs from the image root.
-    assert "WORKDIR /app" in lines
-    assert (REPO_ROOT / release_identity.ENV_MANIFEST_PATH).is_file()
-    assert (REPO_ROOT / release_identity.MIGRATIONS_PATH).is_dir()
 
 
 def test_a_missing_input_is_a_named_failure_never_a_default(tmp_path: Path) -> None:

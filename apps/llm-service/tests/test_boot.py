@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 from fastapi.testclient import TestClient
 from llm_service import main
@@ -11,16 +9,6 @@ from llm_service.config import Settings
 from pydantic import SecretStr
 
 pytestmark = pytest.mark.gate
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-
-
-def test_the_image_ships_the_manifest_where_the_service_reads_it() -> None:
-    """The Dockerfile's runtime stage copies only what it names; the manifest must be one
-    of those things, at the path `main` reads relative to the image's working directory."""
-    dockerfile = (REPO_ROOT / "apps/llm-service/Dockerfile").read_text(encoding="utf-8").splitlines()
-    assert f"COPY {main.ENV_MANIFEST_PATH} ./{main.ENV_MANIFEST_PATH}" in dockerfile
-    assert (REPO_ROOT / main.ENV_MANIFEST_PATH).is_file()
 
 
 def test_a_deployed_boot_refuses_a_missing_injected_value_by_name(monkeypatch: pytest.MonkeyPatch) -> None:

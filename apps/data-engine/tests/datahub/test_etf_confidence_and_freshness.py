@@ -224,7 +224,9 @@ def test_entities_holdings_request_defaults_none_and_matches_legacy_alias(monkey
             self._rows: list[dict[str, Any]] = []
 
         def execute(self, sql: str, _params: Any = None) -> None:
-            if "from mart.fund_virtual_company" in sql:
+            if "from mart.capture_runs" in sql:
+                self._rows = []
+            elif "from mart.fund_virtual_company" in sql:
                 self._rows = [{"fund_id": canonical_uuid, "confidence": "0.88", "availability_status": "available"}]
             elif "from mart.fund_holdings_coverage_by_run" in sql:
                 self._rows = [
@@ -243,6 +245,9 @@ def test_entities_holdings_request_defaults_none_and_matches_legacy_alias(monkey
                         "weight_pct": "8.00",
                     }
                 ]
+
+        def fetchone(self) -> dict[str, Any] | None:
+            return self._rows[0] if self._rows else None
 
         def fetchall(self) -> list[dict[str, Any]]:
             return self._rows
