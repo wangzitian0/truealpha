@@ -139,8 +139,17 @@ jobs:
       # the surfaces reach `ready` on the same bytes the parity test asserts,
       # plus the member/administrator principals the route-group gates
       # discriminate on.
+      - name: Start RustFS S3 for E2E document storage
+        working-directory: .
+        run: docker compose up -d --wait s3
       - name: Seed the e2e fixtures (populated and empty)
         working-directory: .
+        env:
+          S3_ENDPOINT: http://127.0.0.1:9000
+          S3_ACCESS_KEY: s3local
+          S3_SECRET_KEY: s3_local_secret
+          S3_BUCKET: truealpha-raw
+          S3_REGION: us-east-1
         run: |
           set -euo pipefail
           E2E_PASSWORD="$(openssl rand -hex 24)"
@@ -177,6 +186,11 @@ jobs:
           # #371: the member pass. Both principals are seeded with the same
           # throwaway password, so one TA_PASSWORD covers both identities.
           TA_MEMBER_EMAIL: member@e2e.invalid
+          S3_ENDPOINT: http://127.0.0.1:9000
+          S3_ACCESS_KEY: s3local
+          S3_SECRET_KEY: s3_local_secret
+          S3_BUCKET: truealpha-raw
+          S3_REGION: us-east-1
         run: |
           set -euo pipefail
           cp -r .next/static .next/standalone/.next/static
@@ -226,7 +240,7 @@ jobs:
 
           pop_log="$(mktemp)"
           emp_log="$(mktemp)"
-          APP_URL="http://127.0.0.1:3000" TA_PASSWORD="$E2E_PASSWORD" TA_DATA_STATE=populated \
+          APP_URL="http://127.0.0.1:3000" TA_PASSWORD="$E2E_PASSWORD" TA_DATA_STATE=populated TA_REQUIRE_ALL_DYNAMIC=1 \
             node e2e/walk-tree.mjs >"$pop_log" 2>&1 &
           pop_walk=$!
           APP_URL="http://127.0.0.1:3001" TA_PASSWORD="$E2E_PASSWORD" TA_DATA_STATE=empty \
@@ -253,3 +267,7 @@ jobs:
             echo "::error::the walk failed against the empty database."
           fi
           [ "$pop_rc" -eq 0 ] && [ "$emp_rc" -eq 0 ]
+      - name: Tear down RustFS S3
+        if: always()
+        working-directory: .
+        run: docker compose down -v

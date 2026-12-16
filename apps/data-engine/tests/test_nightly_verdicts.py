@@ -723,7 +723,7 @@ def test_the_runs_that_hold_a_universe_are_its_ticks_and_its_report_writers() ->
     # An unfinished run from half a day ago is a dead worker, not a reason to wait.
     assert quality.runs_in_flight(instance, now=datetime.now(UTC) + quality.IN_FLIGHT_MAX_AGE) == {}
 
-    # A backfill configured with no universe runs over the config's default one.
+    # Standard backfill does not block surface settling (#2130); head-reports uses its configured universe.
     instance = dg.DagsterInstance.ephemeral()
     _add_run(
         instance,
@@ -731,7 +731,38 @@ def test_the_runs_that_hold_a_universe_are_its_ticks_and_its_report_writers() ->
         dg.DagsterRunStatus.STARTING,
         {"ops": {"run_standard_backfill": {"config": {"executed_at": TICK}}}},
     )
-    assert list(quality.runs_in_flight(instance)) == ["universe-list:qqq"]
+    assert quality.runs_in_flight(instance) == {}
+    assert quality.SURFACE_SETTLE_TIMEOUT.total_seconds() == 900.0
+
+
+def test_topt_baseline_awaits_topt_settling_and_records_pending_while_reports_settle(
+    monkeypatch: pytest.MonkeyPatch, written
+) -> None:
+    from contextlib import nullcontext
+
+    from data_engine.quality import surface_proof, topt_baseline
+
+    awaited: list[str | None] = []
+    monkeypatch.setattr(quality, "_await_settled", lambda _ctx, *, universe=None: awaited.append(universe))
+    monkeypatch.setattr(quality.db, "connect", lambda **_kw: nullcontext(object()))
+    monkeypatch.setattr(
+        surface_proof,
+        "fresh_heads_without_reports",
+        lambda *_a, **_k: {"topt": "head capture-run:abc recorded 3 min ago; its reports are not written yet"},
+    )
+    monkeypatch.setattr(
+        topt_baseline,
+        "read_q1",
+        lambda _conn: topt_baseline.Row("Q1", "fail", "Q1 GPPE 16/16: no coverage report names this head"),
+    )
+    monkeypatch.setattr(topt_baseline, "read_quota", lambda *_a, **_k: topt_baseline.Row("R1", "pass", "ok"))
+    monkeypatch.setattr(topt_baseline, "read_server", lambda **_k: topt_baseline.Row("C1", "pass", "ok"))
+    monkeypatch.setattr(topt_baseline, "read_schema", lambda *_a, **_k: topt_baseline.Row("S", "pass", "ok"))
+
+    res = json.loads(quality.run_topt_baseline(dg.build_op_context(run_tags={nightly_verdicts.TICK_TAG: TICK})))
+    assert awaited == ["topt"]
+    assert res["pending"] is True
+    assert [(row["check"], row["ok"]) for row in written] == [("topt_baseline", None)]
 
 
 def test_runs_in_flight_filters_orphaned_runs_and_isolates_by_universe(monkeypatch) -> None:

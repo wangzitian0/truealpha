@@ -1,6 +1,7 @@
 """Standards backfill, history backfill, and head reports (#735, #855)."""
 
 import json
+import time
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from datetime import UTC, datetime
@@ -78,6 +79,8 @@ MAX_UNMAPPED_LOGGED = 20
 
 STANDARD_BACKFILL_CATCHUP_SENSOR_NAME = "standard_backfill_catchup"
 STANDARD_BACKFILL_CATCHUP_INTERVAL_SECONDS = 900
+STANDARD_BACKFILL_CATCHUP_BUDGET_SECONDS = 25.0
+STANDARD_BACKFILL_CATCHUP_STATEMENT_TIMEOUT = "5000ms"
 
 HEAD_REPORTS_JOB_NAME = "head_reports_pipeline"
 HEAD_REPORTS_SENSOR_NAME = "head_reports_on_pointer_advance"
@@ -896,8 +899,24 @@ def standard_backfill_catchup_sensor(context: dg.SensorEvaluationContext):
         yield dg.SkipReason("the environment contract schedules no universe in this environment")
         return
     now = datetime.now(UTC)
-    with db.connect() as connection:
-        missing = never_backfilled(connection, universes=universes, standards=standards_to_run(""), cutoff=now)
+    deadline = time.monotonic() + STANDARD_BACKFILL_CATCHUP_BUDGET_SECONDS
+    try:
+        with db.connect() as connection:
+            if hasattr(connection, "execute"):
+                connection.execute(
+                    "select set_config('statement_timeout', %s, false)",
+                    (STANDARD_BACKFILL_CATCHUP_STATEMENT_TIMEOUT,),
+                )
+            missing = never_backfilled(
+                connection,
+                universes=universes,
+                standards=standards_to_run(""),
+                cutoff=now,
+                deadline=deadline,
+            )
+    except psycopg.Error as exc:
+        yield dg.SkipReason(f"cannot evaluate catch-up backlog within budget: {type(exc).__name__}")
+        return
     if not missing:
         yield dg.SkipReason("every registered standard has completed a backfill over every universe here")
         return

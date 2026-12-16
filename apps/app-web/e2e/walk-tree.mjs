@@ -34,13 +34,6 @@ const isPreviewHost = (() => {
   }
 })();
 const DATA_STATE = process.env.TA_DATA_STATE || (isPreviewHost ? "empty" : "populated");
-const isLocalCiFixture = (() => {
-  try {
-    return Boolean(BASE && ["127.0.0.1", "localhost"].includes(new URL(BASE).hostname));
-  } catch {
-    return false;
-  }
-})();
 if (!BASE || !EMAIL || !PASSWORD) {
   console.error("APP_URL, TA_EMAIL, TA_PASSWORD are required");
   process.exit(2);
@@ -121,13 +114,50 @@ async function assertNoVisibleRawIds(page, path, problems) {
   if (match) problems.push(`visible raw id: ${match[0]}`);
 }
 
-/** Log research table row counts and require non-empty tables in populated mode (#2011). */
+const POPULATED_TABLE_SELECTORS = {
+  "/research/rankings": "tbody tr",
+  "/research/coverage": 'table:has(caption:has-text("Wide panel inputs")) tbody tr',
+  "/research/holdings": "tbody tr",
+  "/research/themes": "tbody tr",
+  "/research/library": "table tbody tr",
+};
+
+/** Log research table row counts and require non-empty tables in populated mode (#2011, #2130). */
 async function logResearchRowCount(page, path, role, problems) {
-  if (!["/research/rankings", "/research/coverage"].includes(path)) return;
-  const rowCount = await page.locator("tbody tr").count();
+  const selector = POPULATED_TABLE_SELECTORS[path];
+  if (!selector) return;
+  const rowCount = await page.locator(selector).count();
   console.log(`  fact [${role}] ${path} (${DATA_STATE}): ${rowCount} table row(s)`);
   if (DATA_STATE === "populated" && rowCount === 0) {
-    problems.push(`${path} rendered 0 table rows in populated mode`);
+    problems.push(`${path} rendered 0 table rows (${selector}) in populated mode`);
+  }
+}
+
+/** Verify /research/trace renders non-empty lineage rows for the first ranked issuer (#2130). */
+async function assertFirstRankedIssuerTrace(page, firstEntityHref, problems) {
+  if (!firstEntityHref) {
+    problems.push("/research/rankings row 1 missing /research/entities/<id> link for trace check");
+    return;
+  }
+  const issuerId = decodeURIComponent(firstEntityHref.slice("/research/entities/".length));
+  const tracePath = `/research/trace?issuer_id=${encodeURIComponent(issuerId)}`;
+  const response = await gotoStable(page, `${BASE}${tracePath}`);
+  const status = response ? response.status() : null;
+  if (status === null || status >= 400) {
+    problems.push(`${tracePath} answered HTTP ${status}`);
+    return;
+  }
+  await assertNoReadError(page, tracePath, problems);
+  await assertNoValueLeaks(page, tracePath, problems);
+  await assertNoVisibleRawIds(page, tracePath, problems);
+  const unavailable = await page.locator('[data-read-state="unavailable"]').count();
+  if (unavailable > 0) {
+    problems.push(`${tracePath} rendered unavailable notice for first ranked issuer`);
+    return;
+  }
+  const traceRows = await page.locator('[data-testid="trace-inputs"] tbody tr').count();
+  if (traceRows === 0) {
+    problems.push(`${tracePath} rendered 0 trace input rows`);
   }
 }
 
@@ -211,14 +241,12 @@ async function assertDynamicDetailRenders(page, path, problems, spec) {
     return;
   }
   if (found.kind === "empty") {
-    if (
-      process.env.TA_REQUIRE_ALL_DYNAMIC === "1" ||
-      (!spec.ownerScoped && (spec.requiredInLocalFixture || !isLocalCiFixture))
-    ) {
+    if (process.env.TA_REQUIRE_ALL_DYNAMIC === "1" || !spec.ownerScoped) {
       problems.push(`${spec.name}: ${spec.listPath} rendered empty notice in populated mode`);
     } else {
-      const reason = spec.ownerScoped ? "owner-scoped library" : "local CI fixture";
-      console.log(`  fact [${spec.name}]: ${spec.listPath} rendered empty notice on ${reason}, skipping dynamic detail walk`);
+      console.log(
+        `  fact [${spec.name}]: ${spec.listPath} rendered empty notice on owner-scoped library, skipping dynamic detail walk`,
+      );
     }
     return;
   }
@@ -259,7 +287,6 @@ const DYNAMIC_DETAIL_SPECS = [
     hrefPrefix: "/research/entities/",
     routePattern: "/research/entities/[id]",
     headingId: "entity-heading",
-    requiredInLocalFixture: true,
   },
   {
     name: "backtest-detail",
@@ -267,7 +294,6 @@ const DYNAMIC_DETAIL_SPECS = [
     hrefPrefix: "/research/backtest/",
     routePattern: "/research/backtest/[id]",
     headingId: "backtest-detail-heading",
-    requiredInLocalFixture: true,
   },
   {
     name: "library-detail",
@@ -275,7 +301,6 @@ const DYNAMIC_DETAIL_SPECS = [
     hrefPrefix: "/research/library/",
     routePattern: "/research/library/[id]",
     headingId: "doc-detail-heading",
-    requiredInLocalFixture: false,
     // app.research_documents enforces per-principal RLS; read-only principal:e2e:* walk
     // accounts own 0 docs unless explicitly seeded or TA_REQUIRE_ALL_DYNAMIC=1.
     ownerScoped: true,
@@ -301,7 +326,9 @@ async function checkRoute(page, path, role, pageErrors) {
   await assertCurrentNavLink(page, finalPath, problems);
   if (path === "/research/library" && DATA_STATE === "populated") {
     const previewBtn = page.locator('[data-testid="library-report-preview-button"]');
-    if ((await previewBtn.count()) > 0) {
+    if ((await previewBtn.count()) === 0) {
+      problems.push("library-report-preview-button missing on /research/library");
+    } else {
       await previewBtn.click();
       try {
         await page.locator('[data-testid="library-report-markdown"]').waitFor({ state: "visible", timeout: 15000 });
@@ -311,9 +338,16 @@ async function checkRoute(page, path, role, pageErrors) {
       }
     }
   }
+  const firstRankedEntityHref =
+    path === "/research/rankings" && DATA_STATE === "populated"
+      ? await page.locator('tbody tr a[href^="/research/entities/"]').first().getAttribute("href")
+      : null;
   // Dynamic detail links navigate away from the current list page, so inspect them last.
   for (const spec of DYNAMIC_DETAIL_SPECS) {
     await assertDynamicDetailRenders(page, path, problems, spec);
+  }
+  if (path === "/research/rankings" && DATA_STATE === "populated") {
+    await assertFirstRankedIssuerTrace(page, firstRankedEntityHref, problems);
   }
   problems.push(...pageErrors.problems());
   return problems;

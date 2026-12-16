@@ -1469,6 +1469,57 @@ def test_get_datahub_stats_exposes_honest_degraded_without_stale_fallback_and_de
         admin_service._clear_datahub_stats_cache()
 
 
+def test_optional_rows_records_all_degraded_errors_and_raises_without_degraded_list() -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    import psycopg
+
+    class _ErrCur:
+        def __init__(self, exc: Exception | None = None, *, reg: str | None = "present") -> None:
+            self.connection = SimpleNamespace(transaction=lambda: nullcontext())
+            self._exc = exc
+            self._reg = reg
+            self._sql = ""
+
+        def execute(self, sql: str, _params: Any = None) -> None:
+            self._sql = sql
+            if "to_regclass" in sql:
+                return
+            if self._exc is not None:
+                raise self._exc
+
+        def fetchone(self) -> dict[str, Any]:
+            return {"reg": self._reg}
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            return []
+
+    degraded: list[str] = []
+    # Clean skip via table_check does NOT record into degraded
+    assert (
+        admin_service._optional_rows(
+            _ErrCur(reg=None),
+            "select * from dagster.event_logs",
+            table_check="dagster.event_logs",
+            label="failed_job_errors",
+            degraded=degraded,
+        )
+        == []
+    )
+    assert degraded == []
+
+    for label, exc in (
+        ("sec_timeout", psycopg.errors.QueryCanceled("timeout")),
+        ("sec_missing", psycopg.errors.UndefinedTable("missing")),
+        ("sec_priv", psycopg.errors.InsufficientPrivilege("denied")),
+    ):
+        assert admin_service._optional_rows(_ErrCur(exc), "select 1", label=label, degraded=degraded) == []
+        with pytest.raises(type(exc)):
+            admin_service._optional_rows(_ErrCur(exc), "select 1", label=label)
+    assert degraded == ["sec_timeout", "sec_missing", "sec_priv"]
+
+
 def test_fetch_issuer_display_map_prefers_populated_row_over_nameless_uuid_row() -> None:
     from llm_service.services import entities_service
 

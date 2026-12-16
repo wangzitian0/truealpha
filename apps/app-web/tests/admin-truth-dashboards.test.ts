@@ -532,6 +532,7 @@ try {
   assertCleanHtml(dhRich, "AdminDatahubPage(rich)");
   for (const needle of [
     "datahub-degraded-banner",
+    'data-read-state="error"',
     "Degraded DataHub sections (1)",
     "llm_usage",
     "datahub-summary-strip",

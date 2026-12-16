@@ -724,9 +724,10 @@ def _optional_rows(
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         if timings is not None and label:
             timings[label] = elapsed_ms
-        if degraded is not None and label and isinstance(exc, psycopg.errors.QueryCanceled):
-            degraded.append(label)
         logger.warning("optional query failed (%s, %.1fms): %s", label or table_check or "query", elapsed_ms, exc)
+        if degraded is None:
+            raise
+        degraded.append(label or table_check or "query")
         return []
 
 

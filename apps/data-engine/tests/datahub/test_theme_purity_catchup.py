@@ -264,3 +264,111 @@ def test_segment_extraction_still_refuses_single_segment_llm_prose(monkeypatch: 
         model_transport=_transport,
     )
     assert outcome.status == "no_candidate"
+
+
+def test_never_backfilled_caches_universe_issuers_and_respects_deadline_and_sensor_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import psycopg
+
+    now = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
+    issuer_open = UniverseIssuer(
+        issuer_id="issuer:cik:0000320193", ticker="AAPL", listing_id="listing:xnas:aapl", cik=320193
+    )
+    universe_calls: list[str] = []
+
+    def _counting_issuers(_conn: Any, universe: str, **_kw: Any) -> list[UniverseIssuer]:
+        universe_calls.append(universe)
+        return [issuer_open]
+
+    monkeypatch.setattr(backfill, "universe_issuers", _counting_issuers)
+    monkeypatch.setattr(backfill, "open_cells", lambda *_a, **_k: [])
+    monkeypatch.setattr(backfill, "has_table", lambda *_a, **_k: False)
+
+    class _Cur:
+        def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+            self._rows = rows
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            return self._rows
+
+    class _Conn:
+        autocommit = False
+
+        def execute(self, sql: str, _params: Any = None) -> _Cur:
+            if "max(logged_at)" in sql:
+                return _Cur(
+                    [
+                        (backfill.completed_metric("employees_total", "sp500"), now - timedelta(hours=30)),
+                        (backfill.completed_metric("segment_revenue", "sp500"), now - timedelta(hours=30)),
+                    ]
+                )
+            return _Cur([])
+
+        def rollback(self) -> None:
+            return None
+
+    # 1. universe_issuers called once for sp500 across two standards
+    assert (
+        backfill.never_backfilled(
+            _Conn(),
+            universes=["sp500"],
+            standards=["employees_total", "segment_revenue"],
+            cutoff=now,
+        )
+        == []
+    )
+    assert universe_calls == ["sp500"]
+
+    # 2. Expired deadline stops before querying universe_issuers
+    universe_calls.clear()
+    assert (
+        backfill.never_backfilled(
+            _Conn(),
+            universes=["sp500"],
+            standards=["employees_total", "segment_revenue"],
+            cutoff=now,
+            deadline=0.0,
+        )
+        == []
+    )
+    assert universe_calls == []
+
+    # 3. Sensor sets short statement_timeout, passes ~25s deadline, and skips cleanly on psycopg.Error
+    seen_sql: list[tuple[str, Any]] = []
+    seen_deadlines: list[float | None] = []
+
+    class _SensorConn:
+        def __enter__(self) -> _SensorConn:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+        def execute(self, sql: str, params: Any = None) -> None:
+            seen_sql.append((sql, params))
+
+    monkeypatch.setattr(standards_lane.settings, "image_digest", "sha256:testdigest")
+    monkeypatch.setattr(standards_lane, "scheduled_universe_names", lambda: ("sp500",))
+    monkeypatch.setattr(standards_lane, "standards_to_run", lambda _s: ("segment_revenue",))
+    monkeypatch.setattr(standards_lane.db, "connect", lambda: _SensorConn())
+
+    def _capture_never(_conn: Any, **kw: Any) -> list[tuple[str, str]]:
+        seen_deadlines.append(kw.get("deadline"))
+        return []
+
+    monkeypatch.setattr(standards_lane, "never_backfilled", _capture_never)
+    ctx = dg.build_sensor_context(cursor="sha256:testdigest")
+    skips = list(standards_lane.standard_backfill_catchup_sensor(ctx))
+    assert len(skips) == 1 and isinstance(skips[0], dg.SkipReason)
+    assert any("statement_timeout" in sql and params == ("5000ms",) for sql, params in seen_sql)
+    assert seen_deadlines and seen_deadlines[0] is not None
+
+    monkeypatch.setattr(
+        standards_lane,
+        "never_backfilled",
+        lambda *_a, **_k: (_ for _ in ()).throw(psycopg.errors.QueryCanceled("timeout")),
+    )
+    err_skips = list(standards_lane.standard_backfill_catchup_sensor(ctx))
+    assert len(err_skips) == 1 and isinstance(err_skips[0], dg.SkipReason)
+    assert "QueryCanceled" in str(err_skips[0].skip_message)

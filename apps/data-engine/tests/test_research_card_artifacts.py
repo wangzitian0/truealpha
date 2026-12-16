@@ -786,11 +786,16 @@ def test_materialize_card_list_isolates_sql_error_with_savepoint_and_commits_per
             self.in_failed_tx = False
             self.savepoints_entered = 0
             self.savepoint_rollbacks = 0
+            self.rollbacks = 0
             self.commits = 0
             self.persisted: list[str] = []
 
         def transaction(self) -> _TxCtx:
             return _TxCtx(self)
+
+        def rollback(self) -> None:
+            self.in_failed_tx = False
+            self.rollbacks += 1
 
         def commit(self) -> None:
             if self.in_failed_tx:
@@ -836,9 +841,10 @@ def test_materialize_card_list_isolates_sql_error_with_savepoint_and_commits_per
         now=cutoff,
     )
     assert res == {"written": 1, "model_glm": 1, "failed": 2, "skipped_existing": 0}
-    assert conn.savepoints_entered == 3
-    assert conn.savepoint_rollbacks == 2
-    assert conn.commits == 1
+    assert conn.savepoints_entered == 2
+    assert conn.savepoint_rollbacks == 1
+    assert conn.rollbacks == 1
+    assert conn.commits == 3
     assert conn.persisted == ["NVDA"]
     assert conn.in_failed_tx is False
 
@@ -883,5 +889,119 @@ def test_materialize_card_list_isolates_sql_error_with_savepoint_and_commits_per
     )
     assert res_no_tx == {"written": 1, "model_glm": 1, "failed": 1, "skipped_existing": 0}
     assert no_tx_conn.rollbacks == 1
-    assert no_tx_conn.commits == 1
+    assert no_tx_conn.commits == 3
     assert no_tx_conn.persisted == ["MSFT"]
+
+
+def test_card_validation_and_persist_rollbacks_preserve_model_invocations_and_avoid_open_tx_during_http(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from data_engine.config import settings
+
+    monkeypatch.setattr(settings, "llm_api_key", "test-key")
+    cutoff = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+
+    def _card(sid: str) -> mod.ResearchCard:
+        return mod.ResearchCard(
+            card_kind=CardKind.COMPANY,
+            title=f"{sid} Card",
+            cutoff_at=cutoff,
+            generated_from_report_id=f"report:{sid}",
+            research_risk_note="Research hypothesis.",
+            source_attribution="TrueAlpha",
+            subjects=(
+                CardSubject(
+                    subject_id=sid,
+                    display_name=f"{sid} Corp",
+                    availability=AvailabilityStatus.AVAILABLE,
+                    claim_class=ClaimClass.RESEARCH_HYPOTHESIS,
+                    metrics=(),
+                ),
+            ),
+        )
+
+    class _Tx:
+        def __init__(self, conn: _TrackingConn) -> None:
+            self._conn = conn
+            self._saved: list[str] = []
+
+        def __enter__(self) -> _Tx:
+            self._conn.tx_depth += 1
+            self._saved = list(self._conn.uncommitted_invocations)
+            return self
+
+        def __exit__(self, exc_type: Any, _exc: Any, _tb: Any) -> None:
+            self._conn.tx_depth -= 1
+            if exc_type is not None:
+                self._conn.uncommitted_invocations = self._saved
+                self._conn.in_failed_tx = False
+
+    class _TrackingConn:
+        autocommit = False
+
+        def __init__(self) -> None:
+            self.in_tx = False
+            self.tx_depth = 0
+            self.in_failed_tx = False
+            self.uncommitted_invocations: list[str] = []
+            self.committed_invocations: list[str] = []
+
+        def transaction(self) -> _Tx:
+            return _Tx(self)
+
+        def rollback(self) -> None:
+            self.in_tx = False
+            self.in_failed_tx = False
+            self.uncommitted_invocations.clear()
+
+        def commit(self) -> None:
+            self.in_tx = False
+            self.committed_invocations.extend(self.uncommitted_invocations)
+            self.uncommitted_invocations.clear()
+
+        def execute(self, sql: str, params: Any = None) -> Any:
+            self.in_tx = True
+            low = " ".join(sql.lower().split())
+            if "insert into staging.model_invocations" in low:
+                self.uncommitted_invocations.append(str(params[6]))
+            elif "insert into mart.research_card_artifacts" in low:
+                self.in_failed_tx = True
+                raise RuntimeError("card persist failed")
+            return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [])
+
+    conn = _TrackingConn()
+    tx_state_during_http: list[bool] = []
+
+    def _transport(_u: str, _h: dict[str, str], body: bytes) -> tuple[int, bytes]:
+        tx_state_during_http.append(conn.in_tx)
+        decoded = body.decode("utf-8")
+        if "BAD_HTML" in decoded:
+            html = "<html><body>missing facts</body></html>"
+        else:
+            html = (
+                "<!DOCTYPE html><html><body style='width:1080px;height:1440px'>"
+                "<p>PERSIST_FAIL Corp · 2026-12-01</p></body></html>"
+            )
+        return 200, json.dumps(
+            {
+                "model": "glm-5",
+                "choices": [{"finish_reason": "stop", "message": {"content": html}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
+            }
+        ).encode("utf-8")
+
+    bad_card = _card("BAD_HTML")
+    persist_card = _card("PERSIST_FAIL")
+    res = mod._materialize_card_list(
+        conn,  # type: ignore[arg-type]
+        [("run:1", "BAD_HTML", bad_card), ("run:1", "PERSIST_FAIL", persist_card)],
+        convention="historical_cagr",
+        universe="topt",
+        now=cutoff,
+        transport=_transport,
+    )
+    assert res == {"written": 0, "model_glm": 0, "failed": 2, "skipped_existing": 0}
+    assert tx_state_during_http == [False, False]
+    assert conn.committed_invocations == [bad_card.card_id, persist_card.card_id]

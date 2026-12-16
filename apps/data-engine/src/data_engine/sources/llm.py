@@ -506,21 +506,120 @@ def invoke(
     active_conn = connection if persist and connection is not None else None
     if active_conn is not None and resolved_cik is None and not resolved_key:
         raise ValueError("either positive cik or subject_key/accession must be provided when persist=True")
-    tx_ctx = (
-        active_conn.transaction()
-        if active_conn is not None and callable(getattr(active_conn, "transaction", None))
-        else nullcontext()
+    if active_conn is not None:
+        known = (
+            [request_body]
+            if exact_decoding_replay
+            else [
+                build_chat_request(task, user_content, model=resolved_model, decoding=v) for v in model_decoding.KNOWN
+            ]
+        )
+        replayed = _replay(
+            active_conn,
+            task=task,
+            cik=resolved_cik,
+            subject_key=resolved_key,
+            accession=accession,
+            model=resolved_model,
+            requests=known,
+            validate_decision=validate_decision,
+        )
+        if not getattr(active_conn, "autocommit", False) and callable(getattr(active_conn, "rollback", None)):
+            # End the read snapshot before the external LLM HTTP call so no DB transaction stays open.
+            active_conn.rollback()
+        if replayed is not None:
+            return replayed
+
+    llm_cfg = settings.to_llm_settings(small_model=resolved_model)
+    request_sha256 = _request_sha256(request_body)
+    started_at = now()
+    usage: dict[str, Any] = {}
+    payload: dict[str, Any] = {}
+    estimated_tokens = int((len(task.instructions) + len(user_content)) / _CHARS_PER_TOKEN_FLOOR)
+    context_limit_exceeded = estimated_tokens > task.max_context_tokens
+    provider_code: str | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    context_prefix = f"context_window_exceeded: cik={cik} accession={accession} standard={standard}"
+    if context_limit_exceeded:
+        status, prompt_tokens, completion_tokens, served_model = 413, estimated_tokens, 0, None
+        limit_msg = (
+            f"{context_prefix} estimated_tokens={estimated_tokens} "
+            f"exceeds max_context_tokens={task.max_context_tokens} (chars={len(user_content)})"
+        )
+        logger.error("LLM context ceiling exceeded (>1M tokens): %s", limit_msg)
+        body = json.dumps(
+            {
+                "error": {
+                    "code": "context_window_exceeded",
+                    "message": limit_msg,
+                    "estimated_tokens": estimated_tokens,
+                    "max_context_tokens": task.max_context_tokens,
+                }
+            }
+        ).encode("utf-8")
+        decision = {"outcome": "invalid", **refusal(limit_msg)}
+    else:
+        status, body, payload, usage, provider_code = _call_provider(
+            llm_cfg,
+            user_content,
+            request_body,
+            resolved_decoding,
+            task,
+            caller,
+            _model_key(standard, resolved_cik, resolved_key, accession, request_sha256),
+            transport,
+        )
+        prompt_tokens, completion_tokens = usage.get("prompt_tokens"), usage.get("completion_tokens")
+        served_model = str(payload["model"]) if payload.get("model") else None
+        if status >= 400:
+            if _is_context_limit_response(status, body):
+                context_limit_exceeded = True
+                limit_msg = f"{context_prefix} {redacted_http_error(status, provider_code)}"
+                logger.error("LLM provider rejected prompt for exceeding context window: %s", limit_msg)
+                decision = {"outcome": "invalid", **refusal(limit_msg)}
+            else:
+                decision = {"outcome": "invalid", **refusal(redacted_http_error(status, provider_code))}
+        else:
+            decision = _answer_decision(payload, request_body["max_tokens"], task.answer_required, parse, refusal)
+            if validate_decision is not None and not (task.answer_required and _cut_off(payload)):
+                val_errors = [str(err) for err in validate_decision(decision) if str(err).strip()]
+                if val_errors:
+                    decision = {**decision, "outcome": "invalid", "validation_errors": val_errors}
+            if "outcome" not in decision:
+                decision = {
+                    **decision,
+                    "outcome": "invalid" if (task.answer_required and _cut_off(payload)) else "accepted",
+                }
+    completed_at = now()
+    response_sha256 = hashlib.sha256(body).hexdigest()
+    invocation_id = "model-invocation:" + canonical_sha256(
+        {
+            "provider": llm_cfg.provider,
+            "model": resolved_model,
+            "prompt_sha256": task.prompt_sha256,
+            "request_sha256": request_sha256,
+            "response_sha256": response_sha256,
+            "started_at": started_at.isoformat(),
+            **({"served_model": served_model} if served_model else {}),
+        }
     )
-    with tx_ctx:
-        if active_conn is not None:
-            known = (
-                [request_body]
-                if exact_decoding_replay
-                else [
-                    build_chat_request(task, user_content, model=resolved_model, decoding=v)
-                    for v in model_decoding.KNOWN
-                ]
-            )
+    invocation = ModelInvocation(
+        decision,
+        resolved_model,
+        llm_cfg.provider,
+        task.prompt_sha256,
+        request_sha256,
+        response_sha256,
+        prompt_tokens,
+        completion_tokens,
+        invocation_id,
+        False,
+        served_model,
+    )
+    if active_conn is not None:
+        tx_ctx = active_conn.transaction() if callable(getattr(active_conn, "transaction", None)) else nullcontext()
+        with tx_ctx:
             _lock_question(
                 active_conn,
                 cik=resolved_cik,
@@ -528,107 +627,6 @@ def invoke(
                 accession=accession,
                 question=_lock_question_key(request_body),
             )
-            if (
-                replayed := _replay(
-                    active_conn,
-                    task=task,
-                    cik=resolved_cik,
-                    subject_key=resolved_key,
-                    accession=accession,
-                    model=resolved_model,
-                    requests=known,
-                    validate_decision=validate_decision,
-                )
-            ) is not None:
-                return replayed
-        llm_cfg = settings.to_llm_settings(small_model=resolved_model)
-        request_sha256 = _request_sha256(request_body)
-        started_at = now()
-        usage: dict[str, Any] = {}
-        payload: dict[str, Any] = {}
-        estimated_tokens = int((len(task.instructions) + len(user_content)) / _CHARS_PER_TOKEN_FLOOR)
-        context_limit_exceeded = estimated_tokens > task.max_context_tokens
-        provider_code: str | None = None
-        prompt_tokens: int | None = None
-        completion_tokens: int | None = None
-        context_prefix = f"context_window_exceeded: cik={cik} accession={accession} standard={standard}"
-        if context_limit_exceeded:
-            status, prompt_tokens, completion_tokens, served_model = 413, estimated_tokens, 0, None
-            limit_msg = (
-                f"{context_prefix} estimated_tokens={estimated_tokens} "
-                f"exceeds max_context_tokens={task.max_context_tokens} (chars={len(user_content)})"
-            )
-            logger.error("LLM context ceiling exceeded (>1M tokens): %s", limit_msg)
-            body = json.dumps(
-                {
-                    "error": {
-                        "code": "context_window_exceeded",
-                        "message": limit_msg,
-                        "estimated_tokens": estimated_tokens,
-                        "max_context_tokens": task.max_context_tokens,
-                    }
-                }
-            ).encode("utf-8")
-            decision = {"outcome": "invalid", **refusal(limit_msg)}
-        else:
-            status, body, payload, usage, provider_code = _call_provider(
-                llm_cfg,
-                user_content,
-                request_body,
-                resolved_decoding,
-                task,
-                caller,
-                _model_key(standard, resolved_cik, resolved_key, accession, request_sha256),
-                transport,
-            )
-            prompt_tokens, completion_tokens = usage.get("prompt_tokens"), usage.get("completion_tokens")
-            served_model = str(payload["model"]) if payload.get("model") else None
-            if status >= 400:
-                if _is_context_limit_response(status, body):
-                    context_limit_exceeded = True
-                    limit_msg = f"{context_prefix} {redacted_http_error(status, provider_code)}"
-                    logger.error("LLM provider rejected prompt for exceeding context window: %s", limit_msg)
-                    decision = {"outcome": "invalid", **refusal(limit_msg)}
-                else:
-                    decision = {"outcome": "invalid", **refusal(redacted_http_error(status, provider_code))}
-            else:
-                decision = _answer_decision(payload, request_body["max_tokens"], task.answer_required, parse, refusal)
-                if validate_decision is not None and not (task.answer_required and _cut_off(payload)):
-                    val_errors = [str(err) for err in validate_decision(decision) if str(err).strip()]
-                    if val_errors:
-                        decision = {**decision, "outcome": "invalid", "validation_errors": val_errors}
-                if "outcome" not in decision:
-                    decision = {
-                        **decision,
-                        "outcome": "invalid" if (task.answer_required and _cut_off(payload)) else "accepted",
-                    }
-        completed_at = now()
-        response_sha256 = hashlib.sha256(body).hexdigest()
-        invocation_id = "model-invocation:" + canonical_sha256(
-            {
-                "provider": llm_cfg.provider,
-                "model": resolved_model,
-                "prompt_sha256": task.prompt_sha256,
-                "request_sha256": request_sha256,
-                "response_sha256": response_sha256,
-                "started_at": started_at.isoformat(),
-                **({"served_model": served_model} if served_model else {}),
-            }
-        )
-        invocation = ModelInvocation(
-            decision,
-            resolved_model,
-            llm_cfg.provider,
-            task.prompt_sha256,
-            request_sha256,
-            response_sha256,
-            prompt_tokens,
-            completion_tokens,
-            invocation_id,
-            False,
-            served_model,
-        )
-        if active_conn is not None:
             decision_outcome, has_html = _invocation_scalar_summary(standard, invocation.decision)
             active_conn.execute(
                 "insert into staging.model_invocations (invocation_id, provider, model, base_url_host, standard, subject_cik, "

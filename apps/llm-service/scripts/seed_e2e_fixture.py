@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import sys
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -394,6 +395,51 @@ def _seed_trace_lineage(
     return capture_run_id
 
 
+def _seed_s3_documents(conn: psycopg.Connection) -> None:
+    if not (os.environ.get("S3_ENDPOINT") or "").strip():
+        return
+    from llm_service.config import settings
+    from truealpha_runtime.storage import put_object_bytes
+
+    s3 = settings.to_s3_settings()
+    s3.ensure_bucket()
+    client = s3.client()
+    prefix = settings.s3_documents_prefix.strip("/") or "documents"
+    content_type = "text/markdown; charset=utf-8"
+
+    for pid, _email, kind in E2E_PRINCIPALS:
+        note_bytes = (
+            f"# TrueAlpha E2E Research Note ({kind})\n\nSeeded owner-scoped library document for {pid}.\n"
+        ).encode()
+        digest = hashlib.sha256(note_bytes).hexdigest()
+        object_key = f"{prefix}/{pid}/{digest[:2]}/{digest}"
+        put_object_bytes(client, bucket=settings.s3_bucket, key=object_key, data=note_bytes, content_type=content_type)
+        doc_id = f"document:{uuid.uuid5(uuid.NAMESPACE_URL, f'e2e-doc:{pid}')}"
+        rev_id = f"revision:{uuid.uuid5(uuid.NAMESPACE_URL, f'e2e-rev:{pid}')}"
+        conn.execute(
+            "insert into app.research_documents (document_id, tenant_id, owner_principal_id) "
+            "values (%s, %s, %s) on conflict (document_id) do nothing",
+            (doc_id, E2E_TENANT_ID, pid),
+        )
+        conn.execute(
+            "insert into app.research_document_revisions "
+            "(revision_id, document_id, tenant_id, owner_principal_id, source_artifact_id, "
+            "artifact_sha256, artifact_byte_length, artifact_content_type, object_key) "
+            "values (%s, %s, %s, %s, %s, %s, %s, %s, %s) on conflict (revision_id) do nothing",
+            (
+                rev_id,
+                doc_id,
+                E2E_TENANT_ID,
+                pid,
+                "report:e2e:theme:large_model_value",
+                digest,
+                len(note_bytes),
+                content_type,
+                object_key,
+            ),
+        )
+
+
 def _seed_rich_e2e_surfaces(
     conn: psycopg.Connection,
     *,
@@ -403,14 +449,52 @@ def _seed_rich_e2e_surfaces(
 ) -> None:
     # 1. mart.backtest_runs + valuations + trades
     bt_run_id = f"backtest-run:{_sha('e2e-backtest:v1')}"
+    bt_metrics_payload = json.dumps(
+        {
+            "limitations": ["Fixture backtest over 2026-Q1 preview corpus."],
+            "benchmark": {"never_filled": []},
+            "sharpe_risk_free": {"series_id": "DGS3MO", "value": "0.0425"},
+            "total_dividends_received": "1245.50",
+            "statistical_validation": {
+                "observations": 63,
+                "t_stat": "1.8500",
+                "p_value": "0.0680",
+                "walk_forward": {
+                    "is_sessions": 42,
+                    "oos_sessions": 21,
+                    "is_cagr": "0.1520",
+                    "oos_cagr": "0.1310",
+                    "is_sharpe": "1.3200",
+                    "oos_sharpe": "1.1400",
+                    "is_max_drawdown": "-0.0780",
+                    "oos_max_drawdown": "-0.0850",
+                    "oos_sharpe_retention": "0.8636",
+                },
+                "bootstrap_95_ci": {
+                    "n_resamples": 500,
+                    "sharpe_ci_low": "0.4500",
+                    "sharpe_ci_high": "2.0500",
+                    "cagr_ci_low": "0.0320",
+                    "cagr_ci_high": "0.2640",
+                },
+                "deflated_sharpe": {
+                    "probabilistic_sharpe": "0.9410",
+                    "deflated_sharpe": "0.8120",
+                    "expected_max_null_sharpe": "0.5200",
+                    "trial_count": 4,
+                },
+            },
+        }
+    )
     conn.execute(
         "insert into mart.backtest_runs (run_id, strategy_key, strategy_version, universe_id, start_date, end_date, status, "
         "cagr_monthly, sharpe_daily, max_dd_daily, vol_daily, turnover_monthly, calmar_daily, metrics_payload, executed_at, "
         "definition_content_sha256, price_basis, claim_ceiling, benchmark_rule, benchmark_cagr, benchmark_max_dd) "
         "values (%s, 'large_model_value_v0', %s, 'universe:topt-us-2026-03-31', '2026-01-01', '2026-03-31', 'succeeded', "
-        "0.1450, 1.2500, -0.0820, 0.1150, 0.2200, 1.7683, '{}'::jsonb, '2026-04-01T00:00:00Z', "
-        "%s, 'adjusted_close', 'preview', 'equal_weight_universe', 0.0950, -0.1050) on conflict (run_id) do nothing",
-        (bt_run_id, strategy_version, definition_sha256),
+        "0.1450, 1.2500, -0.0820, 0.1150, 0.2200, 1.7683, %s::jsonb, '2026-04-01T00:00:00Z', "
+        "%s, 'adjusted_close', 'preview', 'equal_weight_universe', 0.0950, -0.1050) "
+        "on conflict (run_id) do update set metrics_payload = excluded.metrics_payload",
+        (bt_run_id, strategy_version, bt_metrics_payload, definition_sha256),
     )
     for res, vdate, nav, dd, bnav in (
         ("1M", "2026-01-31", "1.0200", "-0.0100", "1.0100"),
@@ -773,6 +857,7 @@ def main() -> int:
             definition_sha256=canon["run"]["definition_content_sha256"],
             strategy_version=canon["run"]["strategy_version"],
         )
+        _seed_s3_documents(conn)
         conn.commit()
         from truealpha_runtime.mart_refresh import refresh_mart_materialized_views
 

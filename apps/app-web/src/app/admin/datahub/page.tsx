@@ -124,6 +124,7 @@ export default async function AdminDatahubPage() {
         <div
           role="alert"
           data-testid="datahub-degraded-banner"
+          data-read-state="error"
           className="rounded-xl border border-amber-500/40 bg-amber-950/30 p-4 text-sm text-amber-200"
         >
           <p className="font-semibold">Degraded DataHub sections ({stats.degraded.length})</p>

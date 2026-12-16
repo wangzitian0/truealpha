@@ -203,3 +203,84 @@ test("closes earlier opened contexts when a later login exhausts request timeout
   expect(harness.opened).toBe(2);
   expect(harness.closed).toBe(2);
 });
+
+test("administrator uses real /login form when context supports newPage", async () => {
+  const seen = { formLoaded: false, email: "", password: "", submitted: false, apiLogins: 0 };
+  const server = http.createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/login") {
+      seen.formLoaded = true;
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(
+        "<html data-hydrated='true'><body><main><form>" +
+          "<input type='email' /><input type='password' /><button type='submit'>Sign in</button>" +
+          "</form></main></body></html>",
+      );
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end("<html><body>ok</body></html>");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${addr.port}`;
+  let closed = false;
+  const browser = {
+    newContext: async () => ({
+      request: {
+        post: async () => {
+          seen.apiLogins += 1;
+          return { status: () => 200 };
+        },
+      },
+      newPage: async () => ({
+        goto: async (url: string) => {
+          await fetch(url);
+          return { status: () => 200 };
+        },
+        waitForSelector: async () => null,
+        locator: (sel: string) => ({
+          fill: async (val: string) => {
+            if (sel.includes("email")) seen.email = val;
+            if (sel.includes("password")) seen.password = val;
+          },
+          click: async () => {
+            seen.submitted = true;
+          },
+        }),
+        waitForResponse: async (pred: (r: unknown) => boolean) => {
+          const fakeRes = { request: () => ({ method: () => "POST" }), url: () => `${base}/api/v1/auth/login`, status: () => 200 };
+          expect(pred(fakeRes)).toBe(true);
+          return fakeRes;
+        },
+        waitForURL: async (pred: (u: URL) => boolean) => {
+          expect(pred(new URL(`${base}/`))).toBe(true);
+        },
+        close: async () => {},
+      }),
+      close: async () => {
+        closed = true;
+      },
+    }),
+  };
+
+  try {
+    const sessions = await preflightIdentities(
+      browser,
+      [{ role: "administrator", email: "admin@example.test", password: "pw" }],
+      { base },
+    );
+    expect(sessions.length).toBe(1);
+    expect(seen).toEqual({
+      formLoaded: true,
+      email: "admin@example.test",
+      password: "pw",
+      submitted: true,
+      apiLogins: 0,
+    });
+    await sessions[0].context.close();
+    expect(closed).toBe(true);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -292,6 +293,7 @@ def never_backfilled(
     standards: Sequence[str],
     cutoff: datetime | None = None,
     cooldown: timedelta = timedelta(hours=24),
+    deadline: float | None = None,
 ) -> list[tuple[str, str]]:
     """Return `(universe, standard)` pairs that have never backfilled or retain unvisited open cells past cooldown."""
     now = cutoff.astimezone(UTC) if cutoff is not None else datetime.now(UTC)
@@ -316,6 +318,7 @@ def never_backfilled(
         last_logged[metric_name] = logged_at
 
     pending: list[tuple[str, str]] = []
+    resolvable_by_universe: dict[str, list[UniverseIssuer]] = {}
     for metric, pair in expected.items():
         if metric not in last_logged:
             pending.append(pair)
@@ -323,15 +326,22 @@ def never_backfilled(
         logged_at = last_logged[metric]
         if logged_at is not None and (now - logged_at) < cooldown:
             continue
+        if deadline is not None and time.monotonic() >= deadline:
+            break
         universe, standard = pair
         try:
-            resolvable = [
-                issuer for issuer in universe_issuers(connection, universe, cutoff=now) if issuer.cik is not None
-            ]
+            if universe not in resolvable_by_universe:
+                resolvable_by_universe[universe] = [
+                    issuer for issuer in universe_issuers(connection, universe, cutoff=now) if issuer.cik is not None
+                ]
+            resolvable = resolvable_by_universe[universe]
             if not resolvable:
                 continue
             cells = open_cells(connection, resolvable, standard=STANDARDS[standard], cutoff=now)
         except Exception:  # noqa: BLE001
+            if not getattr(connection, "autocommit", False) and callable(getattr(connection, "rollback", None)):
+                connection.rollback()
+            resolvable_by_universe.setdefault(universe, [])
             continue
         if not cells:
             continue

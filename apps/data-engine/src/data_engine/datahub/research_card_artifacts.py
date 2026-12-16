@@ -29,7 +29,14 @@ from truealpha_runtime.research_report import (
 from truealpha_runtime.research_report_mart import MartResearchReadRepository
 
 from data_engine.config import settings
-from data_engine.sources.llm import ModelCapacityRefused, ModelHTTPError, Transport, generate_xhs_card_html
+from data_engine.sources.llm import (
+    ModelCapacityRefused,
+    ModelContextLimitError,
+    ModelHTTPError,
+    ModelOutputTruncated,
+    Transport,
+    generate_xhs_card_html,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +159,14 @@ def _materialize_card_list(
     capacity_limited = 0
     skipped_existing = 0
 
+    def _commit_if_needed() -> None:
+        if not getattr(connection, "autocommit", False) and callable(getattr(connection, "commit", None)):
+            connection.commit()
+
+    def _rollback_if_needed() -> None:
+        if not getattr(connection, "autocommit", False) and callable(getattr(connection, "rollback", None)):
+            connection.rollback()
+
     for card_run_id, subject_key, card in cards_to_generate:
         if _artifact_exists(
             connection,
@@ -163,16 +178,47 @@ def _materialize_card_list(
         ):
             skipped_existing += 1
             continue
+        # Decouple LLM HTTP I/O + staging.model_invocations audit commit from persist_card_artifact
+        # savepoints so card validation or artifact persistence rollbacks never drop model_invocations.
+        try:
+            outcome = generate_xhs_card_html(
+                connection,
+                card=card,
+                transport=transport,
+                now=lambda: now,
+            )
+        except (ValueError, ModelHTTPError, ModelOutputTruncated, ModelContextLimitError) as exc:
+            _commit_if_needed()
+            if _is_capacity_limit_error(exc):
+                capacity_limited += 1
+            else:
+                failed_count += 1
+            logger.warning(
+                "research_card_artifacts failed LLM card generation for %s (%s): %s",
+                subject_key,
+                card.card_kind.value,
+                exc,
+            )
+            continue
+        except Exception as exc:  # noqa: BLE001
+            _rollback_if_needed()
+            if _is_capacity_limit_error(exc):
+                capacity_limited += 1
+            else:
+                failed_count += 1
+            logger.warning(
+                "research_card_artifacts failed LLM card generation for %s (%s): %s",
+                subject_key,
+                card.card_kind.value,
+                exc,
+            )
+            continue
+        _commit_if_needed()
+
         has_tx = callable(getattr(connection, "transaction", None))
         tx_ctx = connection.transaction() if has_tx else nullcontext()
         try:
             with tx_ctx:
-                outcome = generate_xhs_card_html(
-                    connection,
-                    card=card,
-                    transport=transport,
-                    now=lambda: now,
-                )
                 persist_card_artifact(
                     connection,
                     run_id=card_run_id,
@@ -186,21 +232,13 @@ def _materialize_card_list(
                     model_invocation_ref=outcome.invocation_id,
                     prompt_sha256=outcome.prompt_sha256,
                 )
-            if not getattr(connection, "autocommit", False) and callable(getattr(connection, "commit", None)):
-                connection.commit()
+            _commit_if_needed()
         except Exception as exc:  # noqa: BLE001
-            if (
-                not has_tx
-                and not getattr(connection, "autocommit", False)
-                and callable(getattr(connection, "rollback", None))
-            ):
-                connection.rollback()
-            if _is_capacity_limit_error(exc):
-                capacity_limited += 1
-            else:
-                failed_count += 1
+            if not has_tx:
+                _rollback_if_needed()
+            failed_count += 1
             logger.warning(
-                "research_card_artifacts failed LLM card generation for %s (%s): %s",
+                "research_card_artifacts failed card persistence for %s (%s): %s",
                 subject_key,
                 card.card_kind.value,
                 exc,
