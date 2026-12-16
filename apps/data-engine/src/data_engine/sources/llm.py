@@ -541,13 +541,7 @@ def invoke(
                 )
             ) is not None:
                 return replayed
-        llm_cfg = LlmSettings(
-            provider=settings.llm_provider,
-            base_url=settings.llm_base_url,
-            api_key=settings.llm_api_key,
-            small_model=resolved_model,
-            large_model=settings.llm_large_model,
-        )
+        llm_cfg = settings.to_llm_settings(small_model=resolved_model)
         request_sha256 = _request_sha256(request_body)
         started_at = now()
         usage: dict[str, Any] = {}

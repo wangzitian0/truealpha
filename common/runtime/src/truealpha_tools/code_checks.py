@@ -193,7 +193,6 @@ def run_env_manifests(repo: Path) -> int:
             "--include-shared-env",
             "runtime_identity",
             "telemetry",
-            "analytics",
             "--json",
             "apps/data-engine/required-env.generated.json",
         ],

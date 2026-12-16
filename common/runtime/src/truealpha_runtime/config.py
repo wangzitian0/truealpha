@@ -5,7 +5,7 @@ import re
 from functools import cached_property
 from typing import Any
 
-from infra2_sdk.config import EnvironmentTier
+from infra2_sdk.config import EnvironmentTier, RuntimeEnvKey
 from infra2_sdk.config import resolve_tier as _resolve_tier
 from infra2_sdk.storage import S3, Postgres
 from pydantic import Field, SecretStr, field_validator
@@ -39,6 +39,7 @@ def database_url_field() -> Any:
         sensitive=True,
         empty_ok=True,
         required_in=DEPLOYED_TIERS,
+        validation_alias=RuntimeEnvKey.DATABASE_URL.value,
     )
 
 
@@ -55,10 +56,15 @@ class CoreRuntimeSettings(BaseSettings):
         extra="ignore",
         case_sensitive=False,
         env_ignore_empty=True,
+        populate_by_name=True,
     )
 
-    environment: str = _schema_field("dev", "runtime", required_in=DEPLOYED_TIERS)
-    git_commit_sha: str = _schema_field("unknown", "runtime", required_in=DEPLOYED_TIERS)
+    environment: str = _schema_field(
+        "dev", "runtime", required_in=DEPLOYED_TIERS, validation_alias=RuntimeEnvKey.ENVIRONMENT.value
+    )
+    git_commit_sha: str = _schema_field(
+        "unknown", "runtime", required_in=DEPLOYED_TIERS, validation_alias=RuntimeEnvKey.GIT_COMMIT_SHA.value
+    )
     database_url: str = database_url_field()
     database_connect_timeout_seconds: int = _schema_field(5, "postgres", ge=1, le=60)
 
@@ -95,13 +101,30 @@ class CoreRuntimeSettings(BaseSettings):
         )
 
 
-class RuntimeSettings(CoreRuntimeSettings):
-    s3_endpoint: str | None = _schema_field(None, "s3", required_in=DEPLOYED_TIERS)
-    s3_access_key: str = _schema_field("", "s3", empty_ok=True, sensitive=True, required_in=DEPLOYED_TIERS)
-    s3_secret_key: SecretStr = _schema_field(SecretStr(""), "s3", empty_ok=True, required_in=DEPLOYED_TIERS)
-    s3_bucket: str = _schema_field("truealpha-raw", "s3")
-    s3_region: str = _schema_field("us-east-1", "s3")
-    s3_raw_prefix: str = _schema_field("raw", "s3")
+class ObjectStorageSettings(CoreRuntimeSettings):
+    """Runtime settings with S3 object-storage access (without data-engine raw prefix)."""
+
+    s3_endpoint: str | None = _schema_field(
+        None, "s3", required_in=DEPLOYED_TIERS, validation_alias=RuntimeEnvKey.S3_ENDPOINT.value
+    )
+    s3_access_key: str = _schema_field(
+        "",
+        "s3",
+        empty_ok=True,
+        sensitive=True,
+        required_in=DEPLOYED_TIERS,
+        validation_alias=RuntimeEnvKey.S3_ACCESS_KEY.value,
+    )
+    s3_secret_key: SecretStr = _schema_field(
+        SecretStr(""),
+        "s3",
+        empty_ok=True,
+        required_in=DEPLOYED_TIERS,
+        validation_alias=RuntimeEnvKey.S3_SECRET_KEY.value,
+    )
+    s3_bucket: str = _schema_field("truealpha-raw", "s3", validation_alias=RuntimeEnvKey.S3_BUCKET.value)
+    s3_region: str = _schema_field("us-east-1", "s3", validation_alias=RuntimeEnvKey.S3_REGION.value)
+    s3_use_path_style: bool = _schema_field(True, "s3", validation_alias=RuntimeEnvKey.S3_USE_PATH_STYLE.value)
     s3_connect_timeout_seconds: int = _schema_field(5, "s3", ge=1, le=60)
 
     @field_validator("s3_bucket")
@@ -111,11 +134,6 @@ class RuntimeSettings(CoreRuntimeSettings):
         if not _S3_BUCKET_RE.fullmatch(cleaned) or ".." in cleaned:
             raise ValueError("S3_BUCKET must be a lowercase S3-compatible bucket name")
         return cleaned
-
-    @property
-    def writes_gzip_raw_objects(self) -> bool:
-        """Production writes plain raw objects until its bucket is converted (#1966, slice 4)."""
-        return self.environment_tier is not EnvironmentTier.PRODUCTION
 
     @property
     def may_create_bucket(self) -> bool:
@@ -140,7 +158,18 @@ class RuntimeSettings(CoreRuntimeSettings):
             access_key_id=access_key,
             secret_access_key=secret_key,
             region=self.s3_region,
-            use_path_style=True,
+            use_path_style=self.s3_use_path_style,
             connect_timeout=default_timeout if connect_timeout is None else float(connect_timeout),
             read_timeout=default_timeout if read_timeout is None else float(read_timeout),
         )
+
+
+class RuntimeSettings(ObjectStorageSettings):
+    """Data-engine runtime settings including raw-capture object prefix."""
+
+    s3_raw_prefix: str = _schema_field("raw", "s3")
+
+    @property
+    def writes_gzip_raw_objects(self) -> bool:
+        """Production writes plain raw objects until its bucket is converted (#1966, slice 4)."""
+        return self.environment_tier is not EnvironmentTier.PRODUCTION

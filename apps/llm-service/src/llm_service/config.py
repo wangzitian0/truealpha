@@ -2,11 +2,11 @@ from typing import Any
 
 from infra2_sdk.config import RuntimeEnvKey
 from pydantic import Field, SecretStr
-from truealpha_runtime import RuntimeSettings, database_url_field
+from truealpha_runtime import ObjectStorageSettings, database_url_field
 from truealpha_runtime.config import DEPLOYED_TIERS, _schema_field
 
 
-class Settings(RuntimeSettings):
+class Settings(ObjectStorageSettings):
     """Runtime settings layered on the runtime contract.
 
     `llm-service` serves the OpenAPI 3.1 API, MCP streamable-HTTP surface, `/health`,
@@ -94,8 +94,10 @@ class Settings(RuntimeSettings):
     # Empty lists are acceptable while the protection is off (#1377).
     mcp_allowed_hosts: list[str] = Field(default_factory=list, json_schema_extra={"empty_ok": True, "group": "mcp"})
     mcp_allowed_origins: list[str] = Field(default_factory=list, json_schema_extra={"empty_ok": True, "group": "mcp"})
-    port: int = _schema_field(8000, "runtime")
-    otel_service_name: str = _schema_field("truealpha-llm-service", "telemetry")
+    port: int = _schema_field(8000, "runtime", validation_alias=RuntimeEnvKey.PORT.value)
+    otel_service_name: str = _schema_field(
+        "truealpha-llm-service", "telemetry", validation_alias=RuntimeEnvKey.OTEL_SERVICE_NAME.value
+    )
     routed_prefix: str = Field(
         default="/api",
         description="External reverse-proxy path prefix mounted in front of backend endpoints (Q09)",

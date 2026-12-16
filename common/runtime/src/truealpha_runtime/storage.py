@@ -14,7 +14,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from infra2_sdk.storage import S3
 from truealpha_contracts.models import RawCapture, RawIngestionEnvelope, RawObjectRef
 
-from truealpha_runtime.config import RuntimeSettings
+from truealpha_runtime.config import ObjectStorageSettings, RuntimeSettings
 
 _NOT_FOUND_CODES = frozenset({"404", "NoSuchKey", "NotFound", "NoSuchBucket"})
 
@@ -69,25 +69,26 @@ class CachedS3:
         self._connect_timeout = connect_timeout
         self._read_timeout = read_timeout
         self._lock = threading.Lock()
-        self._key: tuple[str, str, str, str, str, int] | None = None
+        self._key: tuple[str, str, str, str, str, bool, int] | None = None
         self._s3: S3 | None = None
 
     @property
-    def key(self) -> tuple[str, str, str, str, str, int] | None:
+    def key(self) -> tuple[str, str, str, str, str, bool, int] | None:
         with self._lock:
             return self._key
 
-    def _cache_key(self, settings: RuntimeSettings) -> tuple[str, str, str, str, str, int]:
+    def _cache_key(self, settings: ObjectStorageSettings) -> tuple[str, str, str, str, str, bool, int]:
         return (
             _secret_digest(settings.s3_endpoint),
             _secret_digest(settings.s3_access_key),
             _secret_digest(settings.s3_secret_key.get_secret_value()),
             settings.s3_bucket,
             settings.s3_region,
+            bool(settings.s3_use_path_style),
             int(settings.s3_connect_timeout_seconds),
         )
 
-    def get(self, settings: RuntimeSettings) -> S3:
+    def get(self, settings: ObjectStorageSettings) -> S3:
         key = self._cache_key(settings)
         with self._lock:
             if self._s3 is not None and self._key == key:
