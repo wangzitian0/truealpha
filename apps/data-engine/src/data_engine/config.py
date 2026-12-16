@@ -24,8 +24,8 @@ class Settings(RuntimeSettings):
         return CaptureEnvironment(self.environment_tier.value)
 
     # Active release_id contract shared with infra2 20.data_engine.
-    release_id: str = _f("", "release", required_in=DEPLOYED_TIERS)
-    image_digest: str = _f("", "release", required_in=DEPLOYED_TIERS)
+    release_id: str = _f("", "release", empty_ok=True, required_in=DEPLOYED_TIERS)
+    image_digest: str = _f("", "release", empty_ok=True, required_in=DEPLOYED_TIERS)
     configuration_sha256: str = _f(
         "",
         "release",
@@ -59,6 +59,7 @@ class Settings(RuntimeSettings):
     dagster_postgres_url: str = _f("", "dagster", empty_ok=True, sensitive=True)
     # The compose gives the webserver role this port; the image CMD uses 3001 (Dockerfile).
     dagster_webserver_port: int = _f(3001, "dagster")
+    port: int = _f(3001, "runtime")
     otel_service_name: str = _f("truealpha", "telemetry")
 
 

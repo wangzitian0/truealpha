@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -115,3 +117,65 @@ def test_run_web_typecheck_runs_on_deleted_or_moved_web_file_and_all_flag(
     assert code_checks.run_web_typecheck(tmp_path, base="missing-ref") == 0
     assert code_checks.run_web_typecheck(tmp_path, base="HEAD", all_files=True) == 0
     assert len(calls) == 4
+
+
+def test_check_schema_cli_passes_repo_migrations_and_blocks_class_c(tmp_path: Path) -> None:
+    repo = Path(__file__).resolve().parents[3]
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "infra2_sdk.delivery",
+            "check-schema",
+            "--database-url",
+            "",
+            "--sql-migrations-dir",
+            str(repo / "db" / "migrations"),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert json.loads(res.stdout)["rollback_class"] == "A"
+
+    unsafe_dir = tmp_path / "migrations"
+    unsafe_dir.mkdir()
+    (unsafe_dir / "0001_unsafe.sql").write_text(
+        "DROP TABLE IF EXISTS staging.legacy_tmp;\nALTER TABLE staging.entities ADD COLUMN req text NOT NULL;\n",
+        encoding="utf-8",
+    )
+    bad = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "infra2_sdk.delivery",
+            "check-schema",
+            "--database-url",
+            "",
+            "--sql-migrations-dir",
+            str(unsafe_dir),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad.returncode != 0
+    assert json.loads(bad.stdout)["rollback_class"] == "C"
+
+
+def test_code_checks_batch_runs_all_checks_and_stops_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: list[str] = []
+    monkeypatch.setattr(code_checks, "run_no_trade_api", lambda _repo: ran.append("no-trade-api") or 0)
+    monkeypatch.setattr(code_checks, "run_env_manifests", lambda _repo: ran.append("env-manifests") or 0)
+    monkeypatch.setattr(code_checks, "run_contract_conformance", lambda _repo: ran.append("contract-conformance") or 1)
+    monkeypatch.setattr(code_checks, "run_diff_lint", lambda _repo, base="origin/main": ran.append("diff-lint") or 0)
+
+    assert code_checks.main(["batch", "no-trade-api", "env-manifests"]) == 0
+    assert ran == ["no-trade-api", "env-manifests"]
+
+    ran.clear()
+    assert code_checks.main(["batch", "no-trade-api", "contract-conformance", "diff-lint"]) == 1
+    assert ran == ["no-trade-api", "contract-conformance"]

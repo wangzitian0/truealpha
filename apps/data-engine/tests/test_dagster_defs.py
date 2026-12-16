@@ -1417,7 +1417,7 @@ def test_standard_history_schedule_filters_to_scheduled_universes(monkeypatch) -
 
 def test_preview_environment_sets_every_dagster_schedule_stopped() -> None:
     """Q09: Every Dagster schedule resolves from environment_contract.v1.json and stays STOPPED in preview."""
-    for env_name in ("preview", "pr", "canary", "preview/pr-123"):
+    for env_name in ("preview", "branch-feat-1", "canary", "preview/commit-abcdef1"):
         preview_defs = dagster_defs.build_definitions(env_name)
         schedules = list(preview_defs.schedules or ())
         assert schedules

@@ -17,12 +17,10 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as clock_time
 from decimal import Decimal
-from email.utils import parsedate_to_datetime
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, NoReturn, TypeVar
 
-import httpx
-from infra2_sdk.http import RateLimitWindow
+from infra2_sdk.http import RateLimitWindow, request_with_retry
 from infra2_sdk.telemetry import Telemetry
 from infra2_sdk.telemetry import redact as _sdk_redact
 from truealpha_contracts.environment_contract import DAY_SECONDS, load_environment_contract
@@ -631,73 +629,6 @@ def _observe_http(call: CallRecord, response: Any) -> None:
         _fail_http(call, int(status), body)
 
 
-_IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "PUT", "DELETE", "OPTIONS"})
-_TRANSIENT_HTTP_ERRORS = (
-    httpx.TimeoutException,
-    httpx.NetworkError,
-    httpx.RemoteProtocolError,
-    ConnectionError,
-    TimeoutError,
-)
-
-
-def _retry_delay(response: Any | None, attempt_index: int, *, backoff_base: float, max_backoff: float) -> float:
-    if response is not None:
-        raw_after = getattr(response, "headers", {}).get("Retry-After") if hasattr(response, "headers") else None
-        if raw_after is not None:
-            text = str(raw_after).strip()
-            try:
-                return max(0.0, min(float(max_backoff), float(text)))
-            except ValueError:
-                try:
-                    retry_at = parsedate_to_datetime(text)
-                except (TypeError, ValueError):
-                    retry_at = None
-                if retry_at is not None:
-                    if retry_at.tzinfo is None:
-                        retry_at = retry_at.replace(tzinfo=UTC)
-                    delay = (retry_at.astimezone(UTC) - datetime.now(UTC)).total_seconds()
-                    return max(0.0, min(float(max_backoff), delay))
-    return float(min(max_backoff, backoff_base * (2**attempt_index)))
-
-
-def retry_http_request(
-    send_fn: Callable[..., Any],
-    method: str,
-    url: str,
-    *,
-    max_attempts: int = 3,
-    retry_statuses: tuple[int, ...] = (429, 502, 503, 504),
-    backoff_base: float = 0.5,
-    max_backoff: float = 30.0,
-    retry_non_idempotent: bool = False,
-    sleep: Callable[[float], None] = time.sleep,
-    **kwargs: Any,
-) -> Any:
-    """Execute an HTTP send callback with transient status and transport retry backoff."""
-    upper_method = method.upper()
-    can_retry = upper_method in _IDEMPOTENT_METHODS or retry_non_idempotent
-    attempts = max(1, int(max_attempts)) if can_retry else 1
-    statuses = set(retry_statuses)
-    for attempt in range(attempts):
-        try:
-            response = send_fn(upper_method, url, **kwargs)
-        except _TRANSIENT_HTTP_ERRORS:
-            if attempt + 1 >= attempts:
-                raise
-            sleep(_retry_delay(None, attempt, backoff_base=backoff_base, max_backoff=max_backoff))
-            continue
-        status = getattr(response, "status_code", None)
-        if status is not None and int(status) in statuses and attempt + 1 < attempts:
-            close_fn = getattr(response, "close", None)
-            if callable(close_fn):
-                close_fn()
-            sleep(_retry_delay(response, attempt, backoff_base=backoff_base, max_backoff=max_backoff))
-            continue
-        return response
-    raise AssertionError("unreachable")
-
-
 def _http_request(
     method: str,
     client: Any,
@@ -736,8 +667,8 @@ def _http_request(
                 response.headers = {}
             return response
 
-    return retry_http_request(
-        _send,
+    return request_with_retry(
+        SimpleNamespace(request=_send),
         method.upper(),
         url,
         max_attempts=max_attempts,

@@ -119,6 +119,7 @@ jobs:
           push: false
           load: true
           tags: ci-image-check/${{ matrix.image }}:build
+          build-args: GIT_COMMIT_SHA=${{ github.sha }}
           cache-from: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork) && format('type=registry,ref={0}', steps.cache.outputs.ref) || '' }}
       # infra2 runs /app/dagster-entrypoint.sh from this image (Refs wangzitian0/infra2#1822).
       - name: Check the data-engine image carries an executable entrypoint and loads definitions
@@ -134,7 +135,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm -e ENVIRONMENT=ci --entrypoint python ci-image-check/truealpha-llm-service:build \
-            -c "import llm_service.main as m; assert m.ENV_MANIFEST_PATH.is_file(); print('llm-service import ok')"
+            -c "import llm_service.main as m, os; assert m.ENV_MANIFEST_PATH.is_file(); assert os.environ.get('GIT_COMMIT_SHA') == '${{ github.sha }}', os.environ.get('GIT_COMMIT_SHA'); print('llm-service import ok')"
           cid="$(docker run -d -e ENVIRONMENT=ci -p 127.0.0.1:18000:8000 --entrypoint uvicorn \
             ci-image-check/truealpha-llm-service:build llm_service.main:app --host 0.0.0.0 --port 8000)"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
@@ -186,6 +187,7 @@ jobs:
           file: ${{ matrix.dockerfile }}
           push: true
           tags: ${{ steps.candidate.outputs.ref }}
+          build-args: GIT_COMMIT_SHA=${{ github.sha }}
           cache-from: type=registry,ref=${{ steps.cache.outputs.ref }}
           cache-to: type=registry,ref=${{ steps.cache.outputs.ref }},mode=max
           provenance: mode=max

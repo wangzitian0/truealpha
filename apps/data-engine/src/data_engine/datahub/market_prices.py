@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import psycopg
-from infra2_sdk.http import create_http_client
+from infra2_sdk.http import create_http_client, request_with_retry
 from truealpha_contracts.calendar import (
     xnys_session_close_utc,
 )
@@ -208,8 +208,8 @@ class TwelveDataClient:
                     data=data,
                 )
 
-            final = gateway.retry_http_request(
-                _send,
+            final = request_with_retry(
+                SimpleNamespace(request=_send),
                 "GET",
                 url,
                 max_attempts=self.max_retries + 1,

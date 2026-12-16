@@ -1404,6 +1404,11 @@ class SecFinancialFactAdapter:
         self._corroborating_origins = tuple(corroborating_origins)
         self._ruleset = ruleset
 
+    def close(self) -> None:
+        close_fn = getattr(self._listing_ratio_reader, "close", None)
+        if callable(close_fn):
+            close_fn()
+
     def _corroborate(self, target: SecTarget) -> tuple[Corroboration, ...]:
         if not target.ticker:
             return ()

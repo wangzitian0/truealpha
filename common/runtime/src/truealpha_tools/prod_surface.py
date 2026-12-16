@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.parse
@@ -29,6 +30,7 @@ WEB_ROUTES = ("/", "/login")
 # After the retry window, /api/health and each web route can use one more HTTP timeout.
 HARD_END_MARGIN_SECONDS = (1 + len(WEB_ROUTES)) * HTTP_TIMEOUT_SECONDS
 _HTTP_SCHEMES = ("http", "https")
+_HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 MAX_REDIRECTIONS = 10
 
 
@@ -300,7 +302,13 @@ def _matches_version_ref(actual: str, expected: str) -> bool:
     return actual.startswith(expected) or expected.startswith(actual)
 
 
-def _probe_health_once(health_url: str, expected: str, getter: HttpGet) -> list[str]:
+def _probe_health_once(
+    health_url: str,
+    expected: str,
+    getter: HttpGet,
+    *,
+    skip_health_identity: bool = False,
+) -> list[str]:
     problems: list[str] = []
     status, body = getter(health_url)
     if status != 200:
@@ -312,29 +320,46 @@ def _probe_health_once(health_url: str, expected: str, getter: HttpGet) -> list[
     if not isinstance(payload, dict):
         return [f"{health_url} did not return a JSON object"]
 
-    health_status = payload.get("status")
-    if health_status is not None and health_status != "healthy":
-        reasons = payload.get("reasons")
-        suffix = f" ({reasons!r})" if reasons else ""
-        problems.append(f"{health_url} reported status={health_status!r}{suffix}")
+    if not skip_health_identity:
+        health_status = payload.get("status")
+        if health_status is not None and health_status != "healthy":
+            reasons = payload.get("reasons")
+            suffix = f" ({reasons!r})" if reasons else ""
+            problems.append(f"{health_url} reported status={health_status!r}{suffix}")
 
-    if expected and expected != "local":
-        candidates = [
-            v
-            for key in ("git_sha", "version")
-            if isinstance(v := payload.get(key), str) and v.strip() and v.strip() != "unknown"
-        ]
-        if not candidates or not any(_matches_version_ref(v.strip(), expected) for v in candidates):
-            problems.append(
-                f"{health_url} version/git_sha ({payload.get('version')!r}/{payload.get('git_sha')!r}) "
-                f"does not match APP_VERSION_REF={expected!r}"
+        raw_version = str(payload.get("version") or "").strip()
+        raw_git_sha = str(payload.get("git_sha") or "").strip()
+        hex_git_sha_matches = bool(
+            expected
+            and expected != "local"
+            and expected.startswith("v")
+            and raw_version == expected
+            and _HEX_SHA_RE.fullmatch(raw_git_sha)
+        )
+        if expected and expected != "local":
+            candidates = [
+                v
+                for key in ("git_sha", "version")
+                if isinstance(v := payload.get(key), str) and v.strip() and v.strip() != "unknown"
+            ]
+            if not candidates or not any(_matches_version_ref(v.strip(), expected) for v in candidates):
+                problems.append(
+                    f"{health_url} version/git_sha ({payload.get('version')!r}/{payload.get('git_sha')!r}) "
+                    f"does not match APP_VERSION_REF={expected!r}"
+                )
+
+        de_sha = payload.get("data_engine_git_sha")
+        if not isinstance(de_sha, str) or not de_sha.strip() or de_sha.strip() == "unknown":
+            problems.append(f"{health_url} missing or unknown data_engine_git_sha: {de_sha!r}")
+        elif expected and expected != "local":
+            de_clean = de_sha.strip()
+            de_ok = _matches_version_ref(de_clean, expected) or (
+                hex_git_sha_matches and _matches_version_ref(de_clean, raw_git_sha)
             )
-
-    de_sha = payload.get("data_engine_git_sha")
-    if not isinstance(de_sha, str) or not de_sha.strip() or de_sha.strip() == "unknown":
-        problems.append(f"{health_url} missing or unknown data_engine_git_sha: {de_sha!r}")
-    elif expected and expected != "local" and not _matches_version_ref(de_sha.strip(), expected):
-        problems.append(f"{health_url} data_engine_git_sha={de_sha!r} does not match APP_VERSION_REF={expected!r}")
+            if not de_ok:
+                problems.append(
+                    f"{health_url} data_engine_git_sha={de_sha!r} does not match APP_VERSION_REF={expected!r}"
+                )
 
     pointers = payload.get("governed_pointers")
     if not isinstance(pointers, list) or len(pointers) == 0:
@@ -400,6 +425,7 @@ def verify_prod_surface(
     check_auth_mcp: bool = False,
     check_mcp_unauth: bool = False,
     skip_mcp_unauth: bool = False,
+    skip_health_identity: bool = False,
     http_request: HttpRequest | None = None,
 ) -> list[str]:
     """Verify /api/health metadata, Next.js SSR / and /login endpoints, and optional auth/MCP seams.
@@ -443,7 +469,13 @@ def verify_prod_surface(
         getter = http_get or default_http_get(hard_end=hard_end, now_fn=now_fn, client=shared_client)
 
         problems = _poll_until_clear(
-            partial(_probe_health_once, f"{base}/api/health", expected, getter),
+            partial(
+                _probe_health_once,
+                f"{base}/api/health",
+                expected,
+                getter,
+                skip_health_identity=skip_health_identity,
+            ),
             deadline=deadline,
             interval=retry_interval_seconds,
             now_fn=now_fn,
@@ -493,6 +525,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     mcp_group = parser.add_mutually_exclusive_group()
     mcp_group.add_argument("--check-mcp-unauth", action="store_true")
     mcp_group.add_argument("--skip-mcp-unauth", action="store_true")
+    parser.add_argument("--skip-health-identity", action="store_true")
     parser.add_argument("--auth-email", default=os.environ.get("TA_EMAIL", ""))
     parser.add_argument("--auth-password", default=os.environ.get("TA_PASSWORD", ""))
     parser.add_argument("--mcp-token", default=os.environ.get("MCP_BEARER_TOKEN", ""))
@@ -507,6 +540,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_auth_mcp=args.check_auth_mcp,
         check_mcp_unauth=args.check_mcp_unauth,
         skip_mcp_unauth=args.skip_mcp_unauth,
+        skip_health_identity=args.skip_health_identity,
     )
     if problems:
         for problem in problems:

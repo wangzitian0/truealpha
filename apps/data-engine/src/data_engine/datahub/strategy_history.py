@@ -399,110 +399,121 @@ def project_issuer_rows(
     listing_ratio_reader: ListingRatioReader | None = None,
 ) -> Projection:
     documents: dict[int, tuple[bytes, dict[str, Any]] | None] = {}
-    ratio_reader = listing_ratio_reader if listing_ratio_reader is not None else CoverRatioReader()
+    owned_ratio_reader = CoverRatioReader() if listing_ratio_reader is None else None
+    ratio_reader = owned_ratio_reader if owned_ratio_reader is not None else listing_ratio_reader
+    try:
 
-    def fetcher(cik: int, as_of: date, branch: OperatingBranch) -> Any:
-        if cik not in documents:
-            loaded = load_facts(cik)
-            if loaded is None:
-                documents[cik] = None
-            else:
-                raw_bytes, payload_dict = loaded
-                indexed = payload_dict if isinstance(payload_dict, IndexedFacts) else IndexedFacts(payload_dict)
-                documents[cik] = (raw_bytes, indexed)
-        if (stored := documents[cik]) is None:
-            return None
-        return build_bundle(stored[1], as_of, branch, raw_bytes=stored[0], ruleset=ruleset)
-
-    rows: list[HistoryRow] = []
-    no_outcome = undated = split_adjusted = 0
-    splits: tuple[SplitEvent, ...] | None = None
-    cover_concepts, statement_concepts = share_count_concepts(ruleset)
-    bases = {COVER: 0, STATEMENT: 0, UNRECOGNISED: 0}
-    adapter = SecFinancialFactAdapter(
-        {},
-        fetcher,
-        headcount_extractor=headcount_extractor,
-        ruleset=ruleset,
-        listing_ratio_reader=ratio_reader,
-    )
-    for cutoff_at in cutoffs:
-        as_of = last_settled_accession_date(cutoff_at)
-        target = SecTarget(
-            cik=issuer.cik,
-            cutoff=as_of,
-            issuer_id=issuer.issuer_id,
-            instrument_id=issuer.instrument_id,
-            listing_id=issuer.listing_id,
-            operating_branch=issuer.operating_branch,
-            predecessor_cik=issuer.predecessor_cik,
-            predecessor_signed=issuer.predecessor_signed,
-            ticker=issuer.ticker,
-        )
-        outcome = adapter.fetch_payload(target)
-        projected: list[InputCell] = []
-        if isinstance(outcome, FetchFailure):
-            no_outcome += 1
-        else:
-            payload, transaction_time = outcome
-            skipped: list[str] = []
-            projected = financial_input_rows(
-                payload,
-                None,
-                transaction_time,
-                knowable_at_of=vintage_knowable_at(payload),
-                skipped_out=skipped,
-            )
-            undated += len(skipped)
-        bar = last_close(issuer.ticker, cutoff_at)
-        for input_key, value, _unit, confidence, knowable_at, fiscal_period in projected:
-            row = HistoryRow(issuer.issuer_id, cutoff_at, input_key, value, confidence, knowable_at, fiscal_period)
-            if input_key == SHARES_KEY and fiscal_period is None:
-                filed_date = row.knowable_at.astimezone(UTC).date()
-                close_splits: tuple[SplitEvent, ...] = ()
-                if bar is None:
-                    basis_as_of, close_session, close_known = filed_date, filed_date, row.knowable_at
+        def fetcher(cik: int, as_of: date, branch: OperatingBranch) -> Any:
+            if cik not in documents:
+                loaded = load_facts(cik)
+                if loaded is None:
+                    documents[cik] = None
                 else:
-                    if splits is None:
-                        splits = split_events(issuer.ticker)
-                    basis_info = share_count_as_of(
-                        (payload.get("vintage") or {}).get(SHARES_KEY),
-                        row.value,
-                        [stored[1] for stored in documents.values() if stored is not None],
-                        cover_concepts=cover_concepts,
-                        statement_concepts=statement_concepts,
-                        filed_fallback=filed_date,
-                    )
-                    bases[basis_info.kind] += 1
-                    basis_as_of = basis_info.as_of
-                    close_session, close_known, close_splits = (
-                        bar.knowable_at.astimezone(UTC).date(),
-                        bar.knowable_at,
-                        splits,
-                    )
-                basis = on_close_basis(
-                    row.value,
-                    row.knowable_at,
-                    basis_date=basis_as_of,
-                    close_session=close_session,
-                    close_knowable_at=close_known,
-                    splits=close_splits,
-                    listing_units_per_share=listing_units_per_share_of(payload),
-                )
-                if isinstance(basis, Unavailable):
-                    continue
-                if (basis.value, basis.knowable_at) != (row.value, row.knowable_at):
-                    row = replace(row, value=basis.value, knowable_at=basis.knowable_at)
-                split_adjusted += basis.factor != 1
-            rows.append(_checked(row))
-        if bar is not None:
-            rows.append(
-                _checked(
-                    HistoryRow(
-                        issuer.issuer_id, cutoff_at, _LAST_CLOSE_KEY, bar.close, bar.confidence, bar.knowable_at, None
-                    )
-                )
+                    raw_bytes, payload_dict = loaded
+                    indexed = payload_dict if isinstance(payload_dict, IndexedFacts) else IndexedFacts(payload_dict)
+                    documents[cik] = (raw_bytes, indexed)
+            if (stored := documents[cik]) is None:
+                return None
+            return build_bundle(stored[1], as_of, branch, raw_bytes=stored[0], ruleset=ruleset)
+
+        rows: list[HistoryRow] = []
+        no_outcome = undated = split_adjusted = 0
+        splits: tuple[SplitEvent, ...] | None = None
+        cover_concepts, statement_concepts = share_count_concepts(ruleset)
+        bases = {COVER: 0, STATEMENT: 0, UNRECOGNISED: 0}
+        adapter = SecFinancialFactAdapter(
+            {},
+            fetcher,
+            headcount_extractor=headcount_extractor,
+            ruleset=ruleset,
+            listing_ratio_reader=ratio_reader,
+        )
+        for cutoff_at in cutoffs:
+            as_of = last_settled_accession_date(cutoff_at)
+            target = SecTarget(
+                cik=issuer.cik,
+                cutoff=as_of,
+                issuer_id=issuer.issuer_id,
+                instrument_id=issuer.instrument_id,
+                listing_id=issuer.listing_id,
+                operating_branch=issuer.operating_branch,
+                predecessor_cik=issuer.predecessor_cik,
+                predecessor_signed=issuer.predecessor_signed,
+                ticker=issuer.ticker,
             )
+            outcome = adapter.fetch_payload(target)
+            projected: list[InputCell] = []
+            if isinstance(outcome, FetchFailure):
+                no_outcome += 1
+            else:
+                payload, transaction_time = outcome
+                skipped: list[str] = []
+                projected = financial_input_rows(
+                    payload,
+                    None,
+                    transaction_time,
+                    knowable_at_of=vintage_knowable_at(payload),
+                    skipped_out=skipped,
+                )
+                undated += len(skipped)
+            bar = last_close(issuer.ticker, cutoff_at)
+            for input_key, value, _unit, confidence, knowable_at, fiscal_period in projected:
+                row = HistoryRow(issuer.issuer_id, cutoff_at, input_key, value, confidence, knowable_at, fiscal_period)
+                if input_key == SHARES_KEY and fiscal_period is None:
+                    filed_date = row.knowable_at.astimezone(UTC).date()
+                    close_splits: tuple[SplitEvent, ...] = ()
+                    if bar is None:
+                        basis_as_of, close_session, close_known = filed_date, filed_date, row.knowable_at
+                    else:
+                        if splits is None:
+                            splits = split_events(issuer.ticker)
+                        basis_info = share_count_as_of(
+                            (payload.get("vintage") or {}).get(SHARES_KEY),
+                            row.value,
+                            [stored[1] for stored in documents.values() if stored is not None],
+                            cover_concepts=cover_concepts,
+                            statement_concepts=statement_concepts,
+                            filed_fallback=filed_date,
+                        )
+                        bases[basis_info.kind] += 1
+                        basis_as_of = basis_info.as_of
+                        close_session, close_known, close_splits = (
+                            bar.knowable_at.astimezone(UTC).date(),
+                            bar.knowable_at,
+                            splits,
+                        )
+                    basis = on_close_basis(
+                        row.value,
+                        row.knowable_at,
+                        basis_date=basis_as_of,
+                        close_session=close_session,
+                        close_knowable_at=close_known,
+                        splits=close_splits,
+                        listing_units_per_share=listing_units_per_share_of(payload),
+                    )
+                    if isinstance(basis, Unavailable):
+                        continue
+                    if (basis.value, basis.knowable_at) != (row.value, row.knowable_at):
+                        row = replace(row, value=basis.value, knowable_at=basis.knowable_at)
+                    split_adjusted += basis.factor != 1
+                rows.append(_checked(row))
+            if bar is not None:
+                rows.append(
+                    _checked(
+                        HistoryRow(
+                            issuer.issuer_id,
+                            cutoff_at,
+                            _LAST_CLOSE_KEY,
+                            bar.close,
+                            bar.confidence,
+                            bar.knowable_at,
+                            None,
+                        )
+                    )
+                )
+    finally:
+        if owned_ratio_reader is not None:
+            owned_ratio_reader.close()
     return Projection(
         tuple(rows), no_outcome, undated, split_adjusted, bases[COVER], bases[STATEMENT], bases[UNRECOGNISED]
     )

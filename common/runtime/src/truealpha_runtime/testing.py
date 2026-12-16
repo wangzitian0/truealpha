@@ -236,13 +236,9 @@ class OtlpCollectorStub:
 def run_python_probe(
     code: str, environ: Mapping[str, str], *, timeout: float = 120
 ) -> subprocess.CompletedProcess[str]:
-    from importlib.resources import files
+    from infra2_sdk.config import RuntimeEnvKey
 
-    import yaml
-
-    contract = yaml.safe_load(files("infra2_sdk").joinpath("data/shared_env.yaml").read_text(encoding="utf-8")) or {}
-    groups: Mapping[str, list[dict[str, Any]]] = contract["groups"]
-    declared = {item["name"] for group in groups.values() for item in group}
+    declared = {key.value for key in RuntimeEnvKey}
     scrubbed = {k: v for k, v in os.environ.items() if not k.startswith("OTEL_") and k not in declared}
     return subprocess.run(
         [sys.executable, "-c", code],

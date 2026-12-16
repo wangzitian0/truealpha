@@ -111,6 +111,8 @@ COPY db/apply_migrations.sh ./db/apply_migrations.sh
 # bind mount from the infra2 checkout is needed. The bytes equal the infra2 copy: the script reads
 # only /secrets/.env and `apps/data-engine/required-env.generated.json` under WORKDIR /app.
 COPY --chmod=0755 apps/data-engine/dagster-entrypoint.sh /app/dagster-entrypoint.sh
+ARG GIT_COMMIT_SHA=unknown
+ENV GIT_COMMIT_SHA=${GIT_COMMIT_SHA}
 
 USER 10001:10001
 

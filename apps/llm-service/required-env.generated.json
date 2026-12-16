@@ -8,7 +8,6 @@
       "field": "environment",
       "group": "runtime",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [
         "preview",
@@ -24,7 +23,6 @@
       "field": "git_commit_sha",
       "group": "runtime",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [
         "preview",
@@ -40,7 +38,6 @@
       "field": "database_url",
       "group": "postgres",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [
         "preview",
@@ -56,7 +53,6 @@
       "field": "database_connect_timeout_seconds",
       "group": "postgres",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -68,7 +64,6 @@
       "field": "s3_endpoint",
       "group": "s3",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [
         "preview",
@@ -84,7 +79,6 @@
       "field": "s3_access_key",
       "group": "s3",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [
         "preview",
@@ -100,7 +94,6 @@
       "field": "s3_secret_key",
       "group": "s3",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [
         "preview",
@@ -116,7 +109,6 @@
       "field": "s3_bucket",
       "group": "s3",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -128,7 +120,6 @@
       "field": "s3_region",
       "group": "s3",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -140,7 +131,6 @@
       "field": "s3_raw_prefix",
       "group": "s3",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -152,7 +142,6 @@
       "field": "s3_connect_timeout_seconds",
       "group": "s3",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -164,7 +153,6 @@
       "field": "configuration_sha256",
       "group": "release",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [
         "preview",
@@ -180,7 +168,6 @@
       "field": "app_service_db_password",
       "group": "postgres",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": true
@@ -192,7 +179,6 @@
       "field": "migrations_database_url",
       "group": "postgres",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": true
@@ -204,7 +190,6 @@
       "field": "secret_key",
       "group": "auth",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [
         "preview",
@@ -220,7 +205,6 @@
       "field": "access_token_expire_minutes",
       "group": "auth",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -232,7 +216,6 @@
       "field": "s3_documents_prefix",
       "group": "s3",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -244,7 +227,6 @@
       "field": "mcp_bearer_token",
       "group": "mcp",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [
         "preview",
@@ -260,7 +242,6 @@
       "field": "mcp_readonly_token",
       "group": "mcp",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": true
@@ -272,7 +253,6 @@
       "field": "mcp_dns_rebinding_protection",
       "group": "mcp",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -284,7 +264,6 @@
       "field": "mcp_allowed_hosts",
       "group": "mcp",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -296,7 +275,6 @@
       "field": "mcp_allowed_origins",
       "group": "mcp",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -308,7 +286,6 @@
       "field": "port",
       "group": "runtime",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -320,7 +297,6 @@
       "field": "otel_service_name",
       "group": "telemetry",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -332,7 +308,6 @@
       "field": "routed_prefix",
       "group": "runtime",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -344,7 +319,6 @@
       "field": "ta_email",
       "group": "preview_walk",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -356,7 +330,6 @@
       "field": "ta_member_email",
       "group": "preview_walk",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -368,7 +341,6 @@
       "field": "ta_password",
       "group": "preview_walk",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": true
@@ -380,7 +352,6 @@
       "field": "service_version",
       "group": "runtime_identity",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -392,7 +363,6 @@
       "field": "image_digest",
       "group": "runtime_identity",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -404,7 +374,6 @@
       "field": "release_id",
       "group": "runtime_identity",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -416,7 +385,6 @@
       "field": "infra_service_id",
       "group": "runtime_identity",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -428,7 +396,6 @@
       "field": "github_actions",
       "group": "runtime_identity",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -440,7 +407,6 @@
       "field": "otel_exporter_otlp_endpoint",
       "group": "telemetry",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -452,7 +418,6 @@
       "field": "otel_resource_attributes",
       "group": "telemetry",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -464,7 +429,6 @@
       "field": "otel_sdk_disabled",
       "group": "telemetry",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -476,7 +440,6 @@
       "field": "otel_traces_sampler",
       "group": "telemetry",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -488,7 +451,6 @@
       "field": "otel_traces_sampler_arg",
       "group": "telemetry",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -500,55 +462,6 @@
       "field": "otel_metric_export_interval",
       "group": "telemetry",
       "has_default": true,
-      "preview_exclude": false,
-      "required": false,
-      "required_in": [],
-      "sensitive": false
-    },
-    {
-      "description": "",
-      "empty_ok": true,
-      "env": "OPENPANEL_CLIENT_ID",
-      "field": "openpanel_client_id",
-      "group": "telemetry",
-      "has_default": true,
-      "preview_exclude": false,
-      "required": false,
-      "required_in": [],
-      "sensitive": false
-    },
-    {
-      "description": "",
-      "empty_ok": true,
-      "env": "OPENPANEL_API_URL",
-      "field": "openpanel_api_url",
-      "group": "telemetry",
-      "has_default": true,
-      "preview_exclude": false,
-      "required": false,
-      "required_in": [],
-      "sensitive": false
-    },
-    {
-      "description": "",
-      "empty_ok": true,
-      "env": "OPENPANEL_ENVIRONMENT",
-      "field": "openpanel_environment",
-      "group": "telemetry",
-      "has_default": true,
-      "preview_exclude": false,
-      "required": false,
-      "required_in": [],
-      "sensitive": false
-    },
-    {
-      "description": "",
-      "empty_ok": true,
-      "env": "OPENPANEL_SCRIPT_URL",
-      "field": "openpanel_script_url",
-      "group": "telemetry",
-      "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -560,7 +473,6 @@
       "field": "next_public_otel_exporter_otlp_endpoint",
       "group": "telemetry",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -572,7 +484,6 @@
       "field": "next_public_deployment_environment",
       "group": "telemetry",
       "has_default": true,
-      "preview_exclude": false,
       "required": false,
       "required_in": [],
       "sensitive": false
@@ -584,7 +495,50 @@
       "field": "next_public_git_sha",
       "group": "telemetry",
       "has_default": true,
-      "preview_exclude": false,
+      "required": false,
+      "required_in": [],
+      "sensitive": false
+    },
+    {
+      "description": "",
+      "empty_ok": true,
+      "env": "OPENPANEL_CLIENT_ID",
+      "field": "openpanel_client_id",
+      "group": "analytics",
+      "has_default": true,
+      "required": false,
+      "required_in": [],
+      "sensitive": false
+    },
+    {
+      "description": "",
+      "empty_ok": true,
+      "env": "OPENPANEL_API_URL",
+      "field": "openpanel_api_url",
+      "group": "analytics",
+      "has_default": true,
+      "required": false,
+      "required_in": [],
+      "sensitive": false
+    },
+    {
+      "description": "",
+      "empty_ok": true,
+      "env": "OPENPANEL_ENVIRONMENT",
+      "field": "openpanel_environment",
+      "group": "analytics",
+      "has_default": true,
+      "required": false,
+      "required_in": [],
+      "sensitive": false
+    },
+    {
+      "description": "",
+      "empty_ok": true,
+      "env": "OPENPANEL_SCRIPT_URL",
+      "field": "openpanel_script_url",
+      "group": "analytics",
+      "has_default": true,
       "required": false,
       "required_in": [],
       "sensitive": false

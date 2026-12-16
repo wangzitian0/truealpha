@@ -4,6 +4,7 @@ import base64
 import gzip
 import hashlib
 import re
+import threading
 import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -50,6 +51,77 @@ def put_object_bytes(
 ) -> None:
     """Write object bytes to S3 with content type."""
     client.put_object(Bucket=bucket, Key=key, Body=data, ContentType=content_type)
+
+
+def _secret_digest(value: str | None) -> str:
+    return hashlib.sha256((value or "").encode("utf-8")).hexdigest()
+
+
+class CachedS3:
+    """Thread-safe hash-keyed cache for a lazily built SDK ``S3`` settings/client holder."""
+
+    def __init__(
+        self,
+        *,
+        connect_timeout: float | None = None,
+        read_timeout: float | None = None,
+    ) -> None:
+        self._connect_timeout = connect_timeout
+        self._read_timeout = read_timeout
+        self._lock = threading.Lock()
+        self._key: tuple[str, str, str, str, str, int] | None = None
+        self._s3: S3 | None = None
+
+    @property
+    def key(self) -> tuple[str, str, str, str, str, int] | None:
+        with self._lock:
+            return self._key
+
+    def _cache_key(self, settings: RuntimeSettings) -> tuple[str, str, str, str, str, int]:
+        return (
+            _secret_digest(settings.s3_endpoint),
+            _secret_digest(settings.s3_access_key),
+            _secret_digest(settings.s3_secret_key.get_secret_value()),
+            settings.s3_bucket,
+            settings.s3_region,
+            int(settings.s3_connect_timeout_seconds),
+        )
+
+    def get(self, settings: RuntimeSettings) -> S3:
+        key = self._cache_key(settings)
+        with self._lock:
+            if self._s3 is not None and self._key == key:
+                return self._s3
+        kwargs: dict[str, float] = {}
+        if self._connect_timeout is not None:
+            kwargs["connect_timeout"] = min(float(settings.s3_connect_timeout_seconds), self._connect_timeout)
+        if self._read_timeout is not None:
+            kwargs["read_timeout"] = min(float(settings.s3_connect_timeout_seconds), self._read_timeout)
+        new_s3 = settings.to_s3_settings(**kwargs)
+        old_s3: S3 | None = None
+        discard_s3: S3 | None = None
+        with self._lock:
+            if self._s3 is not None and self._key == key:
+                discard_s3 = new_s3
+                active = self._s3
+            else:
+                old_s3 = self._s3
+                self._s3 = new_s3
+                self._key = key
+                active = new_s3
+        if discard_s3 is not None:
+            discard_s3.close()
+        if old_s3 is not None:
+            old_s3.close()
+        return active
+
+    def close(self) -> None:
+        with self._lock:
+            old_s3 = self._s3
+            self._key = None
+            self._s3 = None
+        if old_s3 is not None:
+            old_s3.close()
 
 
 def _unconfigured(name: str) -> RuntimeError:
