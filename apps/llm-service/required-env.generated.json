@@ -149,6 +149,28 @@
     {
       "description": "",
       "empty_ok": false,
+      "env": "RELEASE_ID",
+      "field": "release_id",
+      "group": "release",
+      "has_default": true,
+      "required": false,
+      "required_in": [],
+      "sensitive": false
+    },
+    {
+      "description": "",
+      "empty_ok": false,
+      "env": "IMAGE_DIGEST",
+      "field": "image_digest",
+      "group": "release",
+      "has_default": true,
+      "required": false,
+      "required_in": [],
+      "sensitive": false
+    },
+    {
+      "description": "",
+      "empty_ok": false,
       "env": "CONFIGURATION_SHA256",
       "field": "configuration_sha256",
       "group": "release",
@@ -350,28 +372,6 @@
       "empty_ok": true,
       "env": "SERVICE_VERSION",
       "field": "service_version",
-      "group": "runtime_identity",
-      "has_default": true,
-      "required": false,
-      "required_in": [],
-      "sensitive": false
-    },
-    {
-      "description": "",
-      "empty_ok": true,
-      "env": "IMAGE_DIGEST",
-      "field": "image_digest",
-      "group": "runtime_identity",
-      "has_default": true,
-      "required": false,
-      "required_in": [],
-      "sensitive": false
-    },
-    {
-      "description": "",
-      "empty_ok": true,
-      "env": "RELEASE_ID",
-      "field": "release_id",
       "group": "runtime_identity",
       "has_default": true,
       "required": false,

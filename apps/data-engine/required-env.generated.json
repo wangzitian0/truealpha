@@ -159,7 +159,7 @@
     },
     {
       "description": "",
-      "empty_ok": true,
+      "empty_ok": false,
       "env": "RELEASE_ID",
       "field": "release_id",
       "group": "release",
@@ -174,7 +174,7 @@
     },
     {
       "description": "",
-      "empty_ok": true,
+      "empty_ok": false,
       "env": "IMAGE_DIGEST",
       "field": "image_digest",
       "group": "release",
