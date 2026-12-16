@@ -18,7 +18,7 @@ CONFORMANCE_SCRIPTS: tuple[str, ...] = (
 )
 
 REVIEW_CHECKLIST = """
-== read the diff against these six (governance/reviews/pre-push-review.md) ==
+== read the diff against these six ==
   1 fragile parsing      index/split/grep-head/regex that a rename or a flag breaks
   2 names its contract    every new failure says WHICH property broke, not KeyError
   3 stale prose           comments and docstrings that describe the old behaviour

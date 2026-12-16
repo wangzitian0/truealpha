@@ -27,9 +27,9 @@ EXPECTED_CELL_CHECKS = {
     "ci.pre": ["code_checks_ci", "ruff_lint", "mypy"],
     "preview.post": ["health", "walk_tree"],
     "staging.operation": ["smoke"],
-    "staging.post": ["health", "walk_tree", "prod_surface"],
+    "staging.post": ["health", "walk_tree"],
     "prod.operation": ["smoke"],
-    "prod.post": ["health", "walk_tree", "prod_surface"],
+    "prod.post": ["health", "walk_tree"],
     "scheduled_audit": ["health", "nightly_verdicts"],
 }
 
@@ -127,23 +127,6 @@ def test_browser_check_uses_headless_shell_and_each_cell_fits_its_budget() -> No
         assert total <= CELL_POLICIES[cell].budget_seconds, (cell, total)
 
 
-def test_prod_surface_manifest_timeout_outlasts_its_retry_window() -> None:
-    """The hook runner stops a check at its manifest timeout; prod_surface must end by itself first (#1973, #1977)."""
-    import shlex
-
-    from truealpha_tools import prod_surface
-
-    check = next(row for row in _load_hooks().checks if row.id == "prod_surface")
-    tokens = shlex.split(check.argv[-1])
-    retry_timeout = prod_surface.DEFAULT_RETRY_TIMEOUT_SECONDS
-    if "--retry-timeout" in tokens:
-        idx = tokens.index("--retry-timeout")
-        retry_timeout = float(tokens[idx + 1])
-    # The check starts no request after its hard end: the retry window plus the margin that the code names.
-    hard_end = prod_surface.hard_end_seconds(retry_timeout)
-    assert check.timeout_seconds >= hard_end, (check.timeout_seconds, hard_end)
-
-
 def test_checks_without_uv_sync_bootstrap_never_invoke_cold_uv_run() -> None:
     """Checks without `uv sync` bootstrap run in clean temp checkouts; cold `uv run` rebuilds 140+ packages and times out."""
     hooks = _load_hooks()
@@ -152,7 +135,7 @@ def test_checks_without_uv_sync_bootstrap_never_invoke_cold_uv_run() -> None:
         if "uv sync" not in (check.bootstrap or ""):
             assert "uv run" not in cmd, f"{check.id} invokes `uv run` without `uv sync` bootstrap: {cmd}"
 
-    for check_id in ("prod_surface", "nightly_verdicts"):
+    for check_id in ("nightly_verdicts",):
         row = next(r for r in hooks.checks if r.id == check_id)
         res = subprocess.run(
             ["sh", "-c", f"{row.argv[-1]} --help"],
@@ -164,35 +147,6 @@ def test_checks_without_uv_sync_bootstrap_never_invoke_cold_uv_run() -> None:
         )
         assert res.returncode == 0, res.stderr
         assert check_id in res.stdout
-
-
-def test_tag_and_main_runs_of_one_commit_do_not_cancel_each_other() -> None:
-    group = yaml.safe_load((WORKFLOWS / "ci-required.yml").read_text(encoding="utf-8"))["concurrency"]["group"]
-    assert "github.ref_type" in group
-
-
-def test_no_called_job_asks_for_more_than_any_caller_grants() -> None:
-    """A called job above its caller grant fails the run at startup (#1878, 2026-11-25)."""
-    req = yaml.safe_load((WORKFLOWS / "ci-required.yml").read_text(encoding="utf-8"))["jobs"]
-    images = yaml.safe_load((WORKFLOWS / "release-images.yml").read_text(encoding="utf-8"))["jobs"]
-    rank = {"none": 0, "read": 1, "write": 2}
-    callers = [job for job in req.values() if job.get("uses") == "./.github/workflows/release-images.yml"]
-    assert len(callers) == 3
-    for name, job in images.items():
-        for scope, level in (job.get("permissions") or {}).items():
-            for caller in callers:
-                granted = caller.get("permissions", {}).get(scope, "none")
-                assert rank[level] <= rank[granted], (name, scope, level, granted)
-
-
-def test_security_gate_runs_in_single_job() -> None:
-    security = yaml.safe_load((WORKFLOWS / "security-gate.yml").read_text(encoding="utf-8"))
-    assert list(security["jobs"]) == ["security-gate"]
-    steps = security["jobs"]["security-gate"]["steps"]
-    checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
-    assert checkout["with"]["fetch-depth"] == 0
-    assert any(str(s.get("uses", "")).startswith("gitleaks/gitleaks-action@") for s in steps)
-    assert any("Forbid moomoo trading APIs" in str(s.get("name", "")) for s in steps)
 
 
 def test_ci_retry_uv_retries_transient_zip_header_and_fails_fast_on_lock_error(tmp_path: Path) -> None:

@@ -574,9 +574,12 @@ def run_model_key_health(context: dg.OpExecutionContext) -> str:
         outcome.summary = health.summary
         context.log.info("model key health: %s", health.summary)
         context.add_output_metadata({"outcome": health.outcome, "status_code": health.status_code or 0})
-        if not health.ok:
+        if health.ok is None:
+            outcome.pending = True
+            context.log.info("model key health pending: %s", health.summary)
+        elif not health.ok:
             outcome.failed = True
-            context.log.warning("model key health (fact): %s (#832, #876 W2)", health.summary)
+            context.log.warning("model key health: %s (#832, #876 W2)", health.summary)
     return json.dumps({"ok": health.ok, "outcome": health.outcome, "status_code": health.status_code})
 
 

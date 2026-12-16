@@ -58,8 +58,8 @@ function discoverStaticPages(dir, segments = []) {
       if (entry.includes("[")) continue;
       const nextSegments = entry.startsWith("(") && entry.endsWith(")") ? segments : [...segments, entry];
       routes.push(...discoverStaticPages(full, nextSegments));
-    } else if (entry === "page.tsx" && segments.length > 0) {
-      routes.push(`/${segments.join("/")}`);
+    } else if (entry === "page.tsx") {
+      routes.push(segments.length > 0 ? `/${segments.join("/")}` : "/");
     }
   }
   return routes;
@@ -241,6 +241,15 @@ async function assertDynamicDetailRenders(page, path, problems, spec) {
   await assertNoVisibleRawIds(page, href, problems);
   const leak = (await section.innerText()).match(VALUE_LEAK_PATTERN);
   if (leak) problems.push(`${spec.name}: ${href} shows "${leak[0]}"`);
+  if (spec.name === "backtest-detail") {
+    const ddBtn = page.getByRole("button", { name: "Underwater Drawdown" });
+    if ((await ddBtn.count()) > 0) {
+      await ddBtn.click();
+      const mBtn = page.getByRole("button", { name: "Month ends" });
+      if ((await mBtn.count()) > 0) await mBtn.click();
+      await assertNoValueLeaks(page, href, problems);
+    }
+  }
 }
 
 const DYNAMIC_DETAIL_SPECS = [
@@ -258,7 +267,7 @@ const DYNAMIC_DETAIL_SPECS = [
     hrefPrefix: "/research/backtest/",
     routePattern: "/research/backtest/[id]",
     headingId: "backtest-detail-heading",
-    requiredInLocalFixture: false,
+    requiredInLocalFixture: true,
   },
   {
     name: "library-detail",
@@ -290,6 +299,18 @@ async function checkRoute(page, path, role, pageErrors) {
   await assertWorldSwitch(page, path, problems, role);
   await assertSignedInIdentity(page, path, problems);
   await assertCurrentNavLink(page, finalPath, problems);
+  if (path === "/research/library" && DATA_STATE === "populated") {
+    const previewBtn = page.locator('[data-testid="library-report-preview-button"]');
+    if ((await previewBtn.count()) > 0) {
+      await previewBtn.click();
+      try {
+        await page.locator('[data-testid="library-report-markdown"]').waitFor({ state: "visible", timeout: 15000 });
+        await assertNoValueLeaks(page, path, problems);
+      } catch {
+        problems.push("library-report-preview-button failed to render report markdown");
+      }
+    }
+  }
   // Dynamic detail links navigate away from the current list page, so inspect them last.
   for (const spec of DYNAMIC_DETAIL_SPECS) {
     await assertDynamicDetailRenders(page, path, problems, spec);

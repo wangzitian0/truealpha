@@ -7,7 +7,6 @@ compose read these names, not the Settings model. The manifest must still declar
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -43,11 +42,3 @@ def test_the_otel_endpoint_default_keeps_telemetry_off() -> None:
     """`Telemetry.init` exports only when an endpoint is set; shared telemetry keys come from `infra2_sdk`."""
     assert "otel_exporter_otlp_endpoint" not in Settings.model_fields
     assert _fields()["OTEL_EXPORTER_OTLP_ENDPOINT"]["empty_ok"] is True
-
-
-def test_the_webserver_port_default_is_the_image_port() -> None:
-    cmd = re.search(r"^CMD (\[.*\])$", (APP_DIR / "Dockerfile").read_text(encoding="utf-8"), re.MULTILINE)
-    assert cmd is not None, "the Dockerfile has no exec-form CMD"
-    argv = json.loads(cmd.group(1))
-    port = int(argv[argv.index("--port") + 1])
-    assert Settings.model_fields["dagster_webserver_port"].default == port

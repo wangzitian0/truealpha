@@ -68,9 +68,12 @@ def test_every_check_green_and_on_time_passes(capsys: pytest.CaptureFixture[str]
     "critical_check",
     [
         "market_data_freshness",
+        "model_key_health",
         "output_invariants",
         "job_run_health",
         "report_surface_proof",
+        "research_cards",
+        "nightly_backtest",
         "topt_baseline",
         "macro_freshness",
         "datahub_confidence_report@topt",
@@ -90,8 +93,7 @@ def test_a_red_on_time_critical_verdict_fails_and_exits_nonzero(
 @pytest.mark.parametrize(
     "fact_check",
     [
-        "model_key_health",
-        "nightly_backtest",
+        "llm_semantic_audit",
         "theme_purity@topt",
     ],
 )
@@ -107,9 +109,9 @@ def test_a_red_on_time_fact_verdict_logs_fact_and_passes(capsys: pytest.CaptureF
 
 def test_a_red_but_stale_fact_verdict_fails_for_staleness(capsys: pytest.CaptureFixture[str]) -> None:
     """A stalled daemon or dead job cannot hide behind kind='fact' once past 2x cadence."""
-    limit = EXPECTED["model_key_health"].max_age_hours
-    verdicts = [v for v in _all_green() if v["check"] != "model_key_health"]
-    verdicts.append(_verdict("model_key_health", limit + 1, ok=False, summary="stale red"))
+    limit = EXPECTED["theme_purity@topt"].max_age_hours
+    verdicts = [v for v in _all_green() if v["check"] != "theme_purity@topt"]
+    verdicts.append(_verdict("theme_purity@topt", limit + 1, ok=False, summary="stale red"))
     assert _run(verdicts) == 1
     assert "stopped ticking" in capsys.readouterr().err
 

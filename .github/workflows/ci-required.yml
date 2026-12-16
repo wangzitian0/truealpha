@@ -124,6 +124,7 @@ jobs:
               - 'tools/**'
               - 'apps/app-web/**'
               - 'apps/llm-service/**'
+              - 'apps/data-engine/pyproject.toml'
               - 'common/contracts/**'
               - 'common/factors/**'
               - 'common/runtime/**'

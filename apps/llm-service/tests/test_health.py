@@ -219,6 +219,8 @@ def test_health_reports_the_newest_verdict_per_nightly_check(monkeypatch) -> Non
         [
             ("model_key_health", ran, False, "failed: auth-rejected: the provider answered HTTP 401"),
             ("output_invariants", ran, True, "19 held, 0 deferred, 0 empty"),
+            ("theme_purity@topt", ran, True, "20/20 published"),
+            ("market_data_freshness", ran, True, "fresh"),
         ]
     )
     monkeypatch.setattr(psycopg, "connect", lambda *_a, **_k: connection)
@@ -229,12 +231,32 @@ def test_health_reports_the_newest_verdict_per_nightly_check(monkeypatch) -> Non
             "ran_at": "2026-09-16T00:15:00+00:00",
             "ok": False,
             "summary": "failed: auth-rejected: the provider answered HTTP 401",
+            "kind": "critical",
+            "max_age_hours": 48.0,
         },
         {
             "check": "output_invariants",
             "ran_at": "2026-09-16T00:15:00+00:00",
             "ok": True,
             "summary": "19 held, 0 deferred, 0 empty",
+            "kind": "critical",
+            "max_age_hours": 48.0,
+        },
+        {
+            "check": "theme_purity@topt",
+            "ran_at": "2026-09-16T00:15:00+00:00",
+            "ok": True,
+            "summary": "20/20 published",
+            "kind": "fact",
+            "max_age_hours": 48.0,
+        },
+        {
+            "check": "market_data_freshness",
+            "ran_at": "2026-09-16T00:15:00+00:00",
+            "ok": True,
+            "summary": "fresh",
+            "kind": "critical",
+            "max_age_hours": 144.0,
         },
     ]
     # The read is the newest row per check, never every row of an append-only table.
@@ -296,6 +318,8 @@ def test_a_pending_verdict_is_reported_as_null_not_as_red(monkeypatch) -> None:
             "ran_at": "2026-09-17T06:15:00+00:00",
             "ok": None,
             "summary": "no scheduled or forced run yet",
+            "kind": "critical",
+            "max_age_hours": 48.0,
         }
     ]
 

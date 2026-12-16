@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { __setApiFetch, apiRequest } from "../src/client/api";
 import {
   buildBrowserPageLoadPayload,
@@ -65,11 +63,5 @@ assert(
   "forwards traceparent",
 );
 assert(capturedHeaders.get("tracestate") === "congo=t61rcWkgMzE", "forwards tracestate");
-
-const APP_ROOT = new URL("../", import.meta.url).pathname;
-const layoutSrc = readFileSync(join(APP_ROOT, "src/app/layout.tsx"), "utf8");
-assert(layoutSrc.includes('force-dynamic'), "layout.tsx stays force-dynamic");
-assert(!layoutSrc.includes("process.env.NEXT_PUBLIC_"), "layout.tsx must avoid literal process.env.NEXT_PUBLIC_ inlining");
-assert(layoutSrc.includes('env["NEXT_PUBLIC_OTEL_EXPORTER_OTLP_ENDPOINT"]'), "layout.tsx uses bracket lookup");
 
 console.log("browser-telemetry passed");

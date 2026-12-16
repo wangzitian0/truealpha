@@ -29,7 +29,7 @@ from truealpha_runtime.research_report import (
 from truealpha_runtime.research_report_mart import MartResearchReadRepository
 
 from data_engine.config import settings
-from data_engine.sources.llm import Transport, generate_xhs_card_html
+from data_engine.sources.llm import ModelCapacityRefused, ModelHTTPError, Transport, generate_xhs_card_html
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +129,14 @@ def _artifact_exists(
     return existing is not None
 
 
+def _is_capacity_limit_error(exc: BaseException) -> bool:
+    if isinstance(exc, ModelCapacityRefused):
+        return exc.transient
+    if isinstance(exc, ModelHTTPError):
+        return exc.status_code == 429 or exc.provider_code == "1302"
+    return False
+
+
 def _materialize_card_list(
     connection: Connection[Any],
     cards_to_generate: list[tuple[str, str, ResearchCard]],
@@ -141,6 +149,7 @@ def _materialize_card_list(
     written = 0
     model_rendered = 0
     failed_count = 0
+    capacity_limited = 0
     skipped_existing = 0
 
     for card_run_id, subject_key, card in cards_to_generate:
@@ -186,7 +195,10 @@ def _materialize_card_list(
                 and callable(getattr(connection, "rollback", None))
             ):
                 connection.rollback()
-            failed_count += 1
+            if _is_capacity_limit_error(exc):
+                capacity_limited += 1
+            else:
+                failed_count += 1
             logger.warning(
                 "research_card_artifacts failed LLM card generation for %s (%s): %s",
                 subject_key,
@@ -198,12 +210,15 @@ def _materialize_card_list(
         if outcome.render_mode == "model_glm":
             model_rendered += 1
 
-    return {
+    result: dict[str, int] = {
         "written": written,
         "model_glm": model_rendered,
         "failed": failed_count,
         "skipped_existing": skipped_existing,
     }
+    if capacity_limited > 0:
+        result["capacity_limited"] = capacity_limited
+    return result
 
 
 def fallback_existing_count(connection: Connection[Any], *, run_id: str | None = None) -> int:

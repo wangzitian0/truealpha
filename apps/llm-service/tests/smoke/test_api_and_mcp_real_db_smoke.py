@@ -7,8 +7,10 @@ import json
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from llm_service.config import settings
 from llm_service.main import app
 from llm_service.mcp import build_mcp_server
+from pydantic import SecretStr
 
 from ._smoke_support import ADMIN_EMAIL, MEMBER_EMAIL, call_mcp_tool, smoke_app_service_db
 
@@ -20,6 +22,7 @@ def test_all_seven_domains_http_and_mcp_on_real_postgres_as_app_service_login(
 ) -> None:
     """Exercise all 7 HTTP domains and MCP read tools against real migrated Postgres as app_service_login."""
     with smoke_app_service_db(monkeypatch, "llm_api_smoke") as ctx:
+        monkeypatch.setattr(settings, "mcp_bearer_token", SecretStr("smoke-mcp-token"))
         with TestClient(app) as client:
             # 1. system probe reads real Postgres views without falling back to "unknown"
             health = client.get("/health")
@@ -204,6 +207,47 @@ def test_all_seven_domains_http_and_mcp_on_real_postgres_as_app_service_login(
             datahub_with_facts = client.get("/api/v1/admin/datahub").json()
             assert any(row["metric"] == "smoke_metric" for row in datahub_with_facts["backfill_health"])
             assert any(row["invariant_id"] == "smoke-invariant-1" for row in datahub_with_facts["output_invariants"])
+
+            # 6. live-ASGI HTTP /mcp/ probe: 401 unauthenticated + 200 initialize/tools/list/tools/call
+            mcp_headers = {"Accept": "application/json, text/event-stream"}
+            auth_headers = {**mcp_headers, "Authorization": "Bearer smoke-mcp-token"}
+            init_body = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "smoke", "version": "1"},
+                },
+            }
+            assert client.post("/mcp/", headers=mcp_headers, json=init_body).status_code == 401
+            init_resp = client.post("/mcp/", headers=auth_headers, json=init_body)
+            assert init_resp.status_code == 200, init_resp.text
+            session_id = init_resp.headers.get("mcp-session-id", "")
+            assert session_id
+            session_headers = {**auth_headers, "mcp-session-id": session_id}
+            assert (
+                client.post(
+                    "/mcp/", headers=session_headers, json={"jsonrpc": "2.0", "method": "notifications/initialized"}
+                ).status_code
+                < 400
+            )
+            listed = client.post(
+                "/mcp/", headers=session_headers, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+            )
+            assert listed.status_code == 200 and '"admin_ops_snapshot"' in listed.text
+            called = client.post(
+                "/mcp/",
+                headers=session_headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": "admin_ops_snapshot", "arguments": {}},
+                },
+            )
+            assert called.status_code == 200 and '"failed_job_errors"' in called.text
 
         mcp = build_mcp_server()
         assert isinstance(call_mcp_tool(mcp, "panel_universes"), dict)

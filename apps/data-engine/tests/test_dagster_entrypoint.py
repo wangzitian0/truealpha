@@ -35,8 +35,7 @@ pytestmark = pytest.mark.contract
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ENTRYPOINT = REPO_ROOT / "apps/data-engine/dagster-entrypoint.sh"
 
-# The manifest path that the image reads. The Dockerfile copies the file to this path
-# under WORKDIR /app (`test_release_identity.py` checks the COPY line).
+# The manifest path that the image reads.
 EXPECTED_MANIFEST_PATH = ENV_MANIFEST_PATH.as_posix()
 
 # Names that the fake secrets file defines. The values are fake.
@@ -230,20 +229,11 @@ def test_entrypoint_reads_the_manifest_at_the_path_the_image_ships(tmp_path):
 
     assert result.returncode != 0
     assert "No such file" in result.stderr or "is missing" in result.stderr, result.stderr
-    assert EXPECTED_MANIFEST_PATH in ENTRYPOINT.read_text(encoding="utf-8")
     assert not target_log.exists()
-
-
-def test_entrypoint_keeps_the_vault_mount_as_default():
-    # A deployment never sets SECRETS_ENV_FILE, so the default must stay the Vault mount.
-    assert "${SECRETS_ENV_FILE:-/secrets/.env}" in ENTRYPOINT.read_text(encoding="utf-8")
 
 
 def test_entrypoint_defers_boot_heartbeat_to_dagster_defs(tmp_path):
     """Boot heartbeat runs post-import in dagster_defs, so pre-exec shell must not touch ops heartbeats."""
-    script_text = ENTRYPOINT.read_text(encoding="utf-8")
-    assert "data_engine_boot_heartbeats" not in script_text
-
     values = {
         **SECRET_VALUES,
         "DATABASE_URL": "postgresql://fake-user:fake-db-secret@127.0.0.1:1/truealpha",

@@ -86,7 +86,7 @@
       "argv": [
         "sh",
         "-c",
-        "set -- --url \"${APP_URL%/}\" --expect-status POST:/api/mcp/=401 --timeout-seconds 60 --interval-seconds 3; case \"${ENVIRONMENT:-}\" in preview) ;; *) set -- \"$@\" --sha-field data_engine_git_sha ;; esac; case \"${APP_COMMIT_SHA:-}\" in \"\"|local) case \"${APP_VERSION_REF:-}\" in \"\"|local) ;; v*) set -- \"$@\" --expected-version \"$APP_VERSION_REF\" ;; *) set -- \"$@\" --expected-sha \"$APP_VERSION_REF\" ;; esac ;; *) set -- \"$@\" --expected-sha \"$APP_COMMIT_SHA\"; case \"${APP_VERSION_REF:-}\" in v*) set -- \"$@\" --expected-version \"$APP_VERSION_REF\" ;; esac ;; esac; case \"${APP_IMAGE_DIGEST:-}\" in sha256:*) set -- \"$@\" --expected-digest \"$APP_IMAGE_DIGEST\" ;; esac; exec python3 -m infra2_sdk.delivery surface \"$@\""
+        "set -- --url \"${APP_URL%/}\" --expect-status GET:/=200,302,307,308 --expect-status GET:/login=200 --expect-status POST:/api/mcp/=401 --timeout-seconds 60 --interval-seconds 3; case \"${ENVIRONMENT:-}\" in preview) ;; *) set -- \"$@\" --sha-field data_engine_git_sha ;; esac; case \"${APP_COMMIT_SHA:-}\" in \"\"|local) case \"${APP_VERSION_REF:-}\" in \"\"|local) ;; v*) set -- \"$@\" --expected-version \"$APP_VERSION_REF\" ;; *) set -- \"$@\" --expected-sha \"$APP_VERSION_REF\" ;; esac ;; *) set -- \"$@\" --expected-sha \"$APP_COMMIT_SHA\"; case \"${APP_VERSION_REF:-}\" in v*) set -- \"$@\" --expected-version \"$APP_VERSION_REF\" ;; esac ;; esac; case \"${APP_IMAGE_DIGEST:-}\" in sha256:*) set -- \"$@\" --expected-digest \"$APP_IMAGE_DIGEST\" ;; esac; exec python3 -m infra2_sdk.delivery surface \"$@\""
       ],
       "needs": [
         "running_service"
@@ -148,30 +148,6 @@
       "checkout_lineage": true,
       "cells": [
         "scheduled_audit"
-      ]
-    },
-    {
-      "id": "prod_surface",
-      "argv": [
-        "sh",
-        "-c",
-        "PYTHONPATH=common/runtime/src python3 -m truealpha_tools.prod_surface --retry-timeout 15 --skip-mcp-unauth --skip-health-identity"
-      ],
-      "needs": [
-        "running_service"
-      ],
-      "writes": false,
-      "accepts_scale": false,
-      "timeout_seconds": 80,
-      "required_env": [
-        "APP_URL"
-      ],
-      "optional_env": [
-        "MCP_BEARER_TOKEN"
-      ],
-      "cells": [
-        "staging.post",
-        "prod.post"
       ]
     }
   ]

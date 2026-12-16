@@ -14,7 +14,7 @@ from truealpha_runtime.testing import skip_or_fail
 
 psycopg = pytest.importorskip("psycopg")
 
-pytestmark = pytest.mark.deps
+pytestmark = [pytest.mark.deps, pytest.mark.s3]
 
 
 @pytest.fixture

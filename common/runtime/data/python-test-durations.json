@@ -74,7 +74,6 @@
   "apps/llm-service/tests/test_research_surface_honesty.py": 0.0,
   "apps/llm-service/tests/test_rest_mcp_parity.py": 1.02,
   "apps/llm-service/tests/test_telemetry.py": 14.72,
-  "apps/llm-service/tests/test_url_hub_census.py": 0.37,
   "apps/llm-service/tests/test_walk_accounts.py": 0.2,
   "apps/llm-service/tests/test_wave4_cards_and_backtest_trigger.py": 0.11,
   "common/contracts/tests/test_calendar.py": 0.0,
@@ -123,7 +122,6 @@
   "common/runtime/tests/test_nightly_verdicts.py": 0.34,
   "common/runtime/tests/test_no_fixture_in_deployed_code.py": 0.01,
   "common/runtime/tests/test_oracle_outcomes_table.py": 1.73,
-  "common/runtime/tests/test_prod_surface.py": 1.89,
   "common/runtime/tests/test_research_report_mart.py": 0.18,
   "common/runtime/tests/test_runtime.py": 1.37,
   "common/runtime/tests/test_schema_drift.py": 42.53,
@@ -131,6 +129,5 @@
   "common/runtime/tests/test_storage_store.py": 0.09,
   "common/runtime/tests/test_strategy_run_parity_conformance.py": 0.18,
   "common/runtime/tests/test_strategy_run_postgres.py": 8.57,
-  "common/runtime/tests/test_strategy_run_selection_parity.py": 0.0,
   "common/runtime/tests/test_testing_foundation.py": 3.91
 }
