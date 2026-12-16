@@ -223,3 +223,38 @@ def test_a_row_without_a_status_falls_back_to_the_factor_column() -> None:
     )
     assert legacy_available.valued is True
     assert legacy_unavailable.valued is False
+
+
+def test_price_to_sales_holding_with_null_or_zero_gppe_confidence_does_not_collapse_etf() -> None:
+    """Holdings valued on `price_to_sales` with missing/zero GPPE confidence do not pull the ETF to 0 (#2128)."""
+    lines = [
+        HoldingLine(
+            "Apple Inc",
+            Decimal("60"),
+            "listing:xnas:aapl",
+            Decimal("0.20"),
+            "available",
+            Decimal("0.90"),
+            valuation_basis="price_to_gross_profit",
+        ),
+        HoldingLine(
+            "Visa Inc",
+            Decimal("20"),
+            "listing:xnys:v",
+            Decimal("0.10"),
+            "available",
+            None,
+            valuation_basis="price_to_sales",
+        ),
+        HoldingLine(
+            "Mastercard Inc",
+            Decimal("20"),
+            "listing:xnys:ma",
+            Decimal("0.10"),
+            "available",
+            Decimal("0"),
+            valuation_basis="price_to_sales",
+        ),
+    ]
+    result = consolidate_fund(lines, fund_id="etf:series:S1", as_of=CUTOFF, definition=ETF_CONSOLIDATION_V0)
+    assert result.result.confidence == Decimal("0.90")

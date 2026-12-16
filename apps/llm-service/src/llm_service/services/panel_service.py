@@ -276,7 +276,12 @@ def load_wide_panel_coverage(
         p_map: dict[str, dict[str, Any]] = (
             read_strategy_provenance(cur, rep.strategy_run_id) if norm_universe != "all" and rep.strategy_run_id else {}
         )
-        w_panel = _load_wide_panel_from_cursor(cur, WIDE_PANEL_INPUT_KEYS)
+        w_panel = _load_wide_panel_from_cursor(
+            cur,
+            WIDE_PANEL_INPUT_KEYS,
+            universe=norm_universe,
+            strategy_run_id=rep.strategy_run_id,
+        )
         return rep, d_map, p_map, w_panel
 
     report, display_map, prov_map, wide_panel = with_mart_readonly(_q, database_url=database_url)

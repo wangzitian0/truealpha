@@ -342,9 +342,49 @@ def _with_upstream_failure(summary: str, upstream_summary: str) -> str:
     return json.dumps(parsed)
 
 
+def _in_head_reports_job(context: dg.OpExecutionContext) -> bool:
+    try:
+        return context.job_name == HEAD_REPORTS_JOB_NAME
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _resilient_head_reports_lane(
+    context: dg.OpExecutionContext,
+    config: StandardBackfillConfig,
+    upstream_summary: str,
+    lane_label: str,
+    fn: Callable[[], str],
+) -> str:
+    if not _in_head_reports_job(context):
+        return _with_upstream_failure(fn(), upstream_summary)
+    try:
+        return _with_upstream_failure(fn(), upstream_summary)
+    except Exception as exc:  # noqa: BLE001
+        context.log.error("%s failed in %s: %s: %s", lane_label, HEAD_REPORTS_JOB_NAME, type(exc).__name__, exc)
+        failure = f"{lane_label}: {type(exc).__name__}"
+        return _with_upstream_failure(
+            json.dumps(
+                {
+                    "universe": config.universe,
+                    "executed_at": config.executed_at,
+                    LANE_FAILURE: failure,
+                    VERDICT_TEXT: failure,
+                }
+            ),
+            upstream_summary,
+        )
+
+
 @external_op
 def run_theme_purity(context: dg.OpExecutionContext, config: StandardBackfillConfig, backfill_summary: str) -> str:
-    return _with_upstream_failure(_theme_purity(context, config, backfill_summary), backfill_summary)
+    return _resilient_head_reports_lane(
+        context,
+        config,
+        backfill_summary,
+        "theme purity",
+        lambda: _theme_purity(context, config, backfill_summary),
+    )
 
 
 def _theme_purity(context: dg.OpExecutionContext, config: StandardBackfillConfig, backfill_summary: str) -> str:
@@ -465,7 +505,13 @@ def _finish_canonical_lane(
 def run_supply_chain_exposure(
     context: dg.OpExecutionContext, config: StandardBackfillConfig, purity_summary: str
 ) -> str:
-    return _with_upstream_failure(_supply_chain_exposure(context, config, purity_summary), purity_summary)
+    return _resilient_head_reports_lane(
+        context,
+        config,
+        purity_summary,
+        "supply chain",
+        lambda: _supply_chain_exposure(context, config, purity_summary),
+    )
 
 
 def _supply_chain_exposure(context: dg.OpExecutionContext, config: StandardBackfillConfig, purity_summary: str) -> str:
@@ -543,7 +589,13 @@ def _supply_chain_exposure(context: dg.OpExecutionContext, config: StandardBackf
 
 @external_op
 def run_analyst_ratings(context: dg.OpExecutionContext, config: StandardBackfillConfig, sc_summary: str) -> str:
-    return _with_upstream_failure(_analyst_ratings(context, config, sc_summary), sc_summary)
+    return _resilient_head_reports_lane(
+        context,
+        config,
+        sc_summary,
+        "analyst ratings",
+        lambda: _analyst_ratings(context, config, sc_summary),
+    )
 
 
 def _analyst_ratings(context: dg.OpExecutionContext, config: StandardBackfillConfig, sc_summary: str) -> str:
@@ -1008,6 +1060,37 @@ def _followed(cursor: str | None) -> dict[str, str]:
     return {str(k): str(v) for k, v in _json_dict(cursor or "{}").items()}
 
 
+def _head_reports_run_state(
+    context: dg.SensorEvaluationContext,
+    *,
+    universe: str,
+    head_run_id: str,
+    base_run_key: str,
+) -> tuple[bool, str]:
+    """Return (active_in_flight, next_run_key) using Dagster's run storage without a new state table."""
+    instance = getattr(context, "_instance", None)
+    if instance is None:
+        return False, base_run_key
+    try:
+        from dagster._core.storage.dagster_run import RunsFilter
+        from dagster._core.storage.tags import RUN_KEY_TAG
+
+        runs = instance.get_runs(
+            filters=RunsFilter(
+                job_name=HEAD_REPORTS_JOB_NAME,
+                tags={UNIVERSE_TAG: universe, HEAD_RUN_TAG: head_run_id},
+            )
+        )
+    except Exception:  # noqa: BLE001
+        return False, base_run_key
+    matching = [run for run in runs if (run.tags or {}).get(RUN_KEY_TAG, "").startswith(base_run_key)]
+    if any(not run.is_finished for run in matching):
+        return True, base_run_key
+    if not matching:
+        return False, base_run_key
+    return False, f"{base_run_key}:retry-{len(matching)}"
+
+
 @dg.sensor(
     name=HEAD_REPORTS_SENSOR_NAME,
     job=head_reports_pipeline_job,
@@ -1026,11 +1109,18 @@ def head_reports_sensor(context: dg.SensorEvaluationContext):
             target = f"{head.run_id}:{question_coverage.REPORT_RULES_TAG}"
             if followed.get(universe) == target:
                 continue
-            followed[universe] = target
             if question_coverage.stored_report_run(
                 connection, head.universe_id
             ) == head.run_id and question_coverage.stored_report_rules_current(connection, head.universe_id):
+                followed[universe] = target
                 context.log.info("%s: reports already current on %s", universe, head.run_id[:24])
+                continue
+            base_run_key = f"head:{universe}:{target}"
+            in_flight, run_key = _head_reports_run_state(
+                context, universe=universe, head_run_id=head.run_id, base_run_key=base_run_key
+            )
+            if in_flight:
+                context.log.info("%s: head reports already running for %s", universe, head.run_id[:24])
                 continue
             context.log.info(
                 "%s: head advanced or report rules changed on %s; launching its reports", universe, head.run_id[:24]
@@ -1039,7 +1129,7 @@ def head_reports_sensor(context: dg.SensorEvaluationContext):
                 head_reports_request(
                     universe,
                     executed_at,
-                    run_key=f"head:{universe}:{target}",
+                    run_key=run_key,
                     only_if_stale=False,
                     head_run_id=head.run_id,
                 )

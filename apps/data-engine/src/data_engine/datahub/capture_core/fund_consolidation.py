@@ -161,6 +161,8 @@ winning_metrics as materialized (
            wk.issuer_id,
            wk.operating_branch,
            mnv.confidence,
+           pg_n.confidence as pg_confidence,
+           ps_n.confidence as ps_confidence,
            mnv.value as gppe,
            rev_n.value as revenue,
            gp_n.value as gross_profit,
@@ -177,6 +179,22 @@ winning_metrics as materialized (
         order by (mnv.node_key = %(bank_key)s) desc, mnv.period desc
         limit 1
     ) mnv on true
+    left join lateral (
+        select m.confidence from mart.metric_node_values m
+        where m.run_id = wk.capture_run_id
+          and m.issuer_id = wk.issuer_id
+          and m.node_key = 'price_to_gross_profit'
+          and m.availability_status in ('available', 'low_confidence')
+        order by m.period desc limit 1
+    ) pg_n on true
+    left join lateral (
+        select m.confidence from mart.metric_node_values m
+        where m.run_id = wk.capture_run_id
+          and m.issuer_id = wk.issuer_id
+          and m.node_key = 'price_to_sales'
+          and m.availability_status in ('available', 'low_confidence')
+        order by m.period desc limit 1
+    ) ps_n on true
     left join lateral (
         select m.value from mart.metric_node_values m
         where m.run_id = wk.capture_run_id and m.issuer_id = wk.issuer_id and m.node_key = 'revenue'
@@ -214,7 +232,13 @@ left join (
     select wm.holding_row_id,
            wm.valuation_gap,
            case when wm.availability_status = 'available' then 'available' else 'unavailable' end as availability,
-           coalesce(mnv.confidence, 0) as confidence,
+           case
+               when wm.current_price_to_gross_profit is not null
+                   then coalesce(mnv.confidence, mnv.pg_confidence)
+               when wm.valuation_gap is not null
+                   then coalesce(mnv.ps_confidence, nullif(mnv.confidence, 0))
+               else mnv.confidence
+           end as confidence,
            wm.availability_status,
            mnv.revenue,
            mnv.gross_profit,
@@ -278,6 +302,7 @@ def load_fund_vintages(connection: Connection[Any], *, run_id: str, cutoff: date
                 gross_profit=gross_profit,
                 employees=employees,
                 gppe=gppe,
+                valuation_basis=None if _valuation_basis is None else str(_valuation_basis),
             )
             for (
                 holding_name,

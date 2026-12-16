@@ -162,7 +162,11 @@ def judge(*, gppe: Row, quota: Row, server: Row, schema: Row) -> Judgement:
     return Judgement((gppe, quota, server, schema))
 
 
-HEAD_SQL = "select run_id, freshness, availability from mart.served_head where universe_id like %s order by advanced_at desc limit 1"
+HEAD_SQL = (
+    "select run_id, freshness, availability from mart.served_head "
+    "where factor_id = 'gross_profit_per_employee' and universe_id like %s "
+    "order by advanced_at desc limit 1"
+)
 GPPE_SQL = (
     "with per_issuer as ("
     "select distinct on (mnv.issuer_id) mnv.issuer_id, mnv.availability_status, mnv.value "

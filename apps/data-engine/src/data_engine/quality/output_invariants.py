@@ -228,9 +228,14 @@ _FUSION_CTES = """
         cross join lateral jsonb_array_elements_text(member->'observation_ids') sel(observation_id)
         where head.factor_id = 'gross_profit_per_employee'
           and head.run_id is not null
+    ), selected_obligations as (
+        select distinct uo.capture_obligation_id
+        from selected s
+        join staging.capture_observation_obligations uo on uo.observation_id = s.observation_id
     ), contested as (
         select uo.capture_obligation_id
-        from staging.capture_observation_obligations uo
+        from selected_obligations so
+        join staging.capture_observation_obligations uo on uo.capture_obligation_id = so.capture_obligation_id
         join staging.capture_normalized_observations o on o.observation_id = uo.observation_id
         group by uo.capture_obligation_id
         having count(distinct split_part(o.parser_version, ':', 1)) > 1

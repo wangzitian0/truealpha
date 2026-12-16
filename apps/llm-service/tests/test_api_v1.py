@@ -1115,6 +1115,33 @@ def test_load_wide_panel_maps_canonical_revenue_and_price_aliases() -> None:
     assert row["last_close"].node_key == "last_close"
 
 
+def test_load_wide_panel_pushes_universe_and_strategy_run_filters_into_sql() -> None:
+    from llm_service.services import _mart, panel_service
+
+    captured: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _RecordingCur:
+        def execute(self, sql: str, params: Any = None) -> None:
+            captured.append((sql, tuple(params or ())))
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            return []
+
+    _mart.load_wide_panel_from_cursor(
+        _RecordingCur(),
+        panel_service.WIDE_PANEL_INPUT_KEYS,
+        universe="nasdaq100",
+        strategy_run_id="strategy-run:42",
+    )
+    assert len(captured) == 1
+    sql, params = captured[0]
+    assert "h.universe_id like %s" in sql
+    assert "mart.strategy_run_capture b where b.strategy_run_id = %s" in sql
+    assert "distinct on" in sql
+    assert "nasdaq100%" in params
+    assert "strategy-run:42" in params
+
+
 def test_get_datahub_stats_llm_usage_queries_outcome_and_legacy_refusals(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

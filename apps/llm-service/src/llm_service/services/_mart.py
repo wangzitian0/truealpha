@@ -245,7 +245,13 @@ def load_entity_display_items_from_cursor(cur: Any) -> dict[str, EntityDisplayIt
     return out
 
 
-def load_wide_panel_from_cursor(cur: Any, node_keys: tuple[str, ...]) -> dict[str, dict[str, WidePanelCellDto]]:
+def load_wide_panel_from_cursor(
+    cur: Any,
+    node_keys: tuple[str, ...],
+    *,
+    universe: str | None = None,
+    strategy_run_id: str | None = None,
+) -> dict[str, dict[str, WidePanelCellDto]]:
     requested = set(node_keys)
     query_keys: list[str] = []
     seen_q: set[str] = set()
@@ -255,15 +261,39 @@ def load_wide_panel_from_cursor(cur: Any, node_keys: tuple[str, ...]) -> dict[st
                 seen_q.add(candidate)
                 query_keys.append(candidate)
 
+    params: list[Any] = [query_keys]
+    clean_universe = (universe or "").strip().lower()
+    head_clauses = ["h.run_id is not null", "sa.served_to = 'consumers'"]
+    if clean_universe and clean_universe != "all":
+        try:
+            universe_like = id_prefix_like(clean_universe)
+        except UnknownUniverse:
+            universe_like = f"{clean_universe}%"
+        head_clauses.insert(0, "h.universe_id like %s")
+        params.append(universe_like)
+    served_clause = (
+        "v.run_id in (select h.run_id from mart.served_head h "
+        "join mart.served_artifact sa on sa.artifact_key = h.artifact_key "
+        f"where {' and '.join(head_clauses)})"
+    )
+    run_scope_clause = ""
+    if strategy_run_id:
+        run_scope_clause = (
+            "\n        and v.run_id in (select b.capture_run_id "
+            "from mart.strategy_run_capture b where b.strategy_run_id = %s)"
+        )
+        params.append(strategy_run_id)
+
     sql = f"""
-      select coalesce(ei.legacy_id, v.issuer_id) as issuer_id,
+      select distinct on (coalesce(ei.legacy_id, v.issuer_id), v.node_key)
+             coalesce(ei.legacy_id, v.issuer_id) as issuer_id,
              v.node_key, v.period, v.value::text as value,
              v.confidence::text as confidence,
              coalesce(v.availability_status, 'unavailable') as availability_status
       from mart.metric_node_values v
       left join mart.entity_identity ei on ei.entity_id::text = v.issuer_id
-      where {served_run_predicate("v.run_id")}
-        and v.node_key = any(%s::text[])
+      where v.node_key = any(%s::text[])
+        and {served_clause}{run_scope_clause}
       order by coalesce(ei.legacy_id, v.issuer_id), v.node_key, v.period desc
     """
 
@@ -272,7 +302,7 @@ def load_wide_panel_from_cursor(cur: Any, node_keys: tuple[str, ...]) -> dict[st
         "price": "last_close",
     }
 
-    cur.execute(sql, (query_keys,))
+    cur.execute(sql, tuple(params))
     by_issuer: dict[str, dict[str, WidePanelCellDto]] = {}
     for row in cur.fetchall():
         iid = row.get("issuer_id")

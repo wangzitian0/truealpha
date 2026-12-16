@@ -139,7 +139,7 @@ class CardExportRequest(BaseModel):
     page: int | None = None
     title: str | None = None
     format: Literal["html", "json"] = "html"
-    persist: bool = True
+    persist: bool = False
 
 
 class CardExportResponse(BaseModel):

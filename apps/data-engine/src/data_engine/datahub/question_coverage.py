@@ -71,16 +71,20 @@ def declared_environment(connection: Connection[Any]) -> str:
     return str(row[0])
 
 
-#: The newest head of one universe prefix that has a capture status. The lateral subquery
-#: filters ops.capture_status on the head's run before its GROUP BY, so Postgres reads
-#: only that run's obligations by index. A plain join aggregates every run first: on
-#: staging that read 16k obligations, spilled to disk and took 128 ms per call (#1699).
+#: The newest head of one universe prefix in `mart.served_head`, resolved with its cutoff
+#: from `ops.capture_status` (falling back to `raw.capture_campaigns` when obligations are
+#: absent) so coverage reporting and `topt_baseline` read the exact same head (#1699, #2128).
 GOVERNED_HEAD_SQL = (
-    "select h.universe_id, h.target_run_id, cs.cutoff from mart.current_pointer_head h "
-    "cross join lateral (select min(s.cutoff) as cutoff from ops.capture_status s "
-    "where s.run_id = h.target_run_id having count(*) > 0) cs "
-    "where h.environment = (select environment from mart.environment_identity) "
-    "and h.factor_id = %s and h.universe_id like %s "
+    "select h.universe_id, coalesce(h.run_id, h.head_run_id), "
+    "coalesce(cs.cutoff, c.cutoff) as cutoff "
+    "from mart.served_head h "
+    "left join raw.capture_runs r on r.run_id = coalesce(h.run_id, h.head_run_id) "
+    "left join raw.capture_campaigns c on c.campaign_id = r.campaign_id "
+    "left join lateral (select min(s.cutoff) as cutoff from ops.capture_status s "
+    "where s.run_id = coalesce(h.run_id, h.head_run_id)) cs on true "
+    "where h.factor_id = %s and h.universe_id like %s "
+    "and coalesce(h.run_id, h.head_run_id) is not null "
+    "and coalesce(cs.cutoff, c.cutoff) is not null "
     "order by h.advanced_at desc limit 1"
 )
 

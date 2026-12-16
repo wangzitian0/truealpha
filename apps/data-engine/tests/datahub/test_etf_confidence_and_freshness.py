@@ -180,7 +180,10 @@ def test_fund_consolidation_filters_non_deciding_mnv_rows() -> None:
     assert "mnv.availability_status in ('available', 'low_confidence')" in normalized
     assert "mnv.value is not null" in normalized
     assert "mnv.period desc" in normalized
-    assert "coalesce(mnv.confidence, 0) as confidence" in normalized
+    assert "node_key = 'price_to_sales'" in normalized
+    assert "node_key = 'price_to_gross_profit'" in normalized
+    assert "coalesce(mnv.confidence, 0) as confidence" not in normalized
+    assert "coalesce(mnv.ps_confidence, nullif(mnv.confidence, 0))" in normalized
 
 
 def test_load_etf_subject_sql_ranks_canonical_uuid_above_legacy_series(monkeypatch: pytest.MonkeyPatch) -> None:

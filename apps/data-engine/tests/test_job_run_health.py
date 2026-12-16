@@ -187,6 +187,15 @@ def test_a_job_whose_last_three_runs_succeeded_is_recovered_and_green() -> None:
     assert judgement.red == ()
 
 
+def test_manual_recovery_runs_clear_sticky_failure_rate() -> None:
+    """Three consecutive successful manual recovery runs clear a sticky rate red (#2128)."""
+    failures = runs_of("market_data_refresh_pipeline", "fffff", scheduled=True, end=NOW - timedelta(hours=5))
+    recoveries = runs_of("market_data_refresh_pipeline", "sss", scheduled=False, end=NOW)
+    judgement = job_run_health.judge(newest_first(QUIET, failures, recoveries), now=NOW)
+
+    assert judgement.red == ()
+
+
 def test_the_bound_is_the_rate_of_the_other_jobs() -> None:
     """The same 3 of 8 is green when the other jobs fail as often: the bound moves with the data."""
     noisy = runs_of("noisy", "sf" * 20, scheduled=False, end=NOW - timedelta(hours=1))
@@ -292,19 +301,26 @@ def run_check(url: str, monkeypatch: pytest.MonkeyPatch, tick: datetime = TICK) 
 def test_this_morning_on_staging_is_red_for_active_failing_job_and_ignores_retired_jobs(
     run_storage_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Active `output_invariants_check` stays red (15/22 failures), while retired `runtime_shape_check`
-    and `release_fetch_proof` absent from live Dagster definitions do not poison `job_run_health`."""
+    """Active `output_invariants_check` is red before manual recovery runs, clears once 3+ successes land (#2128),
+    and retired `runtime_shape_check` / `release_fetch_proof` absent from live Dagster definitions do not poison it."""
     load_runs(run_storage_url, fixture_rows())
 
-    verdict = run_check(run_storage_url, monkeypatch)
+    pre_recovery_tick = datetime(2026, 10, 20, 11, 35, tzinfo=UTC)
+    pre_recovery = run_check(run_storage_url, monkeypatch, tick=pre_recovery_tick)
+    assert pre_recovery["ok"] is False
+    assert pre_recovery["ran_at"] == pre_recovery_tick
+    assert [name for name in pre_recovery["output"]["red"]] == ["output_invariants_check"]
+    assert pre_recovery["summary"].startswith(
+        "failed: output_invariants_check (last 5 scheduled runs failed, 15 of 17 runs failed"
+    )
+    assert "runtime_shape_check" not in pre_recovery["summary"]
+    assert "topt_live_pipeline" not in pre_recovery["summary"]
+    assert "head_reports_pipeline" not in pre_recovery["summary"]
 
-    assert verdict["ok"] is False
-    assert verdict["ran_at"] == TICK
-    assert [name for name in verdict["output"]["red"]] == ["output_invariants_check"]
-    assert verdict["summary"].startswith("failed: output_invariants_check (15 of 22 runs failed")
-    assert "runtime_shape_check" not in verdict["summary"]
-    assert "topt_live_pipeline" not in verdict["summary"]
-    assert "head_reports_pipeline" not in verdict["summary"]
+    post_recovery = run_check(run_storage_url, monkeypatch, tick=TICK)
+    assert post_recovery["ok"] is True
+    assert post_recovery["ran_at"] == TICK
+    assert post_recovery["output"]["red"] == []
 
 
 def test_retired_jobs_outside_active_jobs_are_excluded_while_active_failures_stay_red() -> None:

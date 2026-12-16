@@ -681,8 +681,10 @@ def test_reports_current_for_head_requires_both_coverage_and_confidence_reports(
 
 
 def test_head_reports_sensor_retriggers_when_compiler_version_changes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """When the head run_id has not moved but stored report rules are stale, the sensor launches a refresh (#1747)."""
+    """When the head run_id has not moved but stored report rules are stale, the sensor launches a refresh (#1747)
+    and only advances the cursor once mart.question_coverage_report holds a current row (#2128)."""
     import json
+    from types import SimpleNamespace
 
     import dagster as dg
     from data_engine.datahub import question_coverage as qc
@@ -709,17 +711,36 @@ def test_head_reports_sensor_retriggers_when_compiler_version_changes(monkeypatc
     assert len(emitted) == 1 and isinstance(emitted[0], dg.RunRequest)
     expected_target = f"{head.run_id}:{qc.REPORT_RULES_TAG}"
     assert emitted[0].run_key == f"head:universe-list:sp500:{expected_target}"
+    # Cursor must NOT advance until mart.question_coverage_report actually holds a current row.
+    assert json.loads(ctx.cursor or "{}")["universe-list:sp500"] == head.run_id
+
+    # If a run is currently in flight, do not launch a duplicate simultaneous run.
+    active_run = SimpleNamespace(
+        is_finished=False,
+        tags={"dagster/run_key": f"head:universe-list:sp500:{expected_target}"},
+    )
+    ctx._instance = SimpleNamespace(get_runs=lambda **_k: [active_run])  # type: ignore[attr-defined]
+    emitted_in_flight = list(standards.head_reports_sensor(ctx))
+    assert len(emitted_in_flight) == 1 and isinstance(emitted_in_flight[0], dg.SkipReason)
+
+    # Once that run fails/finishes without persisting the report, sensor retries with a new run_key.
+    failed_run = SimpleNamespace(
+        is_finished=True,
+        tags={"dagster/run_key": f"head:universe-list:sp500:{expected_target}"},
+    )
+    ctx._instance = SimpleNamespace(get_runs=lambda **_k: [failed_run])  # type: ignore[attr-defined]
+    emitted_retry = list(standards.head_reports_sensor(ctx))
+    assert len(emitted_retry) == 1 and isinstance(emitted_retry[0], dg.RunRequest)
+    assert emitted_retry[0].run_key == f"head:universe-list:sp500:{expected_target}:retry-1"
+
+    # Once report rules are current, cursor advances and subsequent ticks skip.
+    stale["current"] = True
+    emitted_current = list(standards.head_reports_sensor(ctx))
+    assert len(emitted_current) == 1 and isinstance(emitted_current[0], dg.SkipReason)
     assert json.loads(ctx.cursor or "{}")["universe-list:sp500"] == expected_target
 
-    # Second tick with matching cursor skips without launching again.
     emitted_again = list(standards.head_reports_sensor(ctx))
     assert len(emitted_again) == 1 and isinstance(emitted_again[0], dg.SkipReason)
-
-    # Fresh cursor against already-current report rules skips without launching.
-    stale["current"] = True
-    fresh_ctx = dg.build_sensor_context()
-    emitted_current = list(standards.head_reports_sensor(fresh_ctx))
-    assert len(emitted_current) == 1 and isinstance(emitted_current[0], dg.SkipReason)
 
 
 def test_gppe_cells_and_classify_question_honor_persisted_not_applicable_status() -> None:
