@@ -103,6 +103,7 @@ def run_research_card_materialization_op(
         else nullcontext(None)
     )
     total_counts: dict[str, int] = {"written": 0, "model_glm": 0, "failed": 0, "skipped_existing": 0}
+    capacity_limited = 0
     resolved_runs: list[str] = []
     seen_runs: set[str] = set()
     fallback_cards = 0
@@ -134,6 +135,7 @@ def run_research_card_materialization_op(
                 connection.commit()
                 for key in total_counts:
                     total_counts[key] += int(counts.get(key, 0))
+                capacity_limited += int(counts.get("capacity_limited", 0))
             if not resolved_runs:
                 if outcome is not None:
                     outcome.pending = True
@@ -144,18 +146,24 @@ def run_research_card_materialization_op(
                 m = total_counts["model_glm"]
                 s = total_counts["skipped_existing"]
                 f = total_counts["failed"]
-                attempted = w + f
+                total = w + s + f
                 fallback_note = f", legacy_fallback={fallback_cards}" if fallback_cards > 0 else ""
                 run_label = resolved_runs[0] if len(resolved_runs) == 1 else f"{len(resolved_runs)} heads"
-                if f > 0 and w == 0:
-                    outcome.failed = True
+                if f == 0 and capacity_limited > 0:
+                    outcome.pending = True
                     outcome.summary = (
-                        f"written=0, model_glm={m}, skipped={s}, failed={f}{fallback_note} for {run_label}"
+                        f"pending: capacity-limited={capacity_limited}, written={w}, model_glm={m}, "
+                        f"skipped={s}{fallback_note}"
                     )
-                elif attempted > 0 and (f / attempted) > XHS_CARD_FAILURE_RATE_CEILING:
+                elif f > 0 and (w + s) == 0:
                     outcome.failed = True
                     outcome.summary = (
-                        f"failure rate {f}/{attempted} ({f * 100.0 / attempted:.1f}% > "
+                        f"written={w}, model_glm={m}, skipped={s}, failed={f}{fallback_note} for {run_label}"
+                    )
+                elif total > 0 and (f / total) > XHS_CARD_FAILURE_RATE_CEILING:
+                    outcome.failed = True
+                    outcome.summary = (
+                        f"failure rate {f}/{total} ({f * 100.0 / total:.1f}% > "
                         f"{XHS_CARD_FAILURE_RATE_CEILING * 100.0:.1f}%), written={w}, model_glm={m}, "
                         f"skipped={s}{fallback_note}"
                     )

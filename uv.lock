@@ -1004,8 +1004,8 @@ wheels = [
 
 [[package]]
 name = "infra2-sdk"
-version = "4.16.5"
-source = { url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.5/infra2_sdk-4.16.5-py3-none-any.whl" }
+version = "4.16.8"
+source = { url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.8/infra2_sdk-4.16.8-py3-none-any.whl" }
 dependencies = [
     { name = "opentelemetry-api" },
     { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
@@ -1013,7 +1013,7 @@ dependencies = [
     { name = "pyyaml" },
 ]
 wheels = [
-    { url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.5/infra2_sdk-4.16.5-py3-none-any.whl", hash = "sha256:c1827cb02e9bd23c4e717f4628966e5490115583a3061c4ef70fee37d765baa2" },
+    { url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.8/infra2_sdk-4.16.8-py3-none-any.whl", hash = "sha256:f3e9ee45f44bee311fc15fe9f0594dfbb8f5c689cf7f706306dab0f4db823d29" },
 ]
 
 [package.optional-dependencies]
@@ -3463,9 +3463,9 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.27.0" },
-    { name = "infra2-sdk", extras = ["fastapi"], marker = "extra == 'fastapi'", url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.5/infra2_sdk-4.16.5-py3-none-any.whl" },
-    { name = "infra2-sdk", extras = ["http", "telemetry", "postgres", "s3"], url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.5/infra2_sdk-4.16.5-py3-none-any.whl" },
-    { name = "infra2-sdk", extras = ["llm"], marker = "extra == 'llm'", url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.5/infra2_sdk-4.16.5-py3-none-any.whl" },
+    { name = "infra2-sdk", extras = ["fastapi"], marker = "extra == 'fastapi'", url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.8/infra2_sdk-4.16.8-py3-none-any.whl" },
+    { name = "infra2-sdk", extras = ["http", "telemetry", "postgres", "s3"], url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.8/infra2_sdk-4.16.8-py3-none-any.whl" },
+    { name = "infra2-sdk", extras = ["llm"], marker = "extra == 'llm'", url = "https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.8/infra2_sdk-4.16.8-py3-none-any.whl" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2.0" },
     { name = "pydantic-settings", specifier = ">=2.2.0" },
     { name = "truealpha-contracts", editable = "common/contracts" },

@@ -4,6 +4,7 @@
  */
 
 import { renderToStaticMarkup } from "react-dom/server";
+import type { components } from "../src/client/openapi.generated";
 
 const bunTestModuleId = "bun:test";
 const { mock } = (await import(bunTestModuleId)) as {
@@ -57,7 +58,7 @@ const ISSUER_ID = "issuer:cik:0000320193";
 __setApiFetch(async (input) => {
   const url = String(input);
   if (url.includes("/api/v1/admin/ops")) {
-    const payload =
+    const payload: components["schemas"]["OpsOverviewResponse"] =
       mode === "empty"
         ? { runs: [], app_git_sha: "deadbeef1234", dependencies: [], served_heads: [], nightly_verdicts: [] }
         : {
@@ -95,7 +96,7 @@ __setApiFetch(async (input) => {
     return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
   }
   if (url.includes("/api/v1/admin/datahub")) {
-    const payload =
+    const payload: components["schemas"]["DatahubStatsResponse"] =
       mode === "empty"
         ? { sources: [], capture_runs: [], validation: [], capacity: [], traffic: [], recent_calls: [], ledger_coverage: [], question_coverage: [], confidence: [], oracle_outcomes: [] }
         : {

@@ -402,13 +402,13 @@
     "description": "Declared nightly checks and scheduled per-universe checks (#876, #1521, #1522).",
     "checks": {
       "market_data_freshness": {"cadence_hours": 72, "job": "market_data_refresh_pipeline", "kind": "critical"},
-      "model_key_health": {"cadence_hours": 24, "job": "model_key_health", "kind": "fact"},
+      "model_key_health": {"cadence_hours": 24, "job": "model_key_health", "kind": "critical"},
       "output_invariants": {"cadence_hours": 24, "job": "output_invariants_check", "kind": "critical"},
       "job_run_health": {"cadence_hours": 24, "job": "job_run_health_check", "kind": "critical"},
       "topt_baseline": {"cadence_hours": 24, "job": "topt_baseline_check", "kind": "critical"},
       "report_surface_proof": {"cadence_hours": 24, "job": "output_invariants_check", "kind": "critical"},
-      "research_cards": {"cadence_hours": 24, "job": "research_card_materialization_pipeline", "kind": "fact"},
-      "nightly_backtest": {"cadence_hours": 72, "job": "nightly_backtest_pipeline", "kind": "fact"},
+      "research_cards": {"cadence_hours": 24, "job": "research_card_materialization_pipeline", "kind": "critical"},
+      "nightly_backtest": {"cadence_hours": 72, "job": "nightly_backtest_pipeline", "kind": "critical"},
       "macro_freshness": {"cadence_hours": 24, "job": "macro_data_refresh_pipeline", "kind": "critical"},
       "llm_semantic_audit": {"cadence_hours": 24, "job": "output_invariants_check", "kind": "fact"}
     },

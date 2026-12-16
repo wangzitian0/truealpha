@@ -373,6 +373,33 @@ def test_cards_lane_records_research_cards_verdict_and_schedule(monkeypatch: Any
     cards.run_research_card_materialization_op(ctx, full_cfg)
     assert recorded[0][1] is True
 
+    # 4b. skipped_existing is included in total denominator (w=0, s=19, f=1 => 1/20 = 5% <= 10% -> green)
+    recorded.clear()
+    monkeypatch.setattr(
+        cards,
+        "materialize_head_research_cards",
+        lambda *_a, **_k: {"written": 0, "model_glm": 0, "failed": 1, "skipped_existing": 19},
+    )
+    cards.run_research_card_materialization_op(ctx, full_cfg)
+    assert recorded[0][1] is True
+
+    # 4c. pure 1302 / 429 capacity limits record pending (ok=None) instead of red
+    recorded.clear()
+    monkeypatch.setattr(
+        cards,
+        "materialize_head_research_cards",
+        lambda *_a, **_k: {
+            "written": 0,
+            "model_glm": 0,
+            "failed": 0,
+            "skipped_existing": 0,
+            "capacity_limited": 3,
+        },
+    )
+    cards.run_research_card_materialization_op(ctx, full_cfg)
+    assert recorded[0][0] == "research_cards" and recorded[0][1] is None
+    assert "capacity-limited=3" in recorded[0][2]
+
     # 5. Single-card manual trigger does NOT overwrite nightly research_cards verdict
     recorded.clear()
     monkeypatch.setattr(

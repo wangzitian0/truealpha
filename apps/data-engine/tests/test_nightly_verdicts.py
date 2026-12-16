@@ -1038,6 +1038,27 @@ def test_a_working_key_is_a_green_verdict_through_the_deployed_job(monkeypatch, 
     assert [(row["check"], row["ok"]) for row in written] == [("model_key_health", True)]
 
 
+def test_transient_429_and_1302_capacity_errors_record_pending_verdict(monkeypatch, written, call_ledger) -> None:
+    """Transient 429 / 1302 / ModelCapacityRefused record ok=None (pending), while 401/403 stay red."""
+    assert model_key_health.classify(llm.ModelHTTPError(429, "limit", "1302")).ok is None
+    assert model_key_health.classify(llm.ModelHTTPError(400, "busy", "1302")).ok is None
+    assert model_key_health.classify(llm.ModelCapacityRefused("slot busy", transient=True)).ok is None
+    assert model_key_health.classify(llm.ModelCapacityRefused("misconfigured", transient=False)).ok is False
+
+    monkeypatch.setattr(
+        model_key_health,
+        "probe",
+        lambda: model_key_health.classify(llm.ModelHTTPError(429, "rate limit", "1302")),
+    )
+    result = quality.model_key_health_job.execute_in_process(tags={nightly_verdicts.TICK_TAG: TICK})
+    assert result.success
+    assert len(written) == 1
+    assert written[0]["check"] == "model_key_health"
+    assert written[0]["ok"] is None
+    assert "capacity-limited" in written[0]["summary"]
+    assert "provider code 1302" in written[0]["summary"]
+
+
 def test_the_probe_is_scheduled_daily_before_the_watchdog_reads_it() -> None:
     """The scheduled audit reads the verdicts at 07:00 UTC."""
     report_hour = 7

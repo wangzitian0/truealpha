@@ -179,17 +179,15 @@ def test_cf3_rest_and_mcp_share_typed_response_models() -> None:
         assert openapi_props == pydantic_fields, f"{op_id} OpenAPI properties diverged from {schema_name}"
 
 
-def test_cf3_entity_route_is_single_segment_and_materialize_route_is_removed() -> None:
-    """Multi-segment entity paths and retired /library/cards/materialize must return 404."""
+def test_cf3_entity_route_is_single_segment() -> None:
+    """Multi-segment entity paths must return 404."""
     admin = PrincipalRecord(principal_id="p:adm", tenant_id="t:1", principal_kind="administrator")
     app.dependency_overrides[_deps.require_principal] = lambda: admin
     app.dependency_overrides[_deps.require_admin] = lambda: admin
     try:
         client = TestClient(app)
         nested = client.get("/api/v1/entities/foo/bar/baz")
-        retired = client.post("/api/v1/library/cards/materialize", json={"card_kind": "company", "subject_key": "NVDA"})
     finally:
         app.dependency_overrides.clear()
 
     assert nested.status_code == 404, f"Greedy :path route caught multi-segment path: {nested.status_code}"
-    assert retired.status_code == 404, f"Retired /cards/materialize still mounted: {retired.status_code}"

@@ -68,4 +68,5 @@ markers = [
     "deps: Class 2 real external dependency test (Postgres, S3, migrations, roles)",
     "smoke: Class 2 live runtime, HTTP, MCP, or container smoke test",
     "contract: Class 2 schema, OpenAPI, environment, or serialization contract test",
+    "s3: Class 2 live S3/RustFS object storage test",
 ]

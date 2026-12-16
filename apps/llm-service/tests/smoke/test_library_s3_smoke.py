@@ -22,7 +22,7 @@ from ._smoke_support import (
     smoke_app_service_db,
 )
 
-pytestmark = [pytest.mark.deps, pytest.mark.smoke]
+pytestmark = [pytest.mark.deps, pytest.mark.smoke, pytest.mark.s3]
 
 
 def _ensure_smoke_s3_bucket() -> Any:

@@ -20,15 +20,6 @@ on:
         default: true
 
 
-env:
-  S3_CORE_TEST_FILES: >-
-    common/runtime/tests/test_runtime.py
-    apps/llm-service/tests/smoke/test_api_and_mcp_real_db_smoke.py
-    apps/llm-service/tests/smoke/test_library_s3_smoke.py
-    apps/llm-service/tests/test_boot.py
-  S3_DATA_ENGINE_TEST_FILES: >-
-    apps/data-engine/tests/test_raw_store.py
-
 jobs:
   gates:
     runs-on: ubuntu-latest
@@ -80,24 +71,13 @@ jobs:
       - name: Run S3 tests
         run: |
           set -euo pipefail
-          S3_LIST="$S3_CORE_TEST_FILES"
+          ROOTS=("common/contracts/tests" "common/factors/tests" "common/runtime/tests" "apps/llm-service/tests")
           if [ "${{ inputs.data_engine_required }}" = "true" ]; then
-            S3_LIST="$S3_LIST $S3_DATA_ENGINE_TEST_FILES"
+            ROOTS+=("apps/data-engine/tests")
           fi
-          read -r -a FILES <<< "$S3_LIST"
-          if [ "${#FILES[@]}" -eq 0 ]; then
-            echo "::error::test-s3 selected no files — refusing to run bare pytest"
-            exit 1
-          fi
-          for f in "${FILES[@]}"; do
-            if [ ! -f "$f" ]; then
-              echo "::error::declared S3 test file does not exist: $f"
-              exit 1
-            fi
-          done
-          echo "test-s3: ${#FILES[@]} files"
-          # #1412 L1: through the make target; FILES is the explicit S3 set.
-          PYTEST_ADDOPTS="--durations=0 --durations-min=0" make test-python FILES="${FILES[*]}"
+          echo "test-s3: collecting -m s3 across ${ROOTS[*]}"
+          # #1412 L1: through the make target; `-m s3` discovers every S3-marked test automatically.
+          PYTEST_ADDOPTS="-m s3 --durations=0 --durations-min=0" make test-python FILES="${ROOTS[*]}"
         env:
           ENVIRONMENT: ci
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/truealpha
@@ -152,19 +132,29 @@ jobs:
           # Command substitution, NOT `mapfile < <(...)`: a process substitution's exit status
           # is invisible to `set -e` and pipefail. The count check is the second guard against bare pytest.
           FILE_LIST=$(python3 -c '
-          import json, os, pathlib
+          import json, os, pathlib, subprocess, sys
           idx, tot = ${{ strategy.job-index }}, ${{ strategy.job-total }}
           durations = json.loads(pathlib.Path("common/runtime/data/python-test-durations.json").read_text(encoding="utf-8"))
           roots = ["common/contracts/tests", "common/factors/tests", "common/runtime/tests", "apps/llm-service/tests"]
           if os.environ.get("DATA_ENGINE_REQUIRED", "").lower() == "true":
               roots.append("apps/data-engine/tests")
-          s3_files = {pathlib.Path(p) for p in (os.environ.get("S3_CORE_TEST_FILES", "") + " " + os.environ.get("S3_DATA_ENGINE_TEST_FILES", "")).split()}
+          collected = subprocess.run(
+              [".venv/bin/pytest", "--collect-only", "-q", "-m", "not s3", *roots],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          if collected.returncode not in (0, 5):
+              sys.stderr.write(collected.stdout + collected.stderr)
+              sys.exit(collected.returncode)
+          non_s3_files = {
+              pathlib.Path(line.split("::", 1)[0])
+              for line in collected.stdout.splitlines()
+              if "::" in line and not line.startswith("=")
+          }
           def weight(p):
               return max(0.25, float(durations.get(str(p), os.path.getsize(p) / 1000.0)))
-          files = sorted(
-              {p for r in roots for pat in ("test_*.py", "*_test.py") for p in pathlib.Path(r).rglob(pat)} - s3_files,
-              key=lambda p: (-weight(p), str(p)),
-          )
+          files = sorted(non_s3_files, key=lambda p: (-weight(p), str(p)))
           buckets = [[] for _ in range(tot)]
           loads = [0.0] * tot
           for p in files:
@@ -180,7 +170,7 @@ jobs:
           fi
           echo "shard ${{ matrix.shard }}: ${#FILES[@]} files"
           # #1412 L1: through the make target; FILES is this shard.
-          PYTEST_ADDOPTS="--durations=0 --durations-min=0" make test-python FILES="${FILES[*]}"
+          PYTEST_ADDOPTS='-m "not s3" --durations=0 --durations-min=0' make test-python FILES="${FILES[*]}"
         env:
           ENVIRONMENT: ci
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/truealpha

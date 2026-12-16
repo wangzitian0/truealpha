@@ -205,21 +205,31 @@ def _served_pointers(cursor: Any, contract: Any) -> list[dict[str, Any]] | str:
     return out
 
 
+def _verdict_spec(contract: Any, check: str) -> Any:
+    prefix, at, _ = check.partition("@")
+    nv = contract.nightly_verdicts
+    return nv.per_universe.get(prefix) if at else nv.checks.get(prefix)
+
+
 def _nightly_verdicts(cursor: Any, contract: Any) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for row in cursor.fetchall():
         check, ran_at, ok, summary = (
             (row["check_name"], row["ran_at"], row["ok"], row["summary"]) if isinstance(row, dict) else row
         )
-        if contract.expects_verdict(str(check), settings.environment):
-            out.append(
-                {
-                    "check": str(check),
-                    "ran_at": ran_at.isoformat(),
-                    "ok": None if ok is None else bool(ok),
-                    "summary": str(summary),
-                }
-            )
+        check_name = str(check)
+        if contract.expects_verdict(check_name, settings.environment):
+            spec = _verdict_spec(contract, check_name)
+            entry: dict[str, Any] = {
+                "check": check_name,
+                "ran_at": ran_at.isoformat(),
+                "ok": None if ok is None else bool(ok),
+                "summary": str(summary),
+            }
+            if spec is not None:
+                entry["kind"] = spec.kind
+                entry["max_age_hours"] = spec.cadence_hours * 2
+            out.append(entry)
     return out
 
 

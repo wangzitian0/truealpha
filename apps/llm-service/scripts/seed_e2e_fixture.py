@@ -7,13 +7,25 @@ import json
 import os
 import secrets
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import bcrypt
 import psycopg
 from infra2_sdk.storage import Postgres
 from truealpha_contracts.environment_contract import load_environment_contract
+from truealpha_contracts.execution import AvailabilityStatus
 from truealpha_contracts.universes import universes_with_role
+from truealpha_runtime.research_cards import (
+    XHS_CARD_HEIGHT_PX,
+    XHS_CARD_WIDTH_PX,
+    CardKind,
+    CardSubject,
+    ClaimClass,
+    ResearchCard,
+    render_card_json,
+    verify_card_html,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CANON_PATH = REPO_ROOT / "common/contracts/tests/fixtures/strategy_run_parity.json"
@@ -152,7 +164,13 @@ def _seed_observation(
     return observation_id
 
 
-def _ensure_e2e_governed_head(conn: psycopg.Connection, capture_run_id: str) -> None:
+def _ensure_e2e_governed_head(
+    conn: psycopg.Connection,
+    capture_run_id: str,
+    *,
+    universe_id: str = "universe:topt-us-2026-03-31",
+    universe_version: str = "2026-03-31",
+) -> None:
     env_row = conn.execute("select environment from mart.environment_identity").fetchone()
     env_name = str(env_row[0]) if env_row else "production"
     camp_id = f"capture-campaign:{_sha(f'e2e-campaign:{capture_run_id}')}"
@@ -168,9 +186,9 @@ def _ensure_e2e_governed_head(conn: psycopg.Connection, capture_run_id: str) -> 
             json.dumps(
                 [
                     {
-                        "universe_id": "universe:topt-us-2026-03-31",
-                        "universe_version": "2026-03-31",
-                        "content_sha256": _sha("e2e-u"),
+                        "universe_id": universe_id,
+                        "universe_version": universe_version,
+                        "content_sha256": _sha(f"e2e-u:{universe_id}"),
                     }
                 ]
             ),
@@ -194,21 +212,23 @@ def _ensure_e2e_governed_head(conn: psycopg.Connection, capture_run_id: str) -> 
     )
     existing_ptr = conn.execute(
         "select 1 from mart.current_pointer where environment = (select environment from mart.environment_identity) "
-        "and universe_id = 'universe:topt-us-2026-03-31' and factor_id = 'gross_profit_per_employee' and target_run_id = %s limit 1",
-        (capture_run_id,),
+        "and universe_id = %s and factor_id = 'gross_profit_per_employee' and target_run_id = %s limit 1",
+        (universe_id, capture_run_id),
     ).fetchone()
     if existing_ptr:
         return
     next_seq_row = conn.execute(
         "select coalesce(max(sequence), -1) + 1 from mart.current_pointer "
         "where environment = (select environment from mart.environment_identity) "
-        "and universe_id = 'universe:topt-us-2026-03-31' and universe_version = '2026-03-31' and factor_id = 'gross_profit_per_employee'"
+        "and universe_id = %s and universe_version = %s and factor_id = 'gross_profit_per_employee'",
+        (universe_id, universe_version),
     ).fetchone()
     next_seq = int(next_seq_row[0]) if next_seq_row else 0
     prev_row = conn.execute(
         "select target_run_id from mart.current_pointer_head "
         "where environment = (select environment from mart.environment_identity) "
-        "and universe_id = 'universe:topt-us-2026-03-31' and universe_version = '2026-03-31' and factor_id = 'gross_profit_per_employee'"
+        "and universe_id = %s and universe_version = %s and factor_id = 'gross_profit_per_employee'",
+        (universe_id, universe_version),
     ).fetchone()
     prev_run_id = str(prev_row[0]) if prev_row and next_seq > 0 else None
     if next_seq > 0 and prev_run_id == capture_run_id:
@@ -217,9 +237,9 @@ def _ensure_e2e_governed_head(conn: psycopg.Connection, capture_run_id: str) -> 
     conn.execute(
         "insert into mart.current_pointer (pointer_id, content_sha256, environment, universe_id, "
         "universe_version, factor_id, target_run_id, sequence, previous_run_id, advanced_at) "
-        "values (%s, %s, (select environment from mart.environment_identity), 'universe:topt-us-2026-03-31', "
-        "'2026-03-31', 'gross_profit_per_employee', %s, %s, %s, now()) on conflict (pointer_id) do nothing",
-        (f"current-pointer:{ptr_sha}", ptr_sha, capture_run_id, next_seq, prev_run_id),
+        "values (%s, %s, (select environment from mart.environment_identity), %s, "
+        "%s, 'gross_profit_per_employee', %s, %s, %s, now()) on conflict (pointer_id) do nothing",
+        (f"current-pointer:{ptr_sha}", ptr_sha, universe_id, universe_version, capture_run_id, next_seq, prev_run_id),
     )
 
 
@@ -374,6 +394,234 @@ def _seed_trace_lineage(
     return capture_run_id
 
 
+def _seed_rich_e2e_surfaces(
+    conn: psycopg.Connection,
+    *,
+    module_run_id: str,
+    definition_sha256: str,
+    strategy_version: str,
+) -> None:
+    # 1. mart.backtest_runs + valuations + trades
+    bt_run_id = f"backtest-run:{_sha('e2e-backtest:v1')}"
+    conn.execute(
+        "insert into mart.backtest_runs (run_id, strategy_key, strategy_version, universe_id, start_date, end_date, status, "
+        "cagr_monthly, sharpe_daily, max_dd_daily, vol_daily, turnover_monthly, calmar_daily, metrics_payload, executed_at, "
+        "definition_content_sha256, price_basis, claim_ceiling, benchmark_rule, benchmark_cagr, benchmark_max_dd) "
+        "values (%s, 'large_model_value_v0', %s, 'universe:topt-us-2026-03-31', '2026-01-01', '2026-03-31', 'succeeded', "
+        "0.1450, 1.2500, -0.0820, 0.1150, 0.2200, 1.7683, '{}'::jsonb, '2026-04-01T00:00:00Z', "
+        "%s, 'adjusted_close', 'preview', 'equal_weight_universe', 0.0950, -0.1050) on conflict (run_id) do nothing",
+        (bt_run_id, strategy_version, definition_sha256),
+    )
+    for res, vdate, nav, dd, bnav in (
+        ("1M", "2026-01-31", "1.0200", "-0.0100", "1.0100"),
+        ("1M", "2026-02-28", "1.0500", "-0.0300", "1.0250"),
+        ("1M", "2026-03-31", "1.0950", "0.0000", "1.0450"),
+        ("1D", "2026-01-02", "1.0000", "0.0000", "1.0000"),
+        ("1D", "2026-02-13", "1.0320", "-0.0420", "1.0180"),
+        ("1D", "2026-03-31", "1.0950", "0.0000", "1.0450"),
+    ):
+        conn.execute(
+            "insert into mart.backtest_valuations (run_id, resolution, valuation_date, cum_nav, drawdown, gross_exposure, cash_weight, benchmark_cum_nav) "
+            "values (%s, %s, %s, %s, %s, 0.9500, 0.0500, %s) on conflict (run_id, resolution, valuation_date) do nothing",
+            (bt_run_id, res, vdate, nav, dd, bnav),
+        )
+    if not conn.execute("select 1 from mart.backtest_trades where run_id = %s limit 1", (bt_run_id,)).fetchone():
+        conn.execute(
+            "insert into mart.backtest_trades (run_id, trade_date, symbol, side, shares, execution_price, trade_value, weight_before, weight_after, fee_paid) "
+            "values (%s, '2026-01-02', 'ADM', 'BUY', 100, 55.00, 5500.00, 0.0000, 0.2500, 1.50), "
+            "(%s, '2026-01-02', 'DDOG', 'BUY', 50, 120.00, 6000.00, 0.0000, 0.2500, 1.50)",
+            (bt_run_id, bt_run_id),
+        )
+
+    # 2. fund_holdings + QQQ governed head
+    qqq_run_id = f"capture-run:{_sha('e2e-qqq-capture:v1')}"
+    _ensure_e2e_governed_head(conn, qqq_run_id, universe_id="universe:qqq-us-2026-03-31", universe_version="2026-03-31")
+    fund_uuid = "22222222-2222-5222-8222-222222222201"
+    conn.execute(
+        "insert into staging.entities (entity_id, kind, mint_rule, minted_by, birth_scheme, birth_value) "
+        "values (%s, 'fund', 'uuidv5:v1', 'e2e-seed', 'legacy-id', 'etf:qqq') on conflict (entity_id) do nothing",
+        (fund_uuid,),
+    )
+    conn.execute(
+        "insert into staging.entity_aliases (entity_id, scheme, value, valid_from, transaction_time, source, raw_ref, method, confidence, mapping_version) "
+        "values (%s, 'name', 'Invesco QQQ Trust', '2026-01-01', '2026-01-01T00:00:00Z', 'e2e-seed', 'e2e-seed', 'asserted', 1, 'e2e-seed:v1'), "
+        "(%s, 'legacy-id', 'etf:qqq', '2026-01-01', '2026-01-01T00:00:00Z', 'e2e-seed', 'e2e-seed', 'asserted', 1, 'e2e-seed:v1'), "
+        "(%s, 'ticker', 'QQQ', '2026-01-01', '2026-01-01T00:00:00Z', 'e2e-seed', 'e2e-seed', 'asserted', 1, 'e2e-seed:v1') on conflict do nothing",
+        (fund_uuid, fund_uuid, fund_uuid),
+    )
+    if not conn.execute(
+        "select 1 from staging.fund_holding_facts where fund_id = %s::uuid limit 1", (fund_uuid,)
+    ).fetchone():
+        adm_uuid = PREVIEW_ISSUERS["issuer:adm"][0]
+        ddog_uuid = PREVIEW_ISSUERS["issuer:ddog"][0]
+        conn.execute(
+            "insert into staging.fund_holding_facts (fund_id, holding_id, holding_name, report_period, transaction_time, recorded_at, cusip, isin, balance, value_usd, percent_of_net_assets, confidence, raw_ref) "
+            "values (%s::uuid, %s::uuid, 'Archer-Daniels-Midland', '2026-03-31', '2026-03-31T23:59:59Z', '2026-03-31T23:59:59Z', '039483102', 'US0394831020', 1000, 1250000, 12.50, 0.92, 'e2e-seed:nport:1'), "
+            "(%s::uuid, %s::uuid, 'Datadog Inc.', '2026-03-31', '2026-03-31T23:59:59Z', '2026-03-31T23:59:59Z', '23804L103', 'US23804L1035', 500, 850000, 8.50, 0.92, 'e2e-seed:nport:1')",
+            (fund_uuid, adm_uuid, fund_uuid, ddog_uuid),
+        )
+    conn.execute(
+        "insert into mart.fund_virtual_company (run_id, fund_id, fund_name, report_period, transaction_time, cutoff, "
+        "definition_version, definition_sha256, weighted_valuation_gap, total_weight_pct, resolved_weight_pct, valued_weight_pct, "
+        "lines, valued_lines, confidence, reason_codes, availability_status, source_evidence_status, valuation_basis) "
+        "values (%s, %s, 'Invesco QQQ Trust', '2026-03-31', '2026-03-31T23:59:59Z', %s, '1.0.0', %s, 0.12, 21.00, 21.00, 21.00, "
+        "2, 2, 0.90, %s, 'available', 'verified', 'price_to_gross_profit') on conflict (run_id, fund_id) do nothing",
+        (qqq_run_id, fund_uuid, PREVIEW_CUTOFF, _sha("e2e-fund-def:v1"), ["e2e_seed"]),
+    )
+
+    # 3. mart.issuer_theme_purity
+    partition_id = f"segment-partition:{_sha('e2e-theme-partition:v1')}"
+    theme_def_sha = _sha("e2e-theme-def:v1")
+    for key, cik in (("issuer:ddog", 1561550), ("issuer:shop", 1594805)):
+        conn.execute(
+            "insert into mart.issuer_theme_purity (run_id, issuer_id, cik, theme_id, theme, definition_version, definition_sha256, "
+            "cutoff, period_end, partition_id, theme_share, consolidated_revenue, in_theme_revenue, out_of_theme_revenue, "
+            "unclassified_revenue, partition_residual, segments, confidence, reason_codes, extractor, availability_status, "
+            "source_evidence_status) "
+            "values (%s, %s, %s, 'ai-infrastructure', 'AI Infrastructure', '1.0.0', %s, %s, '2025-12-31', %s, 0.7500, "
+            "100000000, 75000000, 25000000, 0, 0, 2, 0.88, %s, 'model:glm:v1', 'available', 'verified') "
+            "on conflict (run_id, issuer_id, theme_id) do nothing",
+            (
+                module_run_id,
+                PREVIEW_ISSUERS[key][0],
+                cik,
+                theme_def_sha,
+                PREVIEW_CUTOFF,
+                partition_id,
+                ["verified_segments"],
+            ),
+        )
+
+    # 4. mart.research_card_artifacts (validated via verify_card_html)
+    adm_uuid = PREVIEW_ISSUERS["issuer:adm"][0]
+    card_cutoff = datetime(2026, 3, 31, 23, 59, 59, tzinfo=UTC)
+    card = ResearchCard(
+        card_kind=CardKind.COMPANY,
+        title="ADM · Archer-Daniels-Midland",
+        cutoff_at=card_cutoff,
+        generated_from_report_id="report:e2e:adm",
+        research_risk_note="Research hypothesis only.",
+        source_attribution="TrueAlpha E2E",
+        subjects=(
+            CardSubject(
+                subject_id=adm_uuid,
+                display_name="ADM · Archer-Daniels-Midland",
+                ticker="ADM",
+                availability=AvailabilityStatus.AVAILABLE,
+                claim_class=ClaimClass.RESEARCH_HYPOTHESIS,
+                metrics=(),
+            ),
+        ),
+    )
+    card_html = (
+        f"<!DOCTYPE html><html><body style='width:{XHS_CARD_WIDTH_PX}px;height:{XHS_CARD_HEIGHT_PX}px'>"
+        "<h1>ADM · Archer-Daniels-Midland</h1>"
+        "<p>As of 2026-03-31: GPPE research summary for E2E verification.</p>"
+        "</body></html>"
+    )
+    ok, violations = verify_card_html(card, card_html)
+    if not ok:
+        raise RuntimeError(f"seed card failed verify_card_html: {violations}")
+    conn.execute(
+        "insert into mart.research_card_artifacts (run_id, card_id, card_kind, subject_key, convention, universe, "
+        "cutoff_at, card_json, html, render_mode, model, model_invocation_ref, prompt_sha256) "
+        "values (%s, %s, %s, %s, 'historical_cagr', 'topt', %s, %s::jsonb, %s, 'model_glm', 'glm-4.5', null, %s) "
+        "on conflict (run_id, card_kind, subject_key, convention, universe) do nothing",
+        (
+            module_run_id,
+            card.card_id,
+            card.card_kind.value,
+            adm_uuid,
+            card_cutoff,
+            render_card_json(card),
+            card_html,
+            _sha("e2e-card-prompt:v1"),
+        ),
+    )
+
+    # 5. ops.nightly_verdicts
+    if not conn.execute("select 1 from ops.nightly_verdicts where dagster_run_id = 'e2e-seed-1' limit 1").fetchone():
+        for check_name in (
+            "output_invariants",
+            "model_key_health",
+            "research_cards",
+            "nightly_backtest",
+            "question_coverage@topt",
+        ):
+            conn.execute(
+                "insert into ops.nightly_verdicts (check_name, ran_at, ok, summary, dagster_run_id) "
+                "values (%s, now(), true, 'e2e seeded', 'e2e-seed-1')",
+                (check_name,),
+            )
+
+    # 6. DataHub stats (ingestion_health_log, output_invariant_results, api_call_ledger, question_coverage, confidence)
+    if not conn.execute("select 1 from staging.ingestion_health_log where note = 'e2e seed' limit 1").fetchone():
+        conn.execute(
+            "insert into staging.ingestion_health_log (source, metric, value, note) values ('sec', 'e2e_backfill_lag', 0, 'e2e seed')"
+        )
+    if not conn.execute(
+        "select 1 from ops.output_invariant_results where dagster_run_id = 'e2e-seed-1' limit 1"
+    ).fetchone():
+        conn.execute(
+            "insert into ops.output_invariant_results (dagster_run_id, checked_at, invariant_id, kind, population, violation_count, deferred, sample_rows) "
+            "values ('e2e-seed-1', now(), 'selected-weights-close', 'hard', 5, 0, false, '[]'::jsonb)"
+        )
+    if not conn.execute("select 1 from staging.api_call_ledger where run_key = 'e2e-seed-1' limit 1").fetchone():
+        conn.execute(
+            "insert into staging.api_call_ledger (source, endpoint, caller, ok, status_code, duration_ms, run_key) "
+            "values ('sec', '/api/xbrl', 'e2e-seed', true, 200, 85, 'e2e-seed-1')"
+        )
+    qc_sha = _sha("e2e-qc:v1")
+    conn.execute(
+        "insert into mart.question_coverage_report (report_id, content_sha256, universe_id, run_id, cutoff, requirements_sha256, payload) "
+        "values (%s, %s, 'universe:topt-us-2026-03-31', %s, %s, %s, %s::jsonb) on conflict (report_id) do nothing",
+        (
+            f"question-coverage-report:{qc_sha}",
+            qc_sha,
+            module_run_id,
+            PREVIEW_CUTOFF,
+            _sha("e2e-qc-req:v1"),
+            json.dumps(
+                {
+                    "questions": {
+                        "q1": {
+                            "answered": 5,
+                            "denominator": 5,
+                            "not_applicable": 0,
+                            "by_class": {},
+                            "violations": {},
+                        }
+                    }
+                }
+            ),
+        ),
+    )
+    conf_sha = _sha("e2e-conf:v1")
+    conn.execute(
+        "insert into mart.datahub_confidence_report (report_id, content_sha256, universe_id, run_id, cutoff, payload) "
+        "values (%s, %s, 'universe:topt-us-2026-03-31', %s, %s, %s::jsonb) on conflict (report_id) do nothing",
+        (
+            f"datahub-confidence-report:{conf_sha}",
+            conf_sha,
+            module_run_id,
+            PREVIEW_CUTOFF,
+            json.dumps(
+                {
+                    "families": {
+                        "close": {
+                            "cells": 5,
+                            "mean_confidence": "0.9000",
+                            "by_independent_origins": {"1": 5},
+                            "agreement_rate": "1.0000",
+                        }
+                    },
+                    "tier_counts": {"close": {"high": 5, "medium": 0, "low": 0}},
+                }
+            ),
+        ),
+    )
+
+
 def main() -> int:
     principals_only = "--principals-only" in sys.argv
     db_url = os.environ.get("DATABASE_URL")
@@ -513,6 +761,18 @@ def main() -> int:
                 "values (%s, %s, %s, 0.72, 6, 3, 3, 0.34, 0.85, %s, 'graph:kg-edges:v1', 'available', 'verified') on conflict (run_id, issuer_id) do nothing",
                 (module_run_id, entity_id, PREVIEW_CUTOFF, ["supplier:tsmc", "customer:msft"]),
             )
+            conn.execute(
+                "insert into staging.entity_aliases (entity_id, scheme, value, valid_from, transaction_time, source, raw_ref, method, confidence, mapping_version) "
+                "values (%s, 'ticker', %s, '2026-01-01', '2026-01-01T00:00:00Z', 'e2e-seed', 'e2e-seed', 'asserted', 1, 'e2e-seed:v1') on conflict do nothing",
+                (entity_id, mic_ticker.split(":", 1)[1]),
+            )
+
+        _seed_rich_e2e_surfaces(
+            conn,
+            module_run_id=module_run_id,
+            definition_sha256=canon["run"]["definition_content_sha256"],
+            strategy_version=canon["run"]["strategy_version"],
+        )
         conn.commit()
         from truealpha_runtime.mart_refresh import refresh_mart_materialized_views
 

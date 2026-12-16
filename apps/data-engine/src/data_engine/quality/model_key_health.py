@@ -22,7 +22,7 @@ AUTH_REJECTED = frozenset({401, 403})
 
 @dataclass(frozen=True)
 class KeyHealth:
-    ok: bool
+    ok: bool | None
     outcome: str
     status_code: int | None
     summary: str
@@ -34,9 +34,11 @@ def classify(error: BaseException | None, *, served_model: str | None = None) ->
     if isinstance(error, llm.ModelNotConfigured):
         return KeyHealth(False, "not-configured", None, "not-configured: no model provider key is seated")
     if isinstance(error, llm.ModelCapacityRefused):
-        return KeyHealth(
-            False, "provider-error", None, "provider-error: no call slot or rate window before the deadline"
-        )
+        if error.transient:
+            return KeyHealth(
+                None, "capacity-limited", None, "capacity-limited: no call slot or rate window before the deadline"
+            )
+        return KeyHealth(False, "not-configured", None, f"not-configured: {error}")
     if isinstance(error, llm.ModelHTTPError) and error.status_code == 0:
         # Status 0: the provider gave no answer (#1816). The cause is the transport error.
         return KeyHealth(False, "unreachable", None, f"unreachable: {type(error.__cause__ or error).__name__}")
@@ -51,6 +53,10 @@ def classify(error: BaseException | None, *, served_model: str | None = None) ->
             )
         code = error.provider_code
         detail = f" (provider code {code})" if code is not None and code.isdigit() else ""
+        if status == 429 or code == "1302":
+            return KeyHealth(
+                None, "capacity-limited", status, f"capacity-limited: the provider answered HTTP {status}{detail}"
+            )
         return KeyHealth(
             False, "provider-error", status, f"provider-error: the provider answered HTTP {status}{detail}"
         )
