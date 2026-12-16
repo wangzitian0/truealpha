@@ -8,13 +8,9 @@ import sys
 from pathlib import Path
 
 from truealpha_contracts.strategy import StrategyDefinitionIdentity, strategy_definition_registry
-from truealpha_runtime.testing import synthetic_provisional_strategy_definition
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TARGET = REPO_ROOT / "apps" / "app-web" / "src" / "contracts" / "strategyDefinitions.generated.ts"
-SYNTHETIC_TARGET = (
-    REPO_ROOT / "apps" / "app-web" / "tests" / "helpers" / "synthetic-provisional-definition.generated.ts"
-)
 _REGENERATE = "uv run python common/contracts/conformance/export_strategy_definitions.py --write"
 
 _HEADER = f"""\
@@ -27,13 +23,6 @@ export interface RegisteredStrategyDefinition {{
 }}
 
 export const STRATEGY_DEFINITION_REGISTRY: readonly RegisteredStrategyDefinition[] = [
-"""
-
-_SYNTHETIC_HEADER = f"""\
-/** GENERATED FILE. DO NOT EDIT. TEST HELPER. Regenerate: {_REGENERATE} */
-
-import type {{ RegisteredStrategyDefinition }} from "../../src/contracts/strategyDefinitions.generated";
-
 """
 
 
@@ -49,14 +38,8 @@ def render() -> str:
     return f"{_HEADER}{entries}];\n"
 
 
-def render_synthetic() -> str:
-    d = synthetic_provisional_strategy_definition()
-    identity = StrategyDefinitionIdentity(d.definition_version, d.content_sha256, d.provisional_semantics)
-    return f"{_SYNTHETIC_HEADER}export const SYNTHETIC_PROVISIONAL_DEFINITION: RegisteredStrategyDefinition = {_entry(identity)};\n"
-
-
 def rendered_files() -> dict[Path, str]:
-    return {TARGET: render(), SYNTHETIC_TARGET: render_synthetic()}
+    return {TARGET: render()}
 
 
 def main() -> int:

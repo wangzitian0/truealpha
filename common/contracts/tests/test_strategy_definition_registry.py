@@ -91,8 +91,4 @@ def test_registry_review_state_scan_and_ts_export(tmp_path: Path) -> None:
             f'{{ version: "{e.version}", content_sha256: "{e.content_sha256}", provisional_semantics: {str(e.provisional_semantics).lower()} }},'
             in reg_ts
         )
-    assert (
-        f'{{ version: "{syn.definition_version}", content_sha256: "{syn.content_sha256}", provisional_semantics: true }}'
-        in rendered[export["SYNTHETIC_TARGET"]]
-    )
     assert all(p.read_text(encoding="utf-8") == t for p, t in rendered.items())
