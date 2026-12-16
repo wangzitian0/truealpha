@@ -19,6 +19,8 @@ class Settings(ObjectStorageSettings):
     """
 
     # The deployment injects the hash of the configuration it rendered (infra2_sdk shared env).
+    release_id: str = _schema_field("", "release", validation_alias=RuntimeEnvKey.RELEASE_ID.value)
+    image_digest: str = _schema_field("", "release", validation_alias=RuntimeEnvKey.IMAGE_DIGEST.value)
     configuration_sha256: str = _schema_field(
         "",
         "release",

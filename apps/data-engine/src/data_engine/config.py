@@ -25,12 +25,8 @@ class Settings(RuntimeSettings):
         return CaptureEnvironment(self.environment_tier.value)
 
     # Active release_id contract shared with infra2 20.data_engine.
-    release_id: str = _f(
-        "", "release", empty_ok=True, required_in=DEPLOYED_TIERS, validation_alias=RuntimeEnvKey.RELEASE_ID.value
-    )
-    image_digest: str = _f(
-        "", "release", empty_ok=True, required_in=DEPLOYED_TIERS, validation_alias=RuntimeEnvKey.IMAGE_DIGEST.value
-    )
+    release_id: str = _f("", "release", required_in=DEPLOYED_TIERS, validation_alias=RuntimeEnvKey.RELEASE_ID.value)
+    image_digest: str = _f("", "release", required_in=DEPLOYED_TIERS, validation_alias=RuntimeEnvKey.IMAGE_DIGEST.value)
     configuration_sha256: str = _f(
         "",
         "release",
