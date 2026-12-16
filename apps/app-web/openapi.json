@@ -3621,6 +3621,17 @@
             "type": "string",
             "title": "Git Sha"
           },
+          "image_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Digest"
+          },
           "checks": {
             "additionalProperties": {
               "$ref": "#/components/schemas/CheckDetail"

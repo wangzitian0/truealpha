@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from typing import Any
 
@@ -435,3 +436,95 @@ def test_invoke_uses_transaction_savepoint_even_when_autocommit_false(
         )
     assert err_conn.tx_entered == 1
     assert err_conn.tx_rolled_back == 1
+
+
+def test_call_provider_records_scrubbed_http_error_digest_and_nested_code(
+    call_ledger: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_GatewayCapability records error body hashes both before and after create_llm_agent scrubs SdkModelHTTPError."""
+    error_obj = {"code": "1312", "type": "quota_exceeded", "message": "secret prompt echo"}
+    raw_body = json.dumps({"error": error_obj}).encode("utf-8")
+    expected_unwrapped = json.dumps(error_obj, ensure_ascii=False).encode("utf-8")
+
+    class _ErrorTransport(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            await request.aread()
+            return httpx2.Response(400, content=raw_body, headers={"content-type": "application/json"})
+
+    orig_async_client = httpx2.AsyncClient
+
+    class _TrackedAsyncClient(orig_async_client):  # type: ignore[misc,valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            kwargs["transport"] = _ErrorTransport()
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(llm.settings, "llm_api_key", "test-key")
+    monkeypatch.setattr(llm.settings, "llm_provider", "openai-compatible")
+    monkeypatch.setattr(llm.settings, "llm_base_url", "https://api.z.ai/api/coding/paas/v4")
+    monkeypatch.setattr(httpx2, "AsyncClient", _TrackedAsyncClient)
+
+    with gateway.run_scope("dagster:run-scrubbed-err"), pytest.raises(llm.ModelHTTPError) as exc_info:
+        llm.invoke(
+            None,
+            task=llm.HEADCOUNT_TASK,
+            cik=320193,
+            accession="0000320193-26-000002",
+            user_content="[0] 42",
+            caller="test",
+            standard="headcount",
+            parse=lambda raw: json.loads(raw),
+            refusal=lambda msg: {"value": None, "reason": msg},
+            persist=False,
+            transport=None,
+        )
+
+    assert "secret prompt echo" not in str(exc_info.value)
+    assert len(call_ledger) == 1
+    rec = call_ledger[0]
+    assert rec.status_code == 400
+    assert rec.provider_code == "1312"
+    assert rec.byte_length == len(expected_unwrapped)
+    assert rec.payload_sha256 == hashlib.sha256(expected_unwrapped).hexdigest()
+
+    # Also verify pre-scrubbed SdkModelHTTPError (body=None, response_sha256/response_byte_length set by SDK).
+    call_ledger.clear()
+    scrubbed_err = SdkModelHTTPError(status_code=503, model_name="glm-5.3-flash", body=None)
+    scrubbed_sha = hashlib.sha256(raw_body).hexdigest()
+    scrubbed_err.provider_error_code = "1312"  # type: ignore[attr-defined]
+    scrubbed_err.response_sha256 = scrubbed_sha  # type: ignore[attr-defined]
+    scrubbed_err.response_byte_length = len(raw_body)  # type: ignore[attr-defined]
+
+    from pydantic_ai.models import Model
+
+    class _PreScrubbedModel(Model):
+        @property
+        def model_name(self) -> str:
+            return "glm-5.3-flash"
+
+        @property
+        def system(self) -> str:
+            return "openai"
+
+        async def request(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise scrubbed_err
+
+    cap = llm_agent._GatewayCapability(
+        budget=model_policy.RetryBudget(spec=model_policy.retry_spec()),
+        pacer=None,
+        identity=FetchKey("zhipu", "chat.completions", "symbol:TEST", "2026-12-16"),
+        caller="test",
+        request_uri="https://api.z.ai/api/coding/paas/v4/chat.completions",
+        request_params={},
+        default_model="glm-5.3-flash",
+        answer_required=True,
+        captured=llm_agent._Captured(),
+    )
+    wrapper = cap.get_wrapper_model(_PreScrubbedModel())
+    with gateway.run_scope("dagster:run-prescrubbed"), pytest.raises(SdkModelHTTPError):
+        asyncio.run(wrapper.request([], None, None))
+
+    assert len(call_ledger) == 1
+    assert call_ledger[0].status_code == 503
+    assert call_ledger[0].provider_code == "1312"
+    assert call_ledger[0].payload_sha256 == scrubbed_sha
+    assert call_ledger[0].byte_length == len(raw_body)

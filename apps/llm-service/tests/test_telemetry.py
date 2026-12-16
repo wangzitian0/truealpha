@@ -191,7 +191,7 @@ def test_login_emits_openpanel_track_event_and_noop_when_unconfigured(monkeypatc
     from types import SimpleNamespace
 
     from fastapi.testclient import TestClient
-    from infra2_sdk.telemetry import track_event
+    from infra2_sdk.analytics import track_event
     from llm_service.api.v1 import auth as auth_api
     from llm_service.main import app
 

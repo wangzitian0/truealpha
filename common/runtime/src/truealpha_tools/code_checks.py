@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 CONFORMANCE_SCRIPTS: tuple[str, ...] = (
@@ -193,6 +193,7 @@ def run_env_manifests(repo: Path) -> int:
             "--include-shared-env",
             "runtime_identity",
             "telemetry",
+            "analytics",
             "--json",
             "apps/data-engine/required-env.generated.json",
         ],
@@ -211,8 +212,38 @@ def run_env_manifests(repo: Path) -> int:
             "--include-shared-env",
             "runtime_identity",
             "telemetry",
+            "analytics",
             "--json",
             "apps/llm-service/required-env.generated.json",
+        ],
+        cwd=repo,
+    )
+    ok &= _run(
+        "env manifest: cross-service parity",
+        [
+            sys.executable,
+            "-m",
+            "infra2_sdk.config",
+            "check-manifest",
+            "apps/llm-service/required-env.generated.json",
+            "--against",
+            "apps/data-engine/required-env.generated.json",
+            "--against",
+            "apps/app-web/required-env.manifest.json",
+        ],
+        cwd=repo,
+    )
+    ok &= _run(
+        "sql migrations: offline diff gate",
+        [
+            sys.executable,
+            "-m",
+            "infra2_sdk.delivery",
+            "check-schema",
+            "--database-url",
+            "",
+            "--sql-migrations-dir",
+            "db/migrations",
         ],
         cwd=repo,
     )
@@ -304,17 +335,34 @@ def main(argv: Sequence[str] | None = None) -> int:
     web_tc.add_argument("--all", action="store_true", dest="all_files")
     web_tc.add_argument("--repo", type=Path, default=Path("."))
 
+    batch_p = sub.add_parser("batch", help="Run multiple code_checks subcommands in one process.")
+    batch_p.add_argument("--base", default="origin/main")
+    batch_p.add_argument("--all", action="store_true", dest="all_files")
+    batch_p.add_argument("--repo", type=Path, default=Path("."))
+    batch_p.add_argument(
+        "checks",
+        nargs="+",
+        choices=("diff-lint", "no-trade-api", "env-manifests", "contract-conformance", "web-typecheck"),
+    )
+
     args = parser.parse_args(list(argv) if argv is not None else None)
     repo = args.repo.resolve()
-    if args.command == "diff-lint":
-        return run_diff_lint(repo, base=args.base)
-    if args.command == "env-manifests":
-        return run_env_manifests(repo)
-    if args.command == "no-trade-api":
-        return run_no_trade_api(repo)
-    if args.command == "web-typecheck":
-        return run_web_typecheck(repo, base=args.base, all_files=args.all_files)
-    return run_contract_conformance(repo)
+    runners: dict[str, Callable[[], int]] = {
+        "diff-lint": lambda: run_diff_lint(repo, base=args.base),
+        "no-trade-api": lambda: run_no_trade_api(repo),
+        "env-manifests": lambda: run_env_manifests(repo),
+        "contract-conformance": lambda: run_contract_conformance(repo),
+        "web-typecheck": lambda: run_web_typecheck(repo, base=args.base, all_files=args.all_files),
+    }
+    if args.command == "batch":
+        worst = 0
+        for check_name in args.checks:
+            rc = runners[check_name]()
+            if rc != 0:
+                worst = rc
+                break
+        return worst
+    return runners[args.command]()
 
 
 if __name__ == "__main__":  # pragma: no cover

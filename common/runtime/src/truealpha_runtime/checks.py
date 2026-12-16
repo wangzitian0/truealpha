@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import threading
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -11,6 +9,7 @@ from infra2_sdk.storage import S3, Postgres
 from infra2_sdk.telemetry import redact
 
 from truealpha_runtime.config import RuntimeSettings
+from truealpha_runtime.storage import CachedS3
 
 if TYPE_CHECKING:
     from truealpha_runtime.storage import S3RawObjectStore
@@ -94,10 +93,6 @@ class GraphStoreCheck:
         return self.probe()
 
 
-def _secret_digest(value: str | None) -> str:
-    return hashlib.sha256((value or "").encode("utf-8")).hexdigest()
-
-
 def redact_s3_exception(exc: Exception, settings: Any) -> str:
     """Scrub S3 credentials from an exception using SDK telemetry redaction."""
     raw_access = getattr(settings, "s3_access_key", None)
@@ -120,51 +115,17 @@ class ObjectStorageCheck:
     def __init__(self, settings: RuntimeSettings, *, store: S3RawObjectStore | None = None) -> None:
         self.settings = settings
         self._injected_store = store
-        self._store_key: tuple[str, str, str, str, str, int] | None = None
-        self._s3_cfg: S3 | None = None
-        self._lock = threading.Lock()
+        self._cache = CachedS3(connect_timeout=1.5, read_timeout=1.0)
+
+    @property
+    def _store_key(self) -> tuple[str, str, str, str, str, int] | None:
+        return self._cache.key
 
     def _get_s3(self) -> S3:
-        key = (
-            _secret_digest(self.settings.s3_endpoint),
-            _secret_digest(self.settings.s3_access_key),
-            _secret_digest(self.settings.s3_secret_key.get_secret_value()),
-            self.settings.s3_bucket,
-            self.settings.s3_region,
-            int(self.settings.s3_connect_timeout_seconds),
-        )
-        with self._lock:
-            if self._s3_cfg is not None and self._store_key == key:
-                return self._s3_cfg
-        timeout_budget = float(self.settings.s3_connect_timeout_seconds)
-        new_s3 = self.settings.to_s3_settings(
-            connect_timeout=min(timeout_budget, 1.5),
-            read_timeout=min(timeout_budget, 1.0),
-        )
-        old_s3: S3 | None = None
-        discard_s3: S3 | None = None
-        with self._lock:
-            if self._s3_cfg is not None and self._store_key == key:
-                discard_s3 = new_s3
-                active = self._s3_cfg
-            else:
-                old_s3 = self._s3_cfg
-                self._s3_cfg = new_s3
-                self._store_key = key
-                active = new_s3
-        if discard_s3 is not None:
-            discard_s3.close()
-        if old_s3 is not None:
-            old_s3.close()
-        return active
+        return self._cache.get(self.settings)
 
     def close(self) -> None:
-        with self._lock:
-            old_s3 = self._s3_cfg
-            self._store_key = None
-            self._s3_cfg = None
-        if old_s3 is not None:
-            old_s3.close()
+        self._cache.close()
 
     def probe(self) -> ProbeResult:
         def _check() -> ProbeResult:

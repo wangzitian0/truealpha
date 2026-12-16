@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, NoReturn
@@ -672,16 +673,22 @@ def run_capture_pipeline(
         satisfied = frozenset() if force_fetch else _satisfy_from_recent_observations(connection, plan, cutoff=cutoff)
         live_items = [item for item in plan.work_items if item.work_item_id not in satisfied]
         if live_items:
-            report = run_capture(
-                plan.run_id,
-                live_items,
-                build_routes(plan, connection),
-                writer or PostgresEvidenceGraphRepository(connection),
-                sink=sink,
-                cutoff=cutoff,
-                recorded_at=cutoff,
-                max_attempts=_MAX_ATTEMPTS,
-            )
+            routes = build_routes(plan, connection)
+            with ExitStack() as route_stack:
+                for route in routes.values():
+                    close_fn = getattr(route, "close", None)
+                    if callable(close_fn):
+                        route_stack.callback(close_fn)
+                report = run_capture(
+                    plan.run_id,
+                    live_items,
+                    routes,
+                    writer or PostgresEvidenceGraphRepository(connection),
+                    sink=sink,
+                    cutoff=cutoff,
+                    recorded_at=cutoff,
+                    max_attempts=_MAX_ATTEMPTS,
+                )
             if report.halted:
                 status = PostgresCaptureControlRepository(connection).status(plan.run_id)
                 _record_and_refuse(connection, plan, status, halt_reason=report.halt_reason)

@@ -58,21 +58,23 @@ TARGET_SCRIPT = """\
 
 def _write_manifest(root, declared, manifest_path=EXPECTED_MANIFEST_PATH, *, optional_declared=()):
     """Write a manifest in the real SDK format."""
-    from infra2_sdk.config import EnvironmentField, EnvironmentManifest
+    from infra2_sdk.config import EnvironmentManifest
 
     optional_set = set(optional_declared)
-    manifest = EnvironmentManifest(
-        source="test",
-        fields=tuple(
-            EnvironmentField(
-                field=name.lower(),
-                env=name,
-                required=name not in optional_set,
-                has_default=name in optional_set,
-                sensitive=name == "DATABASE_URL",
-            )
-            for name in declared
-        ),
+    manifest = EnvironmentManifest.from_dict(
+        {
+            "source": "test",
+            "fields": [
+                {
+                    "field": name.lower(),
+                    "env": name,
+                    "required": name not in optional_set,
+                    "has_default": name in optional_set,
+                    "sensitive": name == "DATABASE_URL",
+                }
+                for name in declared
+            ],
+        }
     )
     path = root / manifest_path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -157,27 +159,29 @@ def test_entrypoint_refuses_blank_required_variable(tmp_path):
 
 def test_entrypoint_enforces_deployed_required_variable_even_when_manifest_marks_optional(tmp_path):
     """Deployed containers refuse missing required_in variables even when required=False and has_default=True."""
-    from infra2_sdk.config import EnvironmentField, EnvironmentManifest, EnvironmentTier
+    from infra2_sdk.config import EnvironmentManifest, EnvironmentTier
 
     workdir = tmp_path / "app"
     workdir.mkdir()
-    manifest = EnvironmentManifest(
-        source="test",
-        fields=tuple(
-            EnvironmentField(
-                field=name.lower(),
-                env=name,
-                required=(name != "SEC_USER_AGENT"),
-                required_in=(
-                    (EnvironmentTier.PREVIEW, EnvironmentTier.STAGING, EnvironmentTier.PRODUCTION)
-                    if name == "SEC_USER_AGENT"
-                    else ()
-                ),
-                has_default=(name == "SEC_USER_AGENT"),
-                sensitive=(name == "DATABASE_URL"),
-            )
-            for name in SECRET_VALUES
-        ),
+    manifest = EnvironmentManifest.from_dict(
+        {
+            "source": "test",
+            "fields": [
+                {
+                    "field": name.lower(),
+                    "env": name,
+                    "required": name != "SEC_USER_AGENT",
+                    "required_in": (
+                        [EnvironmentTier.PREVIEW.value, EnvironmentTier.STAGING.value, EnvironmentTier.PRODUCTION.value]
+                        if name == "SEC_USER_AGENT"
+                        else []
+                    ),
+                    "has_default": name == "SEC_USER_AGENT",
+                    "sensitive": name == "DATABASE_URL",
+                }
+                for name in SECRET_VALUES
+            ],
+        }
     )
     mpath = workdir / EXPECTED_MANIFEST_PATH
     mpath.parent.mkdir(parents=True, exist_ok=True)

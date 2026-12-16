@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from infra2_sdk.telemetry import track_event
+from infra2_sdk.analytics import track_event
 
 from llm_service.api.v1._deps import get_optional_principal
 from llm_service.config import settings

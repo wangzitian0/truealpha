@@ -48,7 +48,10 @@ def test_environment_resolution_is_explicit():
         ("local_dev", "local_dev"),
         ("local_test", "local_test"),
         ("github_ci", "github_ci"),
-        ("pr-42", "preview"),
+        ("preview", "preview"),
+        ("canary", "preview"),
+        ("branch-feat-1", "preview"),
+        ("preview/commit-abcdef1", "preview"),
         ("staging", "staging"),
         ("prod", "production"),
     ],
@@ -166,13 +169,10 @@ def test_s3_client_construction_uses_infra2_sdk_and_forces_path_style_addressing
 
 
 def test_run_python_probe_scrubs_runtime_env_contract_keys(monkeypatch):
-    from importlib.resources import files
-
-    import yaml
+    from infra2_sdk.config import RuntimeEnvKey
     from truealpha_runtime.testing import run_python_probe
 
-    contract = yaml.safe_load(files("infra2_sdk").joinpath("data/shared_env.yaml").read_text(encoding="utf-8")) or {}
-    contract_keys = sorted({item["name"] for group in contract["groups"].values() for item in group})
+    contract_keys = sorted(key.value for key in RuntimeEnvKey)
     for key in contract_keys:
         monkeypatch.setenv(key, f"ambient-{key}")
     monkeypatch.setenv("OTEL_CUSTOM_AMBIENT", "ambient-otel")

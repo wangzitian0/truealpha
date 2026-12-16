@@ -5,12 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import threading
 import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from infra2_sdk.storage import S3
 from pydantic import BaseModel, Field
 from truealpha_contracts.common import require_stable_and_immutable
 from truealpha_runtime.access import AccessContext
@@ -33,7 +31,7 @@ from truealpha_runtime.research_report import (
     render_report_markdown,
 )
 from truealpha_runtime.research_report_mart import MartResearchReadRepository
-from truealpha_runtime.storage import is_not_found, put_object_bytes, read_object_bytes
+from truealpha_runtime.storage import CachedS3, is_not_found, put_object_bytes, read_object_bytes
 from truealpha_runtime.strategy_run_postgres import PostgresStrategyRunRepository
 
 from llm_service.config import settings
@@ -182,44 +180,16 @@ class LibraryReportResponse(BaseModel):
     markdown: str | None = None
 
 
-_s3_lock = threading.Lock()
-_s3_settings_cache: tuple[tuple[Any, ...], S3] | None = None
-
-
-def _hash_s3_key_part(value: str | None) -> str:
-    return hashlib.sha256((value or "").encode("utf-8")).hexdigest()
+_S3_CACHE = CachedS3()
 
 
 def _s3_client() -> Any:
-    global _s3_settings_cache
-    key = (
-        _hash_s3_key_part(settings.s3_endpoint),
-        settings.s3_bucket,
-        _hash_s3_key_part(settings.s3_access_key),
-        _hash_s3_key_part(settings.s3_secret_key.get_secret_value()),
-        settings.s3_region,
-        settings.s3_connect_timeout_seconds,
-    )
-    old_s3: S3 | None = None
-    with _s3_lock:
-        if _s3_settings_cache is None or _s3_settings_cache[0] != key:
-            if _s3_settings_cache is not None:
-                old_s3 = _s3_settings_cache[1]
-            _s3_settings_cache = (key, settings.to_s3_settings())
-        s3_cfg = _s3_settings_cache[1]
-    if old_s3 is not None:
-        old_s3.close()
-    return s3_cfg.client()
+    return _S3_CACHE.get(settings).client()
 
 
 def close_s3_client() -> None:
     """Close and clear the cached S3 settings client."""
-    global _s3_settings_cache
-    with _s3_lock:
-        cached = _s3_settings_cache
-        _s3_settings_cache = None
-    if cached is not None:
-        cached[1].close()
+    _S3_CACHE.close()
 
 
 def _put_s3_bytes(principal_id: str, data: bytes, content_type: str) -> tuple[str, str, int]:

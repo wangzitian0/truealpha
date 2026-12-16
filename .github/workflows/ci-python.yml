@@ -39,6 +39,7 @@ jobs:
         with:
           enable-cache: true
       - run: scripts/ci_retry_uv.sh --all-packages --frozen
+      - run: .venv/bin/python -m infra2_sdk.delivery doctor --hooks-manifest runtime-hooks.manifest.json --env-manifest apps/llm-service/required-env.generated.json
       - run: .venv/bin/python -m infra2_sdk.delivery run ci.pre
 
   test-s3:
@@ -72,6 +73,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/truealpha
         run: sh db/apply_migrations.sh
+      - name: Gate raw SQL migrations against live PostgreSQL catalog
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/truealpha
+        run: .venv/bin/python -m infra2_sdk.delivery check-schema --sql-migrations-dir db/migrations --json
       - name: Run S3 tests
         run: |
           set -euo pipefail
@@ -137,6 +142,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/truealpha
         run: sh db/apply_migrations.sh
+      - name: Gate raw SQL migrations against live PostgreSQL catalog
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/truealpha
+        run: .venv/bin/python -m infra2_sdk.delivery check-schema --sql-migrations-dir db/migrations --json
       - name: Run tests (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         run: |
           set -euo pipefail
@@ -225,6 +234,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/truealpha
         run: sh db/apply_migrations.sh
+      - name: Gate raw SQL migrations against live PostgreSQL catalog
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/truealpha
+        run: .venv/bin/python -m infra2_sdk.delivery check-schema --sql-migrations-dir db/migrations --json
       - name: Write dagster.yaml
         run: |
           mkdir -p "$DAGSTER_HOME"

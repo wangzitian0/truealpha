@@ -289,7 +289,7 @@ init_service(
     manifest=EnvironmentManifest.from_model(
         Settings,
         source="apps/llm-service",
-        include_shared_env=("runtime_identity", "telemetry"),
+        include_shared_env=("runtime_identity", "telemetry", "analytics"),
     ),
     checks={
         "database": lambda: settings.to_postgres(

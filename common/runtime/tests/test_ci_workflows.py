@@ -23,9 +23,8 @@ def _chained_checks(hooks: object) -> list[str]:
 
 
 EXPECTED_CELL_CHECKS = {
-    "local.pre": ["diff_lint", "no_trade_api", "env_manifests", "contract_conformance", "web_typecheck"],
-    "ci.pre": ["no_trade_api", "env_manifests", "contract_conformance", "ruff_lint", "mypy"],
-    "preview.operation": ["smoke"],
+    "local.pre": ["code_checks"],
+    "ci.pre": ["code_checks_ci", "ruff_lint", "mypy"],
     "preview.post": ["health", "walk_tree"],
     "staging.operation": ["smoke"],
     "staging.post": ["health", "walk_tree", "prod_surface"],
@@ -46,7 +45,7 @@ def test_runtime_hooks_manifest_is_schema_3_and_maps_each_check_to_its_cells() -
 
     hooks = _load_hooks()
     assert hooks.schema_version == 3
-    assert len(CELL_POLICIES) == 12
+    assert len(CELL_POLICIES) == 10
     assert "local.post" not in CELL_POLICIES and "ci.post" not in CELL_POLICIES
     assert _chained_checks(hooks) == []
     resolved = {cell: [c.id for c in hooks.checks if cell in c.resolve_cells()] for cell in CELL_POLICIES}

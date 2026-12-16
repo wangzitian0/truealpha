@@ -4,86 +4,16 @@
   "inherit": "sdk",
   "checks": [
     {
-      "id": "diff_lint",
+      "id": "code_checks",
       "argv": [
         ".venv/bin/python",
         "-m",
         "truealpha_tools.code_checks",
-        "diff-lint"
-      ],
-      "needs": [
-        "code"
-      ],
-      "writes": false,
-      "accepts_scale": false,
-      "timeout_seconds": 4,
-      "cells": [
-        "local.pre"
-      ]
-    },
-    {
-      "id": "no_trade_api",
-      "argv": [
-        ".venv/bin/python",
-        "-m",
-        "truealpha_tools.code_checks",
-        "no-trade-api"
-      ],
-      "needs": [
-        "code"
-      ],
-      "writes": false,
-      "accepts_scale": false,
-      "timeout_seconds": 3,
-      "cells": [
-        "local.pre",
-        "ci.pre"
-      ]
-    },
-    {
-      "id": "env_manifests",
-      "argv": [
-        ".venv/bin/python",
-        "-m",
-        "truealpha_tools.code_checks",
-        "env-manifests"
-      ],
-      "needs": [
-        "code"
-      ],
-      "writes": false,
-      "accepts_scale": false,
-      "timeout_seconds": 8,
-      "cells": [
-        "local.pre",
-        "ci.pre"
-      ]
-    },
-    {
-      "id": "contract_conformance",
-      "argv": [
-        ".venv/bin/python",
-        "-m",
-        "truealpha_tools.code_checks",
-        "contract-conformance"
-      ],
-      "needs": [
-        "code"
-      ],
-      "writes": false,
-      "accepts_scale": false,
-      "timeout_seconds": 5,
-      "cells": [
-        "local.pre",
-        "ci.pre"
-      ]
-    },
-    {
-      "id": "web_typecheck",
-      "argv": [
-        ".venv/bin/python",
-        "-m",
-        "truealpha_tools.code_checks",
+        "batch",
+        "diff-lint",
+        "no-trade-api",
+        "env-manifests",
+        "contract-conformance",
         "web-typecheck"
       ],
       "needs": [
@@ -91,9 +21,30 @@
       ],
       "writes": false,
       "accepts_scale": false,
-      "timeout_seconds": 10,
+      "timeout_seconds": 30,
       "cells": [
         "local.pre"
+      ]
+    },
+    {
+      "id": "code_checks_ci",
+      "argv": [
+        ".venv/bin/python",
+        "-m",
+        "truealpha_tools.code_checks",
+        "batch",
+        "no-trade-api",
+        "env-manifests",
+        "contract-conformance"
+      ],
+      "needs": [
+        "code"
+      ],
+      "writes": false,
+      "accepts_scale": false,
+      "timeout_seconds": 16,
+      "cells": [
+        "ci.pre"
       ]
     },
     {
@@ -135,7 +86,7 @@
       "argv": [
         "sh",
         "-c",
-        "set -- --url \"${APP_URL%/}\" --check-mcp-unauth --timeout-seconds 60 --interval-seconds 3; case \"${ENVIRONMENT:-}\" in preview) ;; *) set -- \"$@\" --sha-field data_engine_git_sha ;; esac; case \"${APP_VERSION_REF:-}\" in \"\"|local) ;; *) set -- \"$@\" --expected-sha \"$APP_VERSION_REF\" ;; esac; exec python3 -m infra2_sdk.delivery surface \"$@\""
+        "set -- --url \"${APP_URL%/}\" --expect-status POST:/api/mcp/=401 --timeout-seconds 60 --interval-seconds 3; case \"${ENVIRONMENT:-}\" in preview) ;; *) set -- \"$@\" --sha-field data_engine_git_sha ;; esac; case \"${APP_COMMIT_SHA:-}\" in \"\"|local) case \"${APP_VERSION_REF:-}\" in \"\"|local) ;; v*) set -- \"$@\" --expected-version \"$APP_VERSION_REF\" ;; *) set -- \"$@\" --expected-sha \"$APP_VERSION_REF\" ;; esac ;; *) set -- \"$@\" --expected-sha \"$APP_COMMIT_SHA\"; case \"${APP_VERSION_REF:-}\" in v*) set -- \"$@\" --expected-version \"$APP_VERSION_REF\" ;; esac ;; esac; case \"${APP_IMAGE_DIGEST:-}\" in sha256:*) set -- \"$@\" --expected-digest \"$APP_IMAGE_DIGEST\" ;; esac; exec python3 -m infra2_sdk.delivery surface \"$@\""
       ],
       "needs": [
         "running_service"
@@ -204,7 +155,7 @@
       "argv": [
         "sh",
         "-c",
-        "PYTHONPATH=common/runtime/src python3 -m truealpha_tools.prod_surface --retry-timeout 30 --skip-mcp-unauth"
+        "PYTHONPATH=common/runtime/src python3 -m truealpha_tools.prod_surface --retry-timeout 15 --skip-mcp-unauth --skip-health-identity"
       ],
       "needs": [
         "running_service"

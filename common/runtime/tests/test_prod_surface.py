@@ -909,3 +909,100 @@ def test_prod_surface_skip_mcp_unauth_still_runs_authenticated_mcp_with_token() 
 
     with pytest.raises(ValueError, match="mutually exclusive"):
         verify_prod_surface(base, check_mcp_unauth=True, skip_mcp_unauth=True)
+
+
+def test_verify_prod_surface_accepts_v_release_tag_40_hex_sha_and_skip_health_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Release tags v* match version_ref alongside 40-hex git_sha, and --skip-health-identity skips /api/health."""
+    from truealpha_tools import prod_surface
+
+    base = "https://truealpha.example.com"
+    sha40 = "a1b2c3d4" * 5
+    overrides: dict[str, object] = {
+        "version": "v0.3.63",
+        "git_sha": sha40,
+        "data_engine_git_sha": sha40,
+    }
+    seen_urls: list[str] = []
+
+    def _get(url: str) -> tuple[int, str]:
+        seen_urls.append(url)
+        if url == f"{base}/api/health":
+            return 200, _healthy_payload(**overrides)
+        if url == f"{base}/login":
+            return 200, "<html>Sign in</html>"
+        return 200, "<html></html>"
+
+    def _req(
+        url: str,
+        method: str,
+        body: bytes,
+        headers: dict[str, str],
+        timeout: float,
+    ) -> tuple[int, dict[str, str], bytes]:
+        raise AssertionError(f"Unexpected authenticated request to {url}")
+
+    assert (
+        verify_prod_surface(
+            base,
+            version_ref="v0.3.63",
+            http_get=_get,
+            http_request=_req,
+            skip_mcp_unauth=True,
+        )
+        == []
+    )
+    assert f"{base}/api/health" in seen_urls
+
+    # Mismatched data-engine SHA must fail when health identity is enabled.
+    overrides["data_engine_git_sha"] = "f" * 40
+    mismatches = verify_prod_surface(
+        base,
+        version_ref="v0.3.63",
+        retry_timeout_seconds=0.05,
+        http_get=_get,
+        http_request=_req,
+        skip_mcp_unauth=True,
+    )
+    assert any("data_engine_git_sha" in msg for msg in mismatches)
+
+    # With skip_health_identity=True, /api/health is still probed for healthy status, ignoring identity fields.
+    seen_urls.clear()
+    overrides["version"] = "v0.0.0"
+    assert (
+        verify_prod_surface(
+            base,
+            version_ref="v0.3.63",
+            http_get=_get,
+            http_request=_req,
+            skip_mcp_unauth=True,
+            skip_health_identity=True,
+        )
+        == []
+    )
+    assert f"{base}/api/health" in seen_urls
+
+    recorded: dict[str, object] = {}
+
+    def _fake_verify(app_url: str, **kwargs: object) -> list[str]:
+        recorded["app_url"] = app_url
+        recorded.update(kwargs)
+        return []
+
+    monkeypatch.setattr(prod_surface, "verify_prod_surface", _fake_verify)
+    assert (
+        prod_surface.main(
+            [
+                "--app-url",
+                base,
+                "--version-ref",
+                "v0.3.63",
+                "--skip-mcp-unauth",
+                "--skip-health-identity",
+            ]
+        )
+        == 0
+    )
+    assert recorded["skip_health_identity"] is True
+    assert recorded["skip_mcp_unauth"] is True

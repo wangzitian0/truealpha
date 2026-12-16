@@ -77,16 +77,6 @@ def _chat_completions_url(base_url: str | None, provider: str = "zai") -> str:
     return f"{clean_base}/{ENDPOINT}" if clean_base else ENDPOINT
 
 
-def _error_bytes(body: object) -> bytes:
-    if isinstance(body, (dict, list)):
-        return json.dumps(body, ensure_ascii=False).encode("utf-8")
-    if isinstance(body, bytes):
-        return body
-    if body is None:
-        return b""
-    return str(body).encode("utf-8")
-
-
 def _payload_from_response(response: ModelResponse, *, default_model: str) -> tuple[dict[str, Any], bytes]:
     text = "".join(part.content for part in response.parts if isinstance(part, TextPart))
     details = response.provider_details if isinstance(response.provider_details, dict) else {}
@@ -268,17 +258,41 @@ class _GatewayCapability(AbstractCapability[Any]):
                             response = await super().request(messages, model_settings, model_request_parameters)
                         except SdkModelHTTPError as exc:
                             status = int(exc.status_code)
-                            raw_err = (
-                                captured.body if captured.status == status and captured.body else _error_bytes(exc.body)
-                            )
+                            had_transport_body = captured.status == status and bool(captured.body)
                             provider_code = (
-                                exc.provider_error_code or captured.provider_code or model_policy.provider_code(raw_err)
+                                exc.provider_error_code
+                                or getattr(exc, "provider_error_type", None)
+                                or captured.provider_code
                             )
                             captured.status = status
-                            captured.body = raw_err
                             captured.provider_code = provider_code
                             captured.parsed = None
-                            call.observe(status_code=status, body=raw_err)
+                            if had_transport_body:
+                                call.observe(status_code=status, body=captured.body)
+                            else:
+                                resp_sha = getattr(exc, "response_sha256", None)
+                                resp_len = getattr(exc, "response_byte_length", None)
+                                if isinstance(resp_sha, str) and resp_sha:
+                                    captured.body = b""
+                                    call.observe(status_code=status)
+                                    call.payload_sha256 = resp_sha
+                                    if isinstance(resp_len, int) and not isinstance(resp_len, bool):
+                                        call.byte_length = resp_len
+                                else:
+                                    raw_exc_body = getattr(exc, "body", None)
+                                    if isinstance(raw_exc_body, bytes):
+                                        fallback_body: bytes | None = raw_exc_body
+                                    elif isinstance(raw_exc_body, str):
+                                        fallback_body = raw_exc_body.encode("utf-8")
+                                    elif isinstance(raw_exc_body, (dict, list)):
+                                        fallback_body = json.dumps(raw_exc_body, ensure_ascii=False).encode("utf-8")
+                                    else:
+                                        fallback_body = None
+                                    captured.body = fallback_body or b""
+                                    call.observe(status_code=status, body=fallback_body)
+                                    if provider_code is None and fallback_body:
+                                        provider_code = model_policy.provider_code(fallback_body)
+                                        captured.provider_code = provider_code
                             call.provider_code = provider_code
                             call.fail(llm.redacted_http_error(status, provider_code))
                             raise
