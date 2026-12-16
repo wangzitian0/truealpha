@@ -441,7 +441,9 @@ def check_nightly_verdicts(
     contract_reader: ReleaseReader | None = None,
     now: datetime | None = None,
     first_declared: FirstDeclared | None = None,
+    check_governed_pointers: bool = False,
 ) -> int:
+    del check_governed_pointers  # governed_pointers is always strictly enforced on /api/health
     if http_get is None:
         http_get = _default_http_get
     reader = reader or git_release_reader()
@@ -514,6 +516,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("url")
     parser.add_argument("--environment", default="")
     parser.add_argument("--repo", default=".", help="checkout holding the release tags")
+    parser.add_argument(
+        "--check-governed-pointers",
+        action="store_true",
+        help="fail when governed_pointers on /api/health is unknown, missing, or empty",
+    )
     arguments = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     return check_nightly_verdicts(
         arguments.url,
@@ -521,6 +528,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         reader=git_release_reader(arguments.repo),
         contract_reader=git_release_reader(arguments.repo, path=RELEASE_CONTRACT_PATH),
         first_declared=lambda check, release: first_declared_at(check, release=release, repo=arguments.repo),
+        check_governed_pointers=arguments.check_governed_pointers,
     )
 
 

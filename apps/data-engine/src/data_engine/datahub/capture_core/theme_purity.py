@@ -6,7 +6,7 @@ import json
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -72,6 +72,7 @@ NO_ANSWER = "model_no_answer"
 NO_ANSWER_EXTRACTOR = RULE_MODEL_NO_ANSWER
 NO_SEGMENT_PARTITION = "no_segment_partition"
 NO_IXBRL_SEGMENT_TAGS = "no_ixbrl_segment_tags"
+STALE_PERIOD = "stale_period"
 
 _INSERT_SQL = """
 insert into mart.issuer_theme_purity
@@ -115,10 +116,90 @@ class IssuerPartition:
     accession: str
     extraction_confidence: Decimal
     extractor: str = ""
+    stale_partition: bool = False
+    latest_revenue_period_end: date | None = None
 
     @property
     def issuer_id(self) -> str:
         return f"issuer:cik:{self.cik:010d}"
+
+
+def _as_date(value: Any) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if len(text) >= 10:
+            try:
+                return date.fromisoformat(text[:10])
+            except ValueError:
+                return None
+    return None
+
+
+def _latest_revenue_periods_by_cik(
+    connection: Connection[Any],
+    *,
+    ciks: Collection[int],
+    cutoff: datetime,
+) -> dict[int, date]:
+    if not ciks or not (
+        has_table(connection, "staging.capture_observation_payloads")
+        and has_table(connection, "staging.capture_normalized_observations")
+    ):
+        return {}
+    cik_strs = [f"{int(cik):010d}" for cik in sorted(set(ciks))]
+    has_identity = has_table(connection, "mart.entity_identity")
+    identity_unions = (
+        """
+        union
+        select distinct lpad(btrim(ei.cik), 10, '0') as cik_pad, ei.entity_id::text as alias_id
+        from mart.entity_identity ei
+        where lpad(btrim(ei.cik), 10, '0') = any(%(ciks)s::text[])
+        union
+        select distinct lpad(btrim(ei.cik), 10, '0') as cik_pad, ei.legacy_id as alias_id
+        from mart.entity_identity ei
+        where lpad(btrim(ei.cik), 10, '0') = any(%(ciks)s::text[])
+          and ei.legacy_id is not null
+        """
+        if has_identity
+        else ""
+    )
+    rows = safe_fetchall(
+        connection,
+        f"""
+        with target_ciks as (
+            select unnest(%(ciks)s::text[]) as cik_pad
+        ),
+        candidate_issuers as (
+            select distinct t.cik_pad, ('issuer:cik:' || t.cik_pad) as alias_id
+            from target_ciks t
+            {identity_unions}
+        )
+        select ci.cik_pad::integer as cik,
+               max((p.normalized_payload ->> 'revenue_period_end')::date) as latest_revenue_period_end
+        from candidate_issuers ci
+        join staging.capture_observation_payloads p
+          on (p.normalized_payload ->> 'issuer_id') = ci.alias_id
+        join staging.capture_normalized_observations o
+          on o.observation_id = p.observation_id
+        where o.semantic_type = 'financial-fact'
+          and o.knowable_at <= %(cutoff)s
+          and (p.normalized_payload ->> 'revenue_period_end') ~ '^\\d{{4}}-\\d{{2}}-\\d{{2}}$'
+        group by ci.cik_pad
+        """,
+        {"ciks": cik_strs, "cutoff": cutoff},
+    )
+    out: dict[int, date] = {}
+    for row in rows:
+        if not row or row[0] is None:
+            continue
+        parsed = _as_date(row[1])
+        if parsed is not None:
+            out[int(row[0])] = parsed
+    return out
 
 
 def load_partitions(
@@ -153,7 +234,23 @@ def load_partitions(
         for cik, parts in grouped.items()
         for partition_id, period_end, total, residual, confidence, evidence, extractor in (meta[cik],)
     )
-    return _enrich_partition_descriptions(connection, raw_partitions)
+    enriched = _enrich_partition_descriptions(connection, raw_partitions)
+    latest_rev_by_cik = _latest_revenue_periods_by_cik(
+        connection,
+        ciks=[p.cik for p in enriched],
+        cutoff=cutoff,
+    )
+    if not latest_rev_by_cik:
+        return enriched
+    flagged: list[IssuerPartition] = []
+    for p in enriched:
+        part_end = _as_date(p.period_end)
+        latest_rev = latest_rev_by_cik.get(p.cik)
+        if part_end is not None and latest_rev is not None and part_end < latest_rev:
+            flagged.append(replace(p, stale_partition=True, latest_revenue_period_end=latest_rev))
+        else:
+            flagged.append(p)
+    return tuple(flagged)
 
 
 def governed_members(connection: Connection[Any], *, run_id: str) -> dict[int, str]:
@@ -273,13 +370,16 @@ def _accession_of(evidence_ref: str) -> str:
 
 
 def _status_dimensions(
-    purity: ThemePurity, _definition: ThemeDefinition
+    purity: ThemePurity, _definition: ThemeDefinition, *, stale_partition: bool = False
 ) -> tuple[AvailabilityStatus, InputEvidenceStatus]:
-    return coverage_status_dimensions(
+    availability, evidence = coverage_status_dimensions(
         value_present=purity.result.value is not None,
         confidence=purity.result.confidence,
         fully_evidenced=purity.unclassified_revenue == 0 and purity.partition_residual == 0,
     )
+    if stale_partition and purity.result.value is not None:
+        return (AvailabilityStatus.STALE, InputEvidenceStatus.DEGRADED)
+    return (availability, evidence)
 
 
 def _refused(
@@ -373,6 +473,11 @@ def compute_for_theme(
         minimum_classified_share=definition.minimum_classified_share,
         gross_segments=partition.extractor in GROSS_PARTITION_RULES,
     )
+    if partition.stale_partition and STALE_PERIOD not in purity.result.flags:
+        purity = replace(
+            purity,
+            result=purity.result.model_copy(update={"flags": [*purity.result.flags, STALE_PERIOD]}),
+        )
     return purity, classification.extractor
 
 
@@ -511,7 +616,7 @@ def materialize_theme_purity(
     written_subjects: set[str] = set()
     for partition, definition, subject_id, purity, extractor in computed:
         written_subjects.add(subject_id)
-        availability, evidence = _status_dimensions(purity, definition)
+        availability, evidence = _status_dimensions(purity, definition, stale_partition=partition.stale_partition)
         connection.execute(
             _INSERT_SQL,
             (

@@ -372,3 +372,102 @@ def test_never_backfilled_caches_universe_issuers_and_respects_deadline_and_sens
     err_skips = list(standards_lane.standard_backfill_catchup_sensor(ctx))
     assert len(err_skips) == 1 and isinstance(err_skips[0], dg.SkipReason)
     assert "QueryCanceled" in str(err_skips[0].skip_message)
+
+
+def test_stale_segment_partition_predating_newer_revenue_is_flagged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Partitions predating newer annual consolidated_revenue carry `stale_period` and STALE/DEGRADED status (#2128)."""
+    cutoff = datetime(2026, 6, 1, tzinfo=UTC)
+    run_id = "capture-run:" + "b" * 64
+
+    class _FakeCur:
+        def __init__(self, conn: _FakeConn) -> None:
+            self._conn = conn
+            self._res: list[tuple[Any, ...]] = []
+
+        def __enter__(self) -> _FakeCur:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+        def execute(self, sql: str, params: Any = None) -> _FakeCur:
+            low = " ".join(sql.lower().split())
+            if low.startswith("select to_regclass("):
+                self._res = [(params[0],)]
+            else:
+                self._res = self._conn.execute(sql, params).fetchall()
+            return self
+
+        def fetchone(self) -> tuple[Any, ...] | None:
+            return self._res[0] if self._res else None
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            return self._res
+
+    class _Res:
+        def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+            self._rows = rows
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            return self._rows
+
+    class _FakeConn:
+        def __init__(self) -> None:
+            self.inserted: list[tuple[Any, ...]] = []
+
+        def cursor(self) -> _FakeCur:
+            return _FakeCur(self)
+
+        def execute(self, sql: str, params: Any = None) -> _Res:
+            low = " ".join(sql.lower().split())
+            if "join staging.core_snapshot_members" in low and "raw.capture_source_vintages" in low:
+                return _Res([("issuer:aapl", "companyfacts:CIK0000320193")])
+            if "join staging.core_snapshot_members" in low:
+                return _Res([("issuer:aapl",)])
+            if "from vintage v" in low:
+                return _Res(
+                    [
+                        (
+                            320193,
+                            "part:aapl:2024",
+                            date(2024, 9, 28),
+                            Decimal("391000000000"),
+                            Decimal("0"),
+                            "Products",
+                            Decimal("391000000000"),
+                            "rule:ixbrl-10k:v1",
+                            Decimal("0.95"),
+                            "accession=0000320193-24-000123",
+                        )
+                    ]
+                )
+            if "latest_revenue_period_end" in low:
+                return _Res([(320193, date(2025, 9, 27))])
+            if "from mart.entity_identity" in low:
+                return _Res([("issuer:aapl", "AAPL")])
+            if low.startswith("insert into mart.issuer_theme_purity"):
+                assert isinstance(params, tuple)
+                self.inserted.append(params)
+            return _Res([])
+
+    class _Classification:
+        extractor = "model:test"
+        verdicts = [True]
+
+    monkeypatch.setattr(theme_purity.llm, "classify_segments", lambda *_a, **_k: _Classification())
+
+    conn = _FakeConn()
+    theme_def = THEMES["semiconductors"]
+    theme_purity.materialize_theme_purity(
+        conn,  # type: ignore[arg-type]
+        run_id=run_id,
+        cutoff=cutoff,
+        themes=(theme_def,),
+        tickers={"issuer:aapl": "AAPL"},
+        persist_invocations=False,
+    )
+    assert len(conn.inserted) == 1
+    row = conn.inserted[0]
+    assert row[18] == ["stale_period"]
+    assert row[20] == "stale"
+    assert row[21] == "degraded"

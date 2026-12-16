@@ -99,3 +99,10 @@ def test_read_schema_names_missing_objects(monkeypatch: pytest.MonkeyPatch) -> N
     row = topt_baseline.read_schema("postgresql://readonly.example/truealpha")
     assert row.state == "fail"
     assert "missing required database objects: app, raw, role:mart_readonly" in row.text
+
+
+def test_head_sql_and_governed_head_sql_align_on_served_head() -> None:
+    from data_engine.datahub import question_coverage
+
+    assert "factor_id = 'gross_profit_per_employee'" in topt_baseline.HEAD_SQL
+    assert "from mart.served_head" in question_coverage.GOVERNED_HEAD_SQL

@@ -920,14 +920,53 @@ def test_the_purity_summary_counts_rows_and_carries_no_value(monkeypatch, writte
 
 def test_a_failing_purity_op_is_a_red_verdict_and_a_red_run(monkeypatch, written) -> None:
     from data_engine.datahub import question_coverage
+    from data_engine.datahub.capture_core import theme_purity
 
     def crash(*_a: Any, **_k: Any) -> None:
         raise RuntimeError("filing-extraction-model: HTTP 401")
 
-    monkeypatch.setattr(psycopg, "connect", _Sink())
-    monkeypatch.setattr(question_coverage, "governed_head", crash)
-    # The run the pointer sensor launches: it recomputes, so the purity op is the first to ask
-    # for the head (the fallback's start op would ask first, and fail before purity ran).
+    class _Conn(_Sink):
+        def commit(self) -> None:
+            return None
+
+        def rollback(self) -> None:
+            return None
+
+    cutoff = datetime(2026, 9, 16, 22, 45, tzinfo=UTC)
+    head = question_coverage.GovernedHead("universe:topt-us-2026-03-31", "capture-run:" + "c" * 64, cutoff)
+    monkeypatch.setattr(psycopg, "connect", _Conn())
+    monkeypatch.setattr(question_coverage, "governed_head", lambda *_a, **_k: head)
+    monkeypatch.setattr(standards, "_universe_tickers", lambda *_a, **_k: {})
+    monkeypatch.setattr(theme_purity, "materialize_theme_purity", crash)
+
+    persisted_reports: list[str] = []
+    monkeypatch.setattr(
+        question_coverage,
+        "compile_report",
+        lambda *_a, **_k: {
+            "universe": "topt",
+            "universe_id": head.universe_id,
+            "run_id": head.run_id,
+            "cutoff": cutoff.isoformat(),
+            "denominator": 1,
+            "questions": {
+                "q1": {
+                    "answered": 1,
+                    "denominator": 1,
+                    "actionable_denominator": 1,
+                    "actionable_coverage_pct": 100.0,
+                    "pipeline_gap": 0,
+                    "unavailable": {},
+                    "missing": 0,
+                }
+            },
+        },
+    )
+    monkeypatch.setattr(
+        question_coverage,
+        "persist",
+        lambda *_a, **_k: persisted_reports.append(head.run_id) or "question-coverage-report:1",
+    )
     request = standards.head_reports_request(
         "topt",
         "2026-09-16T23:30:00+00:00",
@@ -937,7 +976,8 @@ def test_a_failing_purity_op_is_a_red_verdict_and_a_red_run(monkeypatch, written
     result = standards.head_reports_pipeline_job.execute_in_process(run_config=request.run_config, raise_on_error=False)
     assert not result.success
     universe = "topt"
-    assert [(row["check"], row["ok"]) for row in written] == [(f"theme_purity@{universe}", False)]
+    assert persisted_reports == [head.run_id], "run_question_coverage must still persist despite upstream failure"
+    assert (f"theme_purity@{universe}", False) in [(row["check"], row["ok"]) for row in written]
     assert written[0]["summary"].startswith("failed: RuntimeError — see Dagster run ")
 
 

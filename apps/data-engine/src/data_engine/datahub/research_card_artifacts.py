@@ -393,6 +393,8 @@ def materialize_head_research_cards(
 
     cards_to_generate: list[tuple[str, str, ResearchCard]] = []
     strategy_id = "large_model_value_v0"
+    build_failed = 0
+    top_subject_ids: list[str] = []
 
     ranking_req = ResearchReportRequest(
         report_kind=ResearchReportKind.THEME_RANKING,
@@ -401,20 +403,30 @@ def materialize_head_research_cards(
         section_kinds=(ReportSectionKind.VALUATION, ReportSectionKind.STRATEGY_SUMMARY, ReportSectionKind.RANKING),
         strategy_id=strategy_id,
     )
-    ranking_report = build_research_report(ranking_req, repository, context=context)
-    ranking_card = build_card(ranking_report, CardKind.RANKING)
-    ranking_ctx = build_strategy_context_from_report(ranking_report, strategy_id=strategy_id)
-    ranking_card = enrich_card_metadata(ranking_card, ranking_report, strategy_context=ranking_ctx)
-    ranking_card = _first_card_page(ranking_card)
-    cards_to_generate.append((run_id, "theme:large_model_value", ranking_card))
+    try:
+        ranking_report = build_research_report(ranking_req, repository, context=context)
+        ranking_card = build_card(ranking_report, CardKind.RANKING)
+        ranking_ctx = build_strategy_context_from_report(ranking_report, strategy_id=strategy_id)
+        ranking_card = enrich_card_metadata(ranking_card, ranking_report, strategy_context=ranking_ctx)
+        ranking_card = _first_card_page(ranking_card)
+        cards_to_generate.append((run_id, "theme:large_model_value", ranking_card))
 
-    if include_strategy_summary:
-        summary_card = build_card(ranking_report, CardKind.STRATEGY_SUMMARY)
-        summary_card = enrich_card_metadata(summary_card, ranking_report, strategy_context=ranking_ctx)
-        summary_card = _first_card_page(summary_card)
-        cards_to_generate.append((run_id, "theme:large_model_value", summary_card))
+        if include_strategy_summary:
+            summary_card = build_card(ranking_report, CardKind.STRATEGY_SUMMARY)
+            summary_card = enrich_card_metadata(summary_card, ranking_report, strategy_context=ranking_ctx)
+            summary_card = _first_card_page(summary_card)
+            cards_to_generate.append((run_id, "theme:large_model_value", summary_card))
 
-    top_subject_ids = [s.subject_id for s in ranking_report.subjects[:max_entities] if s.subject_id]
+        top_subject_ids = [s.subject_id for s in ranking_report.subjects[:max_entities] if s.subject_id]
+    except Exception as exc:  # noqa: BLE001
+        build_failed += 1
+        logger.warning(
+            "research_card_artifacts failed building ranking report for %s (%s): %s",
+            universe,
+            run_id,
+            exc,
+        )
+
     for subject_id in top_subject_ids:
         company_req = ResearchReportRequest(
             report_kind=ResearchReportKind.COMPANY,
@@ -427,10 +439,19 @@ def materialize_head_research_cards(
             ),
             strategy_id=strategy_id,
         )
-        company_report = build_research_report(company_req, repository, context=context)
-        company_card = build_card(company_report, CardKind.COMPANY)
-        company_card = enrich_card_metadata(company_card, company_report)
-        cards_to_generate.append((run_id, subject_id, company_card))
+        try:
+            company_report = build_research_report(company_req, repository, context=context)
+            company_card = build_card(company_report, CardKind.COMPANY)
+            company_card = enrich_card_metadata(company_card, company_report)
+            cards_to_generate.append((run_id, subject_id, company_card))
+        except Exception as exc:  # noqa: BLE001
+            build_failed += 1
+            logger.warning(
+                "research_card_artifacts failed building company report for %s (%s): %s",
+                subject_id,
+                run_id,
+                exc,
+            )
 
     etf_run_id = run_id
     etf_rows = connection.execute(
@@ -482,12 +503,21 @@ def materialize_head_research_cards(
             section_kinds=(ReportSectionKind.ETF_VIRTUAL_COMPANY, ReportSectionKind.VALUATION),
             strategy_id=strategy_id,
         )
-        etf_report = build_research_report(etf_req, repository, context=context)
-        etf_card = build_card(etf_report, CardKind.ETF)
-        etf_card = enrich_card_metadata(etf_card, etf_report)
-        cards_to_generate.append((etf_run_id, fund_id, etf_card))
+        try:
+            etf_report = build_research_report(etf_req, repository, context=context)
+            etf_card = build_card(etf_report, CardKind.ETF)
+            etf_card = enrich_card_metadata(etf_card, etf_report)
+            cards_to_generate.append((etf_run_id, fund_id, etf_card))
+        except Exception as exc:  # noqa: BLE001
+            build_failed += 1
+            logger.warning(
+                "research_card_artifacts failed building etf report for %s (%s): %s",
+                fund_id,
+                etf_run_id,
+                exc,
+            )
 
-    return _materialize_card_list(
+    counts = _materialize_card_list(
         connection,
         cards_to_generate,
         convention=convention,
@@ -495,3 +525,6 @@ def materialize_head_research_cards(
         now=now,
         transport=transport,
     )
+    if build_failed > 0:
+        counts["failed"] = counts.get("failed", 0) + build_failed
+    return counts

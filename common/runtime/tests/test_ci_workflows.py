@@ -29,7 +29,7 @@ EXPECTED_CELL_CHECKS = {
     "staging.operation": ["smoke"],
     "staging.post": ["health", "walk_tree"],
     "prod.operation": ["smoke"],
-    "prod.post": ["health", "walk_tree"],
+    "prod.post": ["health", "walk_tree", "prod_verdicts"],
     "scheduled_audit": ["health", "nightly_verdicts"],
 }
 
@@ -135,7 +135,7 @@ def test_checks_without_uv_sync_bootstrap_never_invoke_cold_uv_run() -> None:
         if "uv sync" not in (check.bootstrap or ""):
             assert "uv run" not in cmd, f"{check.id} invokes `uv run` without `uv sync` bootstrap: {cmd}"
 
-    for check_id in ("nightly_verdicts",):
+    for check_id in ("nightly_verdicts", "prod_verdicts"):
         row = next(r for r in hooks.checks if r.id == check_id)
         res = subprocess.run(
             ["sh", "-c", f"{row.argv[-1]} --help"],
@@ -146,7 +146,7 @@ def test_checks_without_uv_sync_bootstrap_never_invoke_cold_uv_run() -> None:
             timeout=30,
         )
         assert res.returncode == 0, res.stderr
-        assert check_id in res.stdout
+        assert "nightly_verdicts" in res.stdout
 
 
 def test_ci_retry_uv_retries_transient_zip_header_and_fails_fast_on_lock_error(tmp_path: Path) -> None:

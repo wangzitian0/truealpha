@@ -1257,7 +1257,10 @@ def tangible_common_equity_components(
                 intangible_basis="equity_no_goodwill_no_separate_intangibles",
                 period_end=latest_equity,
             )
-        return TangibleCommonEquityComponents()
+        return TangibleCommonEquityComponents(
+            stockholders_equity=equity[latest_equity],
+            preferred_stock_value=series("preferred_stock_value").get(latest_equity),
+        )
     shared_dates = [
         d
         for d in sorted((set(equity) & set(goodwill)), reverse=True)
@@ -1284,7 +1287,11 @@ def tangible_common_equity_components(
             intangible_basis="equity_minus_goodwill_no_separate_intangibles",
             period_end=latest_equity,
         )
-    return TangibleCommonEquityComponents()
+    return TangibleCommonEquityComponents(
+        stockholders_equity=equity[latest_equity],
+        preferred_stock_value=series("preferred_stock_value").get(latest_equity),
+        goodwill=goodwill.get(latest_equity),
+    )
 
 
 def _vintage(datum: _Datum) -> dict[str, Any]:

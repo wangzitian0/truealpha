@@ -1005,3 +1005,79 @@ def test_card_validation_and_persist_rollbacks_preserve_model_invocations_and_av
     assert res == {"written": 0, "model_glm": 0, "failed": 2, "skipped_existing": 0}
     assert tx_state_during_http == [False, False]
     assert conn.committed_invocations == [bad_card.card_id, persist_card.card_id]
+
+
+def test_materialize_head_research_cards_isolates_per_report_build_failures(monkeypatch: Any) -> None:
+    cutoff = datetime(2026, 9, 30, 0, 0, tzinfo=UTC)
+    persisted: list[str] = []
+
+    class _FakeReport:
+        def __init__(self, kind: str, subject_ids: list[str]) -> None:
+            self.report_id = f"report:{kind}"
+            self.cutoff_at = cutoff
+            self.subjects = [SimpleNamespace(subject_id=sid) for sid in subject_ids]
+            self.sections = ()
+
+    def _fake_build_report(req: Any, _repo: Any, *, context: Any = None) -> _FakeReport:
+        if req.target_entity_ids == ("issuer:bad",):
+            raise RuntimeError("broken company report")
+        if req.target_entity_ids == ("etf:bad",):
+            raise ValueError("broken etf report")
+        if req.target_entity_ids == ("theme:large_model_value",):
+            return _FakeReport("ranking", ["issuer:bad", "issuer:good"])
+        return _FakeReport("ok", list(req.target_entity_ids))
+
+    def _fake_build_card(report: _FakeReport, card_kind: CardKind) -> mod.ResearchCard:
+        return mod.ResearchCard(
+            card_kind=card_kind,
+            title=f"Title {card_kind.value}",
+            cutoff_at=cutoff,
+            generated_from_report_id=report.report_id,
+            research_risk_note="Research output only.",
+            source_attribution="fixture",
+            subjects=tuple(
+                CardSubject(
+                    subject_id=s.subject_id,
+                    display_name=s.subject_id,
+                    ticker=s.subject_id.upper(),
+                    availability=AvailabilityStatus.AVAILABLE,
+                    claim_class=ClaimClass.RESEARCH_HYPOTHESIS,
+                    metrics=(),
+                )
+                for s in report.subjects
+            ),
+        )
+
+    class _FakeConn:
+        def execute(self, sql: str, _params: Any = None) -> Any:
+            if "from mart.fund_virtual_company" in sql:
+                return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [("etf:bad",), ("etf:good",)])
+            return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [])
+
+    monkeypatch.setattr(mod, "MartResearchReadRepository", lambda **_k: object())
+    monkeypatch.setattr(mod, "build_research_report", _fake_build_report)
+    monkeypatch.setattr(mod, "build_card", _fake_build_card)
+    monkeypatch.setattr(mod, "build_strategy_context_from_report", lambda _r, **_k: None)
+    monkeypatch.setattr(mod, "enrich_card_metadata", lambda card, _r, **_k: card)
+    monkeypatch.setattr(
+        mod,
+        "generate_xhs_card_html",
+        lambda *_a, **_k: SimpleNamespace(
+            html="<html></html>",
+            render_mode="model_glm",
+            model="glm-5.3-flash",
+            invocation_id="inv:3",
+            prompt_sha256="c" * 64,
+        ),
+    )
+    monkeypatch.setattr(mod, "persist_card_artifact", lambda _conn, **kw: persisted.append(kw["subject_key"]))
+
+    counts = mod.materialize_head_research_cards(
+        _FakeConn(),  # type: ignore[arg-type]
+        run_id="capture-run:" + "d" * 64,
+        cutoff=cutoff,
+        universe="topt",
+        max_entities=5,
+    )
+    assert counts == {"written": 4, "model_glm": 4, "failed": 2, "skipped_existing": 0}
+    assert persisted == ["theme:large_model_value", "theme:large_model_value", "issuer:good", "etf:good"]

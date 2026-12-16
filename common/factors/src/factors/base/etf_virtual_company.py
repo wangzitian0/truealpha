@@ -28,6 +28,7 @@ class HoldingLine:
     gross_profit: Decimal | None = None
     employees: Decimal | None = None
     gppe: Decimal | None = None
+    valuation_basis: str | None = None
 
     @property
     def resolved(self) -> bool:
@@ -132,7 +133,11 @@ def consolidate_fund(
         (line.weight * line.valuation_gap for line in valued_lines if line.weight is not None),  # type: ignore[operator]
         _ZERO,
     )
-    confidences = [line.confidence for line in valued_lines if line.confidence is not None]
+    confidences = [
+        line.confidence
+        for line in valued_lines
+        if line.confidence is not None and not (line.valuation_basis == "price_to_sales" and line.confidence <= _ZERO)
+    ]
     availability: DataAvailability = "verified" if valued >= total else "unverified"
     flags = [
         *(["partial_valued_mass"] if valued < resolved else []),

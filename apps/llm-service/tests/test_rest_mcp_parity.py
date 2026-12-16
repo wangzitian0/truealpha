@@ -48,6 +48,9 @@ def _openapi_operations() -> dict[str, dict[str, Any]]:
     return ops
 
 
+_UNSET = object()
+
+
 def _deref(schema: dict[str, Any], defs: dict[str, Any]) -> dict[str, Any]:
     if "$ref" in schema:
         name = schema["$ref"].rsplit("/", 1)[-1]
@@ -58,6 +61,15 @@ def _deref(schema: dict[str, Any], defs: dict[str, Any]) -> dict[str, Any]:
             if len(non_null) == 1:
                 return _deref(non_null[0], defs)
     return schema
+
+
+def _prop_default(prop_schema: dict[str, Any], defs: dict[str, Any], *, is_required: bool) -> Any:
+    if "default" in prop_schema:
+        return prop_schema["default"]
+    resolved = _deref(prop_schema, defs)
+    if "default" in resolved:
+        return resolved["default"]
+    return _UNSET if is_required else None
 
 
 def _output_signatures(schema: dict[str, Any], defs: dict[str, Any]) -> list[frozenset[str]]:
@@ -105,32 +117,49 @@ async def test_cf3_all_21_mcp_tools_match_openapi_input_and_output_schemas() -> 
     for tool in sorted(tools, key=lambda t: t.name):
         meta = openapi_ops[tool.name]["meta"]
 
-        # 1. Input schema parity (REST parameters or requestBody vs MCP inputSchema)
+        # 1. Input schema & default-value parity (REST parameters or requestBody vs MCP inputSchema)
         rest_props: set[str] = set()
         rest_required: set[str] = set()
+        rest_defaults: dict[str, Any] = {}
         for param in meta.get("parameters", []):
-            rest_props.add(param["name"])
-            if param.get("required"):
-                rest_required.add(param["name"])
+            name = param["name"]
+            is_req = bool(param.get("required"))
+            rest_props.add(name)
+            if is_req:
+                rest_required.add(name)
+            rest_defaults[name] = _prop_default(param.get("schema", {}), openapi_schemas, is_required=is_req)
         rb = meta.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema")
         if rb:
             body_obj = _deref(rb, openapi_schemas)
-            rest_props.update(body_obj.get("properties", {}))
-            rest_required.update(body_obj.get("required", []))
+            body_props = body_obj.get("properties", {})
+            body_req = set(body_obj.get("required", []))
+            rest_props.update(body_props)
+            rest_required.update(body_req)
+            for name, prop_schema in body_props.items():
+                rest_defaults[name] = _prop_default(prop_schema, openapi_schemas, is_required=name in body_req)
 
         in_schema = tool.inputSchema
         in_defs = in_schema.get("$defs", {})
         if "request" in in_schema.get("properties", {}):
             req_obj = _deref(in_schema["properties"]["request"], in_defs)
-            mcp_props = set(req_obj.get("properties", {}))
+            mcp_prop_map = req_obj.get("properties", {})
+            mcp_props = set(mcp_prop_map)
             mcp_required = set(req_obj.get("required", []))
         else:
-            mcp_props = set(in_schema.get("properties", {}))
+            mcp_prop_map = in_schema.get("properties", {})
+            mcp_props = set(mcp_prop_map)
             mcp_required = set(in_schema.get("required", []))
+        mcp_defaults = {
+            name: _prop_default(prop_schema, in_defs, is_required=name in mcp_required)
+            for name, prop_schema in mcp_prop_map.items()
+        }
 
         assert mcp_props == rest_props, f"{tool.name} input fields drifted: mcp={mcp_props} rest={rest_props}"
         assert mcp_required == rest_required, (
             f"{tool.name} required inputs drifted: mcp={mcp_required} rest={rest_required}"
+        )
+        assert mcp_defaults == rest_defaults, (
+            f"{tool.name} input defaults drifted: mcp={mcp_defaults} rest={rest_defaults}"
         )
 
         # 2. Output schema parity (strict typed object(s), identical property sets, zero raw dict fallback)

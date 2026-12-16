@@ -1136,3 +1136,52 @@ def test_governed_pointers_enforcement(capsys: pytest.CaptureFixture[str]) -> No
     missing_qqq = [{"universe_id": "universe:topt-us-2026-03-31", "freshness": "fresh", "availability": "available"}]
     assert _run(_all_green(), governed_pointers=missing_qqq) == 1
     assert "missing pointer for scheduled lane universe-list:qqq" in capsys.readouterr().err
+
+
+def test_check_governed_pointers_flag_enforces_strict_pointer_freshness(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _release_repo(tmp_path)
+    sp500 = set(_sp500_checks())
+    verdicts = [
+        {"check": name, "ran_at": (datetime.now(UTC) - timedelta(hours=2)).isoformat(), "ok": True, "summary": "ok"}
+        for name in sorted(EXPECTED)
+        if name not in sp500
+    ]
+
+    def _get_with_pointers(pointers: object):
+        def _get(_url: str) -> tuple[int, str]:
+            return 200, json.dumps(
+                {
+                    "git_sha": "v0.0.70",
+                    "data_engine_git_sha": "v0.0.70",
+                    "governed_pointers": pointers,
+                    "nightly_verdicts": verdicts,
+                }
+            )
+
+        return _get
+
+    reader = _module.git_release_reader(str(repo))
+    contract_reader = _module.git_release_reader(str(repo), path=_module.RELEASE_CONTRACT_PATH)
+
+    for bad_pointers, expected_err in (
+        ("unknown", "governed_pointers is missing or empty"),
+        ([], "governed_pointers is missing or empty"),
+        (
+            [{"universe_id": "universe:topt-us-2026-06-30", "freshness": "stale", "availability": "available"}],
+            "freshness='stale'",
+        ),
+    ):
+        assert (
+            check(
+                URL,
+                environment="production",
+                http_get=_get_with_pointers(bad_pointers),
+                reader=reader,
+                contract_reader=contract_reader,
+                check_governed_pointers=True,
+            )
+            == 1
+        )
+        assert expected_err in capsys.readouterr().err

@@ -2466,7 +2466,7 @@
           "persist": {
             "type": "boolean",
             "title": "Persist",
-            "default": true
+            "default": false
           }
         },
         "type": "object",

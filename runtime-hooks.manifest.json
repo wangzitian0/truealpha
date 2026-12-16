@@ -2,6 +2,9 @@
   "schema_version": 3,
   "service": "truealpha/app",
   "inherit": "sdk",
+  "schema_check": {
+    "sql_migrations_dir": "db/migrations"
+  },
   "checks": [
     {
       "id": "code_checks",
@@ -148,6 +151,27 @@
       "checkout_lineage": true,
       "cells": [
         "scheduled_audit"
+      ]
+    },
+    {
+      "id": "prod_verdicts",
+      "argv": [
+        "sh",
+        "-c",
+        "PYTHONPATH=common/runtime/src python3 -m truealpha_tools.nightly_verdicts \"${APP_URL%/}/api/health\" --environment \"$ENVIRONMENT\" --repo . --check-governed-pointers"
+      ],
+      "needs": [
+        "running_service"
+      ],
+      "writes": false,
+      "accepts_scale": false,
+      "timeout_seconds": 60,
+      "required_env": [
+        "APP_URL"
+      ],
+      "checkout_lineage": true,
+      "cells": [
+        "prod.post"
       ]
     }
   ]

@@ -66,7 +66,7 @@ if (livePages.length === 0) {
 
 const ID_PATTERN =
   /(issuer:(?:lei|cik):[A-Z0-9]{10,}|security:(?:cusip|figi):[A-Za-z0-9]{9,}|listing:x[a-z]+:[a-z0-9.]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
-const VALUE_LEAK_PATTERN = /\bundefined\b|\[object Object\]|\bNaN\b/;
+const VALUE_LEAK_PATTERN = /\bundefined\b|\[object Object\]|\bNaN\b|\bnull\b/;
 
 /** Reject visible leaked JS values (`undefined`, `NaN`, `[object Object]`) on any rendered surface. */
 async function assertNoValueLeaks(page, path, problems) {
@@ -114,17 +114,25 @@ async function assertNoVisibleRawIds(page, path, problems) {
   if (match) problems.push(`visible raw id: ${match[0]}`);
 }
 
-const POPULATED_TABLE_SELECTORS = {
+const POPULATED_RESEARCH_TABLE_SELECTORS = {
   "/research/rankings": "tbody tr",
   "/research/coverage": 'table:has(caption:has-text("Wide panel inputs")) tbody tr',
   "/research/holdings": "tbody tr",
   "/research/themes": "tbody tr",
   "/research/library": "table tbody tr",
+  "/research/backtest": "tbody tr",
+};
+const POPULATED_ADMIN_TABLE_SELECTORS = {
+  "/admin": "tbody tr",
+  "/admin/datahub": "tbody tr",
+  "/admin/settings": "tbody tr",
 };
 
-/** Log research table row counts and require non-empty tables in populated mode (#2011, #2130). */
+/** Log research/admin table row counts and require non-empty tables in populated mode (#2011, #2128, #2130). */
 async function logResearchRowCount(page, path, role, problems) {
-  const selector = POPULATED_TABLE_SELECTORS[path];
+  const selector =
+    POPULATED_RESEARCH_TABLE_SELECTORS[path] ||
+    (role === "administrator" ? POPULATED_ADMIN_TABLE_SELECTORS[path] : undefined);
   if (!selector) return;
   const rowCount = await page.locator(selector).count();
   console.log(`  fact [${role}] ${path} (${DATA_STATE}): ${rowCount} table row(s)`);
@@ -213,7 +221,8 @@ async function assertCurrentNavLink(page, path, problems) {
   const current = nav.locator('[aria-current="page"]');
   const count = await current.count();
 
-  if (!destinations.includes(path)) {
+  const matchedDest = destinations.find((d) => path === d || path.startsWith(`${d}/`));
+  if (!matchedDest) {
     if (count !== 0) problems.push(`${path} is not a nav destination but ${count} link(s) claim to be current`);
     return;
   }
@@ -222,11 +231,23 @@ async function assertCurrentNavLink(page, path, problems) {
     return;
   }
   const href = await current.first().getAttribute("href");
-  if (href !== path) problems.push(`nav marks ${href} current on ${path}`);
+  if (href !== matchedDest) problems.push(`nav marks ${href} current on ${path}`);
+}
+
+/** Layout, nav, identity, and value/ID-leak invariants checked on both static and dynamic routes. */
+async function assertCommonPageChecks(page, path, finalPath, role, problems) {
+  if (finalPath === "/login" && path !== "/login") problems.push("bounced to /login while authenticated");
+  await assertNoReadError(page, path, problems);
+  await assertNoValueLeaks(page, path, problems);
+  await assertNoVisibleRawIds(page, path, problems);
+  await assertOperateChromeMembership(page, path, problems, role);
+  await assertWorldSwitch(page, path, problems, role);
+  await assertSignedInIdentity(page, path, problems);
+  await assertCurrentNavLink(page, finalPath, problems);
 }
 
 /** Follow the first dynamic `[id]` link when present so dynamic routes are smoke-tested when data exists. */
-async function assertDynamicDetailRenders(page, path, problems, spec) {
+async function assertDynamicDetailRenders(page, path, role, problems, spec) {
   if (path !== spec.listPath || DATA_STATE !== "populated") return;
 
   const found = await findDetailLink(page, spec.hrefPrefix);
@@ -258,7 +279,8 @@ async function assertDynamicDetailRenders(page, path, problems, spec) {
     problems.push(`${spec.name}: ${href} answered HTTP ${status}`);
     return;
   }
-  await assertNoReadError(page, href, problems);
+  const detailFinalPath = new URL(page.url()).pathname;
+  await assertCommonPageChecks(page, href, detailFinalPath, role, problems);
   const section = page.locator(`section[aria-labelledby="${spec.headingId}"]`);
   try {
     await section.locator(`#${spec.headingId}`).waitFor({ state: "visible", timeout: 15000 });
@@ -266,7 +288,6 @@ async function assertDynamicDetailRenders(page, path, problems, spec) {
     problems.push(`${spec.name}: #${spec.headingId} is not visible on ${href}`);
     return;
   }
-  await assertNoVisibleRawIds(page, href, problems);
   const leak = (await section.innerText()).match(VALUE_LEAK_PATTERN);
   if (leak) problems.push(`${spec.name}: ${href} shows "${leak[0]}"`);
   if (spec.name === "backtest-detail") {
@@ -314,16 +335,9 @@ async function checkRoute(page, path, role, pageErrors) {
   const finalPath = new URL(page.url()).pathname;
   const problems = [];
   if (status === null || status >= 400) problems.push(`HTTP ${status}`);
-  if (finalPath === "/login" && path !== "/login") problems.push("bounced to /login while authenticated");
-  await assertNoReadError(page, path, problems);
-  await assertNoValueLeaks(page, path, problems);
-  await assertNoVisibleRawIds(page, path, problems);
+  await assertCommonPageChecks(page, path, finalPath, role, problems);
   await logResearchRowCount(page, path, role, problems);
   await assertClaimCeiling(page, path, problems);
-  await assertOperateChromeMembership(page, path, problems, role);
-  await assertWorldSwitch(page, path, problems, role);
-  await assertSignedInIdentity(page, path, problems);
-  await assertCurrentNavLink(page, finalPath, problems);
   if (path === "/research/library" && DATA_STATE === "populated") {
     const previewBtn = page.locator('[data-testid="library-report-preview-button"]');
     if ((await previewBtn.count()) === 0) {
@@ -344,7 +358,7 @@ async function checkRoute(page, path, role, pageErrors) {
       : null;
   // Dynamic detail links navigate away from the current list page, so inspect them last.
   for (const spec of DYNAMIC_DETAIL_SPECS) {
-    await assertDynamicDetailRenders(page, path, problems, spec);
+    await assertDynamicDetailRenders(page, path, role, problems, spec);
   }
   if (path === "/research/rankings" && DATA_STATE === "populated") {
     await assertFirstRankedIssuerTrace(page, firstRankedEntityHref, problems);
@@ -365,17 +379,37 @@ async function walkRoutes(role, context, pageErrors, { warmUp = false } = {}) {
     }
   }
   const page = await context.newPage();
+  const baseOrigin = new URL(BASE).origin;
   page.on("response", (res) => {
     const status = res.status();
     if (status < 400) return;
-    let reqPath = "";
+    let parsedUrl;
     try {
-      reqPath = new URL(res.url()).pathname;
+      parsedUrl = new URL(res.url());
     } catch {
       return;
     }
-    if (!reqPath.startsWith("/api/v1/")) return;
-    if (role !== "administrator" && reqPath.startsWith("/api/v1/admin") && status === 403) return;
+    if (parsedUrl.origin !== baseOrigin) return;
+    const reqPath = parsedUrl.pathname;
+    const resourceType = res.request().resourceType();
+    const isRelevantPath =
+      reqPath.startsWith("/api/v1/") ||
+      reqPath === "/api/health" ||
+      reqPath.startsWith("/_next/") ||
+      resourceType === "document" ||
+      parsedUrl.searchParams.has("_rsc") ||
+      reqPath === "/" ||
+      reqPath === "/login" ||
+      reqPath.startsWith("/research") ||
+      reqPath.startsWith("/admin");
+    if (!isRelevantPath) return;
+    if (
+      role !== "administrator" &&
+      (reqPath.startsWith("/api/v1/admin") || reqPath.startsWith("/admin")) &&
+      status === 403
+    ) {
+      return;
+    }
     let pagePath = "/";
     try {
       pagePath = new URL(page.url()).pathname;

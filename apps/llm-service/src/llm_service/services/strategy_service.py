@@ -280,7 +280,12 @@ def get_rankings(
             return rep, {}, {}, {}
         d_map = load_entity_display_items_from_cursor(cur)
         p_map = read_strategy_provenance(cur, rep.strategy_run_id) if rep.strategy_run_id else {}
-        w_panel = _load_wide_panel_from_cursor(cur, GPPE_VARIANT_KEYS + RANKING_PANEL_INPUT_KEYS)
+        w_panel = _load_wide_panel_from_cursor(
+            cur,
+            GPPE_VARIANT_KEYS + RANKING_PANEL_INPUT_KEYS,
+            universe=norm_universe,
+            strategy_run_id=rep.strategy_run_id,
+        )
         return rep, d_map, p_map, w_panel
 
     report, display_map, prov_map, wide_panel = with_mart_readonly(_q, database_url=database_url)

@@ -724,7 +724,12 @@ def test_bank_tce_preferred_intangibles_ppp_and_stale_guardrails() -> None:
             }
         }
     }
-    assert tangible_common_equity_components(facts_stale_tce, cutoff, OperatingBranch.FINANCIAL).period_end is None
+    stale_tce = tangible_common_equity_components(facts_stale_tce, cutoff, OperatingBranch.FINANCIAL)
+    assert stale_tce.period_end is None
+    assert stale_tce.stockholders_equity is not None
+    assert stale_tce.stockholders_equity.value == Decimal("29000000000")
+    assert stale_tce.goodwill is not None
+    assert stale_tce.goodwill.value == Decimal("8000000000")
 
 
 def test_resolve_ruleset_upgrades_older_default_series_version() -> None:
@@ -996,9 +1001,10 @@ def test_bank_tce_handles_core_deposit_indefinite_combined_shared_date_and_no_se
             }
         }
     }
-    assert (
-        tangible_common_equity_components(facts_no_gw_stale_int, cutoff, OperatingBranch.FINANCIAL).period_end is None
-    )
+    stale_no_gw = tangible_common_equity_components(facts_no_gw_stale_int, cutoff, OperatingBranch.FINANCIAL)
+    assert stale_no_gw.period_end is None
+    assert stale_no_gw.stockholders_equity is not None
+    assert stale_no_gw.stockholders_equity.value == Decimal("8000000000")
 
 
 def test_vendor_oracle_datetime_cutoff_respects_accession_knowable_instant() -> None:
