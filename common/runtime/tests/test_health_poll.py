@@ -8,9 +8,11 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from time import monotonic, time
 
 import pytest
 from infra2_sdk.delivery import RuntimeHooksManifest
+from truealpha_tools import data_engine_sha
 
 pytestmark = pytest.mark.smoke
 
@@ -127,63 +129,103 @@ def test_runtime_hooks_manifest_smoke_and_cells() -> None:
     health_cmd = " ".join(by_id["health"].argv)
     assert "infra2_sdk.delivery surface" in health_cmd
     assert "--expect-status POST:/api/mcp/=401" in health_cmd
-    # `surface` checks the standard `git_sha` only: it takes no extra SHA field, and the data engine is not named here.
-    assert "--sha" not in health_cmd and "data_engine" not in health_cmd
+    # `surface` checks the standard `git_sha` only; the data engine's commit is the App's own step of this row.
+    assert "--sha-" not in health_cmd
     assert "--expected-digest" in health_cmd and "--expected-version" in health_cmd
-    # The data engine's commit is the App's own fact, checked outside Preview where it is not deployed.
-    assert by_id["data_engine_sha"].resolve_cells() == ("staging.post", "prod.post", "scheduled_audit")
+    assert health_cmd.index("infra2_sdk.delivery surface") < health_cmd.index("truealpha_tools.data_engine_sha")
     assert "truealpha_tools.nightly_verdicts" in " ".join(by_id["nightly_verdicts"].argv)
     assert by_id["nightly_verdicts"].bootstrap == ""
 
 
-def _run_data_engine_sha(payload: bytes, **env: str) -> subprocess.CompletedProcess[str]:
-    """Run the manifest row `data_engine_sha` once (window 0) against a stub health answer."""
 
-    class _Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
-            self.send_response(200 if self.path == "/api/health" else 404)
-            self.end_headers()
-            self.wfile.write(payload)
+_COMMIT = "a" * 40
 
-        def log_message(self, *args: object) -> None:
-            return None
 
+class _Health(BaseHTTPRequestHandler):
+    """The routes `health` probes. `data_engine_git_sha` is `stale_for` seconds old, then current."""
+
+    stale_for = 0.0
+    born = 0.0
+    data_engine_git_sha: str | None = _COMMIT
+
+    def _send(self, status: int, body: bytes = b"{}") -> None:
+        self.send_response(status)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path != "/api/health":
+            return self._send(200)
+        payload: dict[str, str] = {"status": "healthy", "version": "v0.3.66", "git_sha": _COMMIT}
+        if self.data_engine_git_sha is not None:
+            stale = monotonic() - self.born < self.stale_for
+            payload["data_engine_git_sha"] = "b" * 40 if stale else self.data_engine_git_sha
+        self._send(200, json.dumps(payload).encode())
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._send(401)
+
+    def log_message(self, *args: object) -> None:
+        return None
+
+
+@pytest.fixture
+def health_server():
+    handler = type("Handler", (_Health,), {"born": monotonic()})
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    yield handler, f"http://127.0.0.1:{srv.server_port}"
+    srv.shutdown()
+    srv.server_close()
+
+
+def _run_health_row(url: str, environment: str) -> subprocess.CompletedProcess[str]:
     manifest = RuntimeHooksManifest.from_file(_REPO_ROOT / "runtime-hooks.manifest.json")
-    argv = next(row.argv for row in manifest.checks if row.id == "data_engine_sha")
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    Thread(target=srv.serve_forever, daemon=True).start()
-    try:
-        return subprocess.run(
-            [sys.executable, *argv[1:-1], "0"],
-            env={"APP_URL": f"http://127.0.0.1:{srv.server_port}", "PATH": "/usr/bin:/bin", **env},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    finally:
-        srv.shutdown()
-        srv.server_close()
+    argv = next(row.argv for row in manifest.checks if row.id == "health")
+    env = {
+        "APP_URL": url,
+        "APP_COMMIT_SHA": _COMMIT,
+        "APP_VERSION_REF": "v0.3.66",
+        "ENVIRONMENT": environment,
+        "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+    }
+    return subprocess.run(argv, cwd=_REPO_ROOT, env=env, capture_output=True, text=True, check=False)
+
+
+def test_health_row_waits_for_a_data_engine_that_reports_the_commit_late(health_server) -> None:
+    handler, url = health_server
+    handler.stale_for = 4.0
+    proc = _run_health_row(url, "staging")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "data_engine_sha ok: read " in proc.stdout
+
+
+def test_health_row_skips_the_data_engine_step_in_preview(health_server) -> None:
+    handler, url = health_server
+    handler.data_engine_git_sha = None
+    proc = _run_health_row(url, "preview")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "data_engine_sha" not in proc.stdout
 
 
 @pytest.mark.parametrize(
-    ("data_engine_git_sha", "env", "passes"),
+    ("reported", "environ", "ok"),
     [
-        ("A" * 40, {"APP_COMMIT_SHA": "a" * 40, "APP_VERSION_REF": "v0.3.66"}, True),
-        ("a" * 40, {"APP_COMMIT_SHA": "a" * 7}, True),
-        ("a" * 40, {"APP_COMMIT_SHA": "b" * 40}, False),
-        ("v0.3.65", {"APP_COMMIT_SHA": "a" * 40}, False),
-        ("unknown", {"APP_COMMIT_SHA": "a" * 40}, False),
+        (_COMMIT.upper(), {"APP_COMMIT_SHA": _COMMIT, "APP_VERSION_REF": "v0.3.66"}, True),
+        (_COMMIT, {"APP_COMMIT_SHA": _COMMIT[:7]}, True),
+        (_COMMIT, {"APP_COMMIT_SHA": "b" * 40}, False),
+        ("v0.3.65", {"APP_COMMIT_SHA": _COMMIT}, False),
+        ("unknown", {"APP_COMMIT_SHA": _COMMIT}, False),
+        ("", {}, False),
         ("unknown", {}, False),
-        ("a" * 40, {}, True),
+        (_COMMIT, {}, True),
+        (_COMMIT, {"APP_COMMIT_SHA": "v0.3.66", "APP_VERSION_REF": "v0.3.66"}, True),
     ],
 )
-def test_data_engine_sha_row_compares_the_health_answer_with_the_expected_commit(
-    data_engine_git_sha: str, env: dict[str, str], passes: bool
+def test_data_engine_sha_compares_the_reported_commit_with_the_expected_one(
+    health_server, reported: str, environ: dict[str, str], ok: bool
 ) -> None:
-    proc = _run_data_engine_sha(json.dumps({"status": "healthy", "data_engine_git_sha": data_engine_git_sha}).encode(), **env)
-    assert (proc.returncode == 0) is passes, proc.stderr
-
-
-def test_data_engine_sha_row_fails_when_the_health_answer_has_no_field() -> None:
-    proc = _run_data_engine_sha(b'{"status":"healthy"}', APP_COMMIT_SHA="a" * 40)
-    assert proc.returncode != 0
+    handler, url = health_server
+    handler.data_engine_git_sha = reported or None
+    argv = ["--url", f"{url}/api/health", "--until", str(time())]
+    assert data_engine_sha.main(argv, environ=environ) == (0 if ok else 1)

@@ -90,7 +90,7 @@
       "argv": [
         "sh",
         "-c",
-        "set -- --url \"${APP_URL%/}\" --expect-status GET:/=200,302,307,308 --expect-status GET:/login=200 --expect-status POST:/api/mcp/=401 --timeout-seconds 60 --interval-seconds 3; case \"${APP_COMMIT_SHA:-}\" in \"\"|local) case \"${APP_VERSION_REF:-}\" in \"\"|local) ;; v*) set -- \"$@\" --expected-version \"$APP_VERSION_REF\" ;; *) set -- \"$@\" --expected-sha \"$APP_VERSION_REF\" ;; esac ;; *) set -- \"$@\" --expected-sha \"$APP_COMMIT_SHA\"; case \"${APP_VERSION_REF:-}\" in v*) set -- \"$@\" --expected-version \"$APP_VERSION_REF\" ;; esac ;; esac; case \"${APP_IMAGE_DIGEST:-}\" in sha256:*) set -- \"$@\" --expected-digest \"$APP_IMAGE_DIGEST\" ;; esac; exec python3 -m infra2_sdk.delivery surface \"$@\""
+        "w=60; t0=$(date +%s); set -- --url \"${APP_URL%/}\" --expect-status GET:/=200,302,307,308 --expect-status GET:/login=200 --expect-status POST:/api/mcp/=401 --timeout-seconds \"$w\" --interval-seconds 3; case \"${APP_COMMIT_SHA:-}\" in \"\"|local) case \"${APP_VERSION_REF:-}\" in \"\"|local) ;; v*) set -- \"$@\" --expected-version \"$APP_VERSION_REF\" ;; *) set -- \"$@\" --expected-sha \"$APP_VERSION_REF\" ;; esac ;; *) set -- \"$@\" --expected-sha \"$APP_COMMIT_SHA\"; case \"${APP_VERSION_REF:-}\" in v*) set -- \"$@\" --expected-version \"$APP_VERSION_REF\" ;; esac ;; esac; case \"${APP_IMAGE_DIGEST:-}\" in sha256:*) set -- \"$@\" --expected-digest \"$APP_IMAGE_DIGEST\" ;; esac; python3 -m infra2_sdk.delivery surface \"$@\" || exit $?; case \"${ENVIRONMENT:-}\" in preview) ;; *) PYTHONPATH=common/runtime/src python3 -m truealpha_tools.data_engine_sha --url \"${APP_URL%/}/api/health\" --until \"$((t0 + w + 2))\" ;; esac"
       ],
       "needs": [
         "running_service"
@@ -103,29 +103,6 @@
       ],
       "cells": [
         "preview.post",
-        "staging.post",
-        "prod.post",
-        "scheduled_audit"
-      ]
-    },
-    {
-      "id": "data_engine_sha",
-      "argv": [
-        "python3",
-        "-c",
-        "import json, os, re, sys, time, urllib.request\nsha = re.compile('[0-9a-f]{7,64}')\nrefs = [os.environ.get(k, '').strip().lower() for k in ('APP_COMMIT_SHA', 'APP_VERSION_REF')]\nwant = next((r for r in refs if sha.fullmatch(r)), '')\nreq = urllib.request.Request(os.environ['APP_URL'].rstrip('/') + '/api/health', headers={'User-Agent': 'truealpha-hooks'})\nend = time.monotonic() + float(sys.argv[1])\nwhile True:\n    try:\n        got = str(json.load(urllib.request.urlopen(req, timeout=4)).get('data_engine_git_sha') or '').strip().lower()\n        why = 'data_engine_git_sha %r, expected %r' % (got, want)\n        if got not in ('', 'unknown') and (not want or (sha.fullmatch(got) and (got.startswith(want) or want.startswith(got)))):\n            sys.exit(0)\n    except Exception as exc:\n        why = repr(exc)\n    if time.monotonic() + 3 > end:\n        sys.exit(why)\n    time.sleep(3)",
-        "14"
-      ],
-      "needs": [
-        "running_service"
-      ],
-      "writes": false,
-      "accepts_scale": false,
-      "timeout_seconds": 20,
-      "required_env": [
-        "APP_URL"
-      ],
-      "cells": [
         "staging.post",
         "prod.post",
         "scheduled_audit"
