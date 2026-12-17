@@ -70,9 +70,9 @@ def main(
     while True:
         reads += 1
         try:
-            got = get(args.url)
+            got, problem = get(args.url), ""
         except Exception as exc:  # noqa: BLE001 - an unreadable answer is a failed read, retried until `--until`
-            got = f"unreadable: {type(exc).__name__}: {exc}"
+            got, problem = "", f"unreadable ({type(exc).__name__}: {exc})"
         if reports(got, want):
             print(f"data_engine_sha ok: read {reads} matched after {now() - started:.1f} s ({got[:12]})", flush=True)
             return 0
@@ -80,7 +80,7 @@ def main(
         if remaining <= 0:
             print(
                 f"data_engine_sha FAIL: {reads} reads over {now() - started:.1f} s, "
-                f"data_engine_git_sha {got!r}, expected {want or 'any known value'!r}",
+                f"data_engine_git_sha {problem or repr(got)}, expected {want or 'any known value'!r}",
                 file=sys.stderr,
             )
             return 1

@@ -137,7 +137,6 @@ def test_runtime_hooks_manifest_smoke_and_cells() -> None:
     assert by_id["nightly_verdicts"].bootstrap == ""
 
 
-
 _COMMIT = "a" * 40
 
 
@@ -179,25 +178,39 @@ def health_server():
     srv.server_close()
 
 
-def _run_health_row(url: str, environment: str) -> subprocess.CompletedProcess[str]:
+def _run_health_row(
+    url: str, environment: str, *, first_on_path: Path | None = None
+) -> subprocess.CompletedProcess[str]:
     manifest = RuntimeHooksManifest.from_file(_REPO_ROOT / "runtime-hooks.manifest.json")
     argv = next(row.argv for row in manifest.checks if row.id == "health")
+    path = [str(Path(sys.executable).parent), "/usr/bin", "/bin"]
     env = {
         "APP_URL": url,
         "APP_COMMIT_SHA": _COMMIT,
         "APP_VERSION_REF": "v0.3.66",
         "ENVIRONMENT": environment,
-        "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+        "PATH": ":".join([str(first_on_path), *path] if first_on_path else path),
     }
     return subprocess.run(argv, cwd=_REPO_ROOT, env=env, capture_output=True, text=True, check=False)
 
 
 def test_health_row_waits_for_a_data_engine_that_reports_the_commit_late(health_server) -> None:
     handler, url = health_server
-    handler.stale_for = 4.0
+    handler.stale_for = 16.0  # longer than the 14 s window of the row this one replaced; the original gate waited 60 s
     proc = _run_health_row(url, "staging")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "data_engine_sha ok: read " in proc.stdout
+
+
+def test_health_row_fails_when_surface_fails_and_does_not_run_the_data_engine_step(health_server, tmp_path) -> None:
+    _, url = health_server
+    (tmp_path / "python3").write_text(
+        f'#!/bin/sh\ncase "$*" in *infra2_sdk.delivery*) echo "surface stub: failed" >&2; exit 7;; esac\nexec {sys.executable} "$@"\n'
+    )
+    (tmp_path / "python3").chmod(0o755)
+    proc = _run_health_row(url, "staging", first_on_path=tmp_path)
+    assert proc.returncode == 7, proc.stdout + proc.stderr
+    assert "data_engine_sha" not in proc.stdout + proc.stderr
 
 
 def test_health_row_skips_the_data_engine_step_in_preview(health_server) -> None:
@@ -229,3 +242,25 @@ def test_data_engine_sha_compares_the_reported_commit_with_the_expected_one(
     handler.data_engine_git_sha = reported or None
     argv = ["--url", f"{url}/api/health", "--until", str(time())]
     assert data_engine_sha.main(argv, environ=environ) == (0 if ok else 1)
+
+
+def test_data_engine_sha_treats_an_unreadable_answer_as_a_failed_read_even_when_no_commit_is_expected(capsys) -> None:
+    def broken(_url: str) -> str:
+        raise RuntimeError("HTTP 503")
+
+    argv = ["--url", "http://health.invalid/api/health", "--until", str(time())]
+    assert data_engine_sha.main(argv, environ={}, get=broken) == 1
+    assert "unreadable (RuntimeError: HTTP 503)" in capsys.readouterr().err
+
+
+def test_data_engine_sha_retries_an_unreadable_answer_until_the_commit_is_reported() -> None:
+    answers = iter([RuntimeError("HTTP 503"), "b" * 40, _COMMIT])
+
+    def get(_url: str) -> str:
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    argv = ["--url", "http://health.invalid/api/health", "--until", str(time() + 60)]
+    assert data_engine_sha.main(argv, environ={"APP_COMMIT_SHA": _COMMIT}, get=get, sleep=lambda _s: None) == 0
