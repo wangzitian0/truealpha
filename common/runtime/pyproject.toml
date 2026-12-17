@@ -11,15 +11,15 @@ dependencies = [
     # Base infra2-sdk extras shared by all runtime consumers:
     # http, telemetry (OTLP/HTTP exporter stack, #1034), postgres (psycopg + psycopg-pool), and s3.
     # Service-specific extras (`llm`, `fastapi`) live under [project.optional-dependencies].
-    "infra2-sdk[http,telemetry,postgres,s3] @ https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.8/infra2_sdk-4.16.8-py3-none-any.whl",
+    "infra2-sdk[http,telemetry,postgres,s3] @ https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.9/infra2_sdk-4.16.9-py3-none-any.whl",
 ]
 
 [project.optional-dependencies]
 llm = [
-    "infra2-sdk[llm] @ https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.8/infra2_sdk-4.16.8-py3-none-any.whl",
+    "infra2-sdk[llm] @ https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.9/infra2_sdk-4.16.9-py3-none-any.whl",
 ]
 fastapi = [
-    "infra2-sdk[fastapi] @ https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.8/infra2_sdk-4.16.8-py3-none-any.whl",
+    "infra2-sdk[fastapi] @ https://github.com/wangzitian0/infra2-sdk/releases/download/v4.16.9/infra2_sdk-4.16.9-py3-none-any.whl",
 ]
 
 [project.scripts]
@@ -30,7 +30,7 @@ truealpha-backtest-trigger = "truealpha_tools.backtest_trigger:main"
 dev = [
     "pytest>=8.0.0",
     "ruff>=0.9.0",
-    # common/runtime/tests/test_ci_workflows.py parses .github/workflows. Declared rather than
+    # truealpha_tools.code_checks parses .github/workflows YAML. Declared rather than
     # relied on transitively: `uv sync --package truealpha-runtime` in isolation
     # would otherwise collect nothing (review, #583).
     "pyyaml>=6.0",

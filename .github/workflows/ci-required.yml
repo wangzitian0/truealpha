@@ -60,8 +60,7 @@ jobs:
             python:
               # tools/ contains deployed scripts; their tests live in common/runtime/tests.
               - 'tools/**'
-              # Same class, one directory over: test_ci_workflows.py reads the
-              # workflows, so a PR that edits a workflow must run it.
+              # Workflow edits run ci-python gates (`diff-lint` parses workflow YAML).
               - '.github/workflows/**'
               - 'apps/app-web/openapi.json'
               - 'apps/app-web/required-env.manifest.json'

@@ -99,7 +99,7 @@ _TELEMETRY = Telemetry.init(
     manifest=EnvironmentManifest.from_model(
         Settings,
         source="apps/data-engine",
-        include_shared_env=("runtime_identity", "telemetry"),
+        include_shared_env=("runtime_identity",),
     ),
     log_level=logging.INFO,
 )

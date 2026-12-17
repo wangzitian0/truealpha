@@ -126,6 +126,25 @@ class ObjectStorageSettings(CoreRuntimeSettings):
     s3_region: str = _schema_field("us-east-1", "s3", validation_alias=RuntimeEnvKey.S3_REGION.value)
     s3_use_path_style: bool = _schema_field(True, "s3", validation_alias=RuntimeEnvKey.S3_USE_PATH_STYLE.value)
     s3_connect_timeout_seconds: int = _schema_field(5, "s3", ge=1, le=60)
+    # Backend OTel keys declared directly so service manifests do not pull browser NEXT_PUBLIC_* from SDK telemetry.
+    otel_exporter_otlp_endpoint: str = _schema_field(
+        "", "telemetry", empty_ok=True, validation_alias=RuntimeEnvKey.OTEL_EXPORTER_OTLP_ENDPOINT.value
+    )
+    otel_resource_attributes: str = _schema_field(
+        "", "telemetry", empty_ok=True, validation_alias=RuntimeEnvKey.OTEL_RESOURCE_ATTRIBUTES.value
+    )
+    otel_sdk_disabled: str = _schema_field(
+        "", "telemetry", empty_ok=True, validation_alias=RuntimeEnvKey.OTEL_SDK_DISABLED.value
+    )
+    otel_traces_sampler: str = _schema_field(
+        "", "telemetry", empty_ok=True, validation_alias=RuntimeEnvKey.OTEL_TRACES_SAMPLER.value
+    )
+    otel_traces_sampler_arg: str = _schema_field(
+        "", "telemetry", empty_ok=True, validation_alias=RuntimeEnvKey.OTEL_TRACES_SAMPLER_ARG.value
+    )
+    otel_metric_export_interval: str = _schema_field(
+        "", "telemetry", empty_ok=True, validation_alias=RuntimeEnvKey.OTEL_METRIC_EXPORT_INTERVAL.value
+    )
 
     @field_validator("s3_bucket")
     @classmethod

@@ -12,18 +12,18 @@ function assert(condition: unknown, message: string): asserts condition {
 }
 
 assert(normalizeHttpUrl("javascript:alert(1)") === null, "reject non-http URLs");
-assert(normalizeHttpUrl("https://user:pass@openpanel.zitian.party/api") === null, "reject credential-bearing URLs");
-assert(normalizeHttpUrl("https://openpanel.zitian.party/api?token=secret") === null, "reject query on base URLs");
-assert(normalizeHttpUrl("https://openpanel.zitian.party/api/") === "https://openpanel.zitian.party/api", "normalize trailing slash");
-assert(resolveOtlpTracesUrl("https://ingest.zitian.party") === "https://ingest.zitian.party/v1/traces", "append /v1/traces");
-assert(resolveOtlpTracesUrl("https://ingest.zitian.party/v1/traces/") === "https://ingest.zitian.party/v1/traces", "preserve existing /v1/traces");
+assert(normalizeHttpUrl("https://user:pass@openpanel.example.test/api") === null, "reject credential-bearing URLs");
+assert(normalizeHttpUrl("https://openpanel.example.test/api?token=secret") === null, "reject query on base URLs");
+assert(normalizeHttpUrl("https://openpanel.example.test/api/") === "https://openpanel.example.test/api", "normalize trailing slash");
+assert(resolveOtlpTracesUrl("https://ingest.example.test") === "https://ingest.example.test/v1/traces", "append /v1/traces");
+assert(resolveOtlpTracesUrl("https://ingest.example.test/v1/traces/") === "https://ingest.example.test/v1/traces", "preserve existing /v1/traces");
 assert(
-  resolveOpenPanelScriptUrl("https://openpanel.zitian.party/api", "") === "https://openpanel.zitian.party/api/op1.js",
+  resolveOpenPanelScriptUrl("https://openpanel.example.test/api", "") === "https://openpanel.example.test/api/op1.js",
   "derive default op1.js script URL",
 );
 assert(
-  resolveOpenPanelScriptUrl("https://openpanel.zitian.party/api", "https://openpanel.zitian.party/op1.js?v=1") ===
-    "https://openpanel.zitian.party/op1.js?v=1",
+  resolveOpenPanelScriptUrl("https://openpanel.example.test/api", "https://openpanel.example.test/op1.js?v=1") ===
+    "https://openpanel.example.test/op1.js?v=1",
   "allow query string on openpanelScriptUrl",
 );
 assert(firstNonEmpty("", "  ", "staging", "dev") === "staging", "firstNonEmpty skips empty strings");
