@@ -3,6 +3,7 @@
   "service": "truealpha/app",
   "inherit": "sdk",
   "schema_check": {
+    "image_repository": "ghcr.io/wangzitian0/truealpha-llm-service",
     "sql_migrations_dir": "db/migrations"
   },
   "checks": [
