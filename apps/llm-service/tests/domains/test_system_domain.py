@@ -78,6 +78,26 @@ def test_system_config_uses_app_service_login_and_manifest_matches() -> None:
     assert fields_by_env["MIGRATIONS_DATABASE_URL"]["empty_ok"] is True
     assert "BACKUP_MANIFEST_PATH" not in fields_by_env
     assert "RESTORE_REHEARSAL_STATUS_PATH" not in fields_by_env
+    for browser_var in (
+        "NEXT_PUBLIC_OTEL_EXPORTER_OTLP_ENDPOINT",
+        "NEXT_PUBLIC_DEPLOYMENT_ENVIRONMENT",
+        "NEXT_PUBLIC_GIT_SHA",
+        "OPENPANEL_CLIENT_ID",
+        "OPENPANEL_API_URL",
+        "OPENPANEL_ENVIRONMENT",
+        "OPENPANEL_SCRIPT_URL",
+    ):
+        assert browser_var not in fields_by_env
+    for otel_var in (
+        "OTEL_SERVICE_NAME",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_RESOURCE_ATTRIBUTES",
+        "OTEL_SDK_DISABLED",
+        "OTEL_TRACES_SAMPLER",
+        "OTEL_TRACES_SAMPLER_ARG",
+        "OTEL_METRIC_EXPORT_INTERVAL",
+    ):
+        assert otel_var in fields_by_env
 
 
 def test_data_engine_facts_avoids_staging_and_does_not_swallow_bugs(

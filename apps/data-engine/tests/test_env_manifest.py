@@ -39,8 +39,8 @@ def test_the_manifest_declares_the_name_as_a_code_default(name: str) -> None:
 
 
 def test_the_otel_endpoint_default_keeps_telemetry_off() -> None:
-    """`Telemetry.init` exports only when an endpoint is set; shared telemetry keys come from `infra2_sdk`."""
-    assert "otel_exporter_otlp_endpoint" not in Settings.model_fields
+    """`Telemetry.init` exports only when an endpoint is set; backend telemetry keys stay declared without browser vars."""
+    assert Settings.model_fields["otel_exporter_otlp_endpoint"].default == ""
     assert _fields()["OTEL_EXPORTER_OTLP_ENDPOINT"]["empty_ok"] is True
 
 
@@ -49,4 +49,11 @@ def test_retired_and_misplaced_fields_are_removed_from_data_engine_manifest() ->
     assert Settings.model_fields["port"].default == 3001
     assert "DAGSTER_WEBSERVER_PORT" not in fields
     assert "OPENPANEL_CLIENT_ID" not in fields
+    for browser_var in (
+        "NEXT_PUBLIC_OTEL_EXPORTER_OTLP_ENDPOINT",
+        "NEXT_PUBLIC_DEPLOYMENT_ENVIRONMENT",
+        "NEXT_PUBLIC_GIT_SHA",
+    ):
+        assert browser_var not in fields
+    assert "DAGSTER_POSTGRES_URL" in fields
     assert "S3_USE_PATH_STYLE" in fields
