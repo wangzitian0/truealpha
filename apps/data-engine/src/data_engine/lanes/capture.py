@@ -18,6 +18,7 @@ from data_engine.datahub.a1_evidence import ACCEPTED_SERVICE_OBJECTIVES, Service
 from data_engine.datahub.capture_core.composition import (
     ensure_served_head_artifacts,
     live_version_for,
+    register_release_manifest,
     run_capture_pipeline,
 )
 from data_engine.datahub.capture_core.corroboration_audit import CorroborationTally, corroboration_tally
@@ -167,6 +168,7 @@ def _run_tick(context: dg.OpExecutionContext, config: LiveTickConfig, tick: Univ
         gateway.capacity_scope(),
         db.connect() as connection,
     ):
+        register_release_manifest(connection)
         ensure_served_head_artifacts(connection)
         pipeline = run_capture_pipeline(
             connection,
