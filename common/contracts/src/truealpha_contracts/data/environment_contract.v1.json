@@ -353,7 +353,7 @@
   "run_time_bounds": {
     "description": "Dagster job timeout policy: max(floor_minutes, margin * longest 30d run) (#1442, #1522).",
     "margin": 2,
-    "floor_minutes": 10,
+    "floor_minutes": 30,
     "window_days": 30
   },
   "code_server_capacity": {
