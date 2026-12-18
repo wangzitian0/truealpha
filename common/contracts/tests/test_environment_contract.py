@@ -100,8 +100,8 @@ def test_a_short_history_does_not_bound_a_run_below_the_longest_run_a_slow_night
 def test_capacity_and_model_seat() -> None:
     c, raw = _ec.load_environment_contract(), _raw()
     jrb, cap = c.job_runtime_bounds, c.code_server_capacity
-    assert (jrb.margin, jrb.floor_minutes, jrb.window_days) == (2.0, 10.0, 30)
-    assert c.derive_max_runtime_seconds(1350) == 2700 and c.derive_max_runtime_seconds(30) == 600
+    assert (jrb.margin, jrb.floor_minutes, jrb.window_days) == (2.0, 30.0, 30)
+    assert c.derive_max_runtime_seconds(1350) == 2700 and c.derive_max_runtime_seconds(30) == 1800
     slots = cap.concurrent_runs * cap.processes_per_run
     held = cap.server_processes * cap.server_mib + slots * cap.run_mib
     assert cap.usable_mib == int(cap.ceiling_mib * _ec.UTILIZATION_CEILING) and held <= cap.usable_mib < held + slots
