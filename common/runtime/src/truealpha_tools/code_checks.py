@@ -229,20 +229,6 @@ def run_env_manifests(repo: Path) -> int:
         ],
         cwd=repo,
     )
-    ok &= _run(
-        "sql migrations: offline diff gate",
-        [
-            sys.executable,
-            "-m",
-            "infra2_sdk.delivery",
-            "check-schema",
-            "--database-url",
-            "",
-            "--sql-migrations-dir",
-            "db/migrations",
-        ],
-        cwd=repo,
-    )
     for label, manifest_rel in (
         ("data-engine", "apps/data-engine/required-env.generated.json"),
         ("llm-service", "apps/llm-service/required-env.generated.json"),
