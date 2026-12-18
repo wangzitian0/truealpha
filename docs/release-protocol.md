@@ -6,6 +6,17 @@ reporting, and scheduler-liveness checks run centrally in wangzitian0/infra2
  `.github/workflows/ci-required.yml` and `.github/workflows/release-images.yml`,
  and declares its runtime verification hooks in `runtime-hooks.manifest.json`.
 
+## Release tag
+
+The release tag `vX.Y.Z` is cut by `.github/workflows/release-tag.yml`, which calls the shared
+workflow `app-release-tag.yml` of `infra2-sdk` (`wangzitian0/infra2-sdk#423`, issue #2140). The
+shared workflow picks the newest commit of `main` that has no release tag and whose own newest Preview record passed
+(the `delivery-ledger` branch of `infra2`; a record of a later commit never covers an earlier one), points the three images at the tag, and then
+creates the tag through the API. A tag that a workflow creates with its own token starts no
+`ci-required.yml` run, so the retag is part of the shared workflow. The caller is manual for
+now (`workflow_dispatch`, `dry_run` is the default); the schedule follows after the first real
+tag was checked. Its recovery table is in `docs/app-release-tag.md` of `infra2-sdk`.
+
 ## Central release train and `runtime-hooks.manifest.json`
 
 `runtime-hooks.manifest.json` (`schema_version: 3`, `service: "truealpha/app"`)

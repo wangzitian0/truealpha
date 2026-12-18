@@ -1,0 +1,36 @@
+# Cut the release tag vX.Y.Z from the green Preview verdict of the infra2 ledger, and point the
+# three images at the tag in the same run (truealpha#2140; wangzitian0/infra2-sdk#423, T2a).
+# The shared workflow reads the verdict, retags the images, then creates the tag through the API.
+# A tag that a workflow creates with its own token starts no `ci-required.yml` run, so
+# `images_promote` does not run for it: the shared workflow does the retag.
+# This file is manual only; the schedule is added after the first real tag was checked (T2b).
+name: release-tag
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version part to raise: patch (default), minor or major; a Preview verdict is still required"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      dry_run:
+        description: "Print the commit, version and images that a real run would use; write nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    permissions:
+      contents: write
+      packages: write
+    uses: wangzitian0/infra2-sdk/.github/workflows/app-release-tag.yml@2ee13a1b43ad812ec28b1445ddd8830ad12f0639 # v4.17.1
+    with:
+      app: truealpha
+      images: '["ghcr.io/wangzitian0/truealpha-app-web","ghcr.io/wangzitian0/truealpha-llm-service","ghcr.io/wangzitian0/truealpha-data-engine"]'
+      source_tag_prefix: "sha-"
+      bump: ${{ inputs.bump }}
+      dry_run: ${{ inputs.dry_run }}
