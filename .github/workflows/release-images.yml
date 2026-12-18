@@ -29,11 +29,6 @@ on:
         required: false
         type: boolean
         default: false
-      promote:
-        description: Point the caller's release tag at the published main image of the same commit; build nothing.
-        required: false
-        type: boolean
-        default: false
 
 jobs:
   plan:
@@ -73,7 +68,7 @@ jobs:
           fi
 
   build:
-    if: needs.plan.outputs.has_images == 'true' && !inputs.prebuilt && !inputs.promote
+    if: needs.plan.outputs.has_images == 'true' && !inputs.prebuilt
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -200,7 +195,7 @@ jobs:
   # ran here. Promote/retag the exact ci-sha candidate digest without rebuilding.
   publish:
     if: >-
-      !cancelled() && inputs.publish && !inputs.promote && needs.plan.outputs.has_images == 'true' &&
+      !cancelled() && inputs.publish && needs.plan.outputs.has_images == 'true' &&
       (needs.build.result == 'success' || (inputs.prebuilt && needs.build.result == 'skipped'))
     needs: [plan, build]
     runs-on: ubuntu-latest
@@ -257,55 +252,3 @@ jobs:
               exit 1
             fi
           done < <(jq -r '.include[].image' <<< "$MATRIX_JSON")
-
-  # A release tag gets the bytes that main published and the preview gate tested (#1878).
-  # A rebuild here gave the tag a new, untested digest and moved the sha tag to it.
-  promote:
-    if: inputs.promote && needs.plan.outputs.has_images == 'true'
-    needs: plan
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Point ${{ github.ref_name }} at the main images of ${{ github.sha }}
-        env:
-          MATRIX_JSON: ${{ needs.plan.outputs.matrix }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          set -euo pipefail
-          short_sha="$(printf '%s' "$GITHUB_SHA" | tr '[:upper:]' '[:lower:]' | cut -c1-7)"
-          mapfile -t pending < <(jq -r '.include[].image' <<< "$MATRIX_JSON")
-          deadline=$(( $(date +%s) + 600 ))
-          while (( ${#pending[@]} > 0 )); do
-            still_pending=()
-            for image in "${pending[@]}"; do
-              repo_lc="$(printf 'ghcr.io/%s/%s' "$OWNER" "$image" | tr '[:upper:]' '[:lower:]')"
-              source_ref="${repo_lc}:sha-${short_sha}"
-              target_ref="${repo_lc}:${GITHUB_REF_NAME}"
-              if docker buildx imagetools inspect "$source_ref" >/dev/null 2>&1; then
-                docker buildx imagetools create --tag "$target_ref" "$source_ref"
-                docker buildx imagetools inspect "$target_ref" >/dev/null
-              else
-                still_pending+=("$image")
-              fi
-            done
-            pending=(${still_pending[@]+"${still_pending[@]}"})
-            if (( ${#pending[@]} == 0 )); then
-              break
-            fi
-            now=$(date +%s)
-            if (( now >= deadline )); then
-              echo "::error::timed out waiting for main images (${pending[*]}): sha-${short_sha} not published" >&2
-              exit 1
-            fi
-            rem=$(( deadline - now ))
-            sleep $(( rem < 30 ? rem : 30 ))
-          done

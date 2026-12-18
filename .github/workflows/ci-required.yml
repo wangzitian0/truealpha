@@ -7,7 +7,6 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
     inputs:
       force_images:
@@ -21,8 +20,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  # A tag push and the main push of one commit get separate groups: promote needs the main publish (#1878).
-  group: ci-required-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number || github.ref }}-${{ github.event_name }}-${{ github.ref_type }}
+  group: ci-required-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number || github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -42,14 +40,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Verify release tag is on main
-        if: github.ref_type == 'tag'
-        run: |
-          set -euo pipefail
-          git fetch origin main --depth=100
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - id: filter
-        if: github.ref_type != 'tag' && github.event_name != 'merge_group'
+        if: github.event_name != 'merge_group'
         uses: dorny/paths-filter@v3
         with:
           filters: |
@@ -182,7 +174,6 @@ jobs:
               - '.github/workflows/ci-required.yml'
 
   security:
-    if: github.ref_type != 'tag'
     needs: changes
     permissions:
       contents: read
@@ -220,7 +211,6 @@ jobs:
 
   images_build:
     if: >-
-      github.ref_type != 'tag' &&
       ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
        github.event_name == 'merge_group' ||
        (github.event_name == 'pull_request' &&
@@ -245,7 +235,6 @@ jobs:
   images_release:
     if: >-
       always() &&
-      github.ref_type != 'tag' &&
       (github.event_name == 'push' ||
        (github.event_name == 'workflow_dispatch' &&
         github.ref == 'refs/heads/main' &&
@@ -268,25 +257,10 @@ jobs:
       data_engine: true
       prebuilt: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.force_images) }}
 
-  # A release tag reuses the main image of its commit; it builds nothing (#1878).
-  images_promote:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: changes
-    permissions:
-      contents: read
-      packages: write
-    uses: ./.github/workflows/release-images.yml
-    with:
-      publish: false
-      promote: true
-      app_web: true
-      llm_service: true
-      data_engine: true
-
   required:
     name: ci-required
     if: always()
-    needs: [changes, security, db, python, web, images_build, images_release, images_promote]
+    needs: [changes, security, db, python, web, images_build, images_release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
