@@ -19,6 +19,7 @@ import { DETAIL_LINK_TIMEOUT_MS, findDetailLink } from "./detail-link.mjs";
 import { createPageErrorLedger, gotoStable } from "./navigation.mjs";
 import { preflightIdentities } from "./preflight.mjs";
 import { assertNoReadError } from "./read-error.mjs";
+import { findValueLeak } from "./value-leaks.mjs";
 import { walkSignOutJourney } from "./sign-out-journey.mjs";
 
 const BASE = process.env.APP_URL;
@@ -66,14 +67,13 @@ if (livePages.length === 0) {
 
 const ID_PATTERN =
   /(issuer:(?:lei|cik):[A-Z0-9]{10,}|security:(?:cusip|figi):[A-Za-z0-9]{9,}|listing:x[a-z]+:[a-z0-9.]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
-const VALUE_LEAK_PATTERN = /\bundefined\b|\[object Object\]|\bNaN\b|\bnull\b/;
-
 /** Reject visible leaked JS values (`undefined`, `NaN`, `[object Object]`) on any rendered surface. */
 async function assertNoValueLeaks(page, path, problems) {
-  const main = page.locator("main");
-  const text = (await main.count()) > 0 ? await main.first().innerText() : await page.locator("body").innerText();
-  const leak = text.match(VALUE_LEAK_PATTERN);
-  if (leak) problems.push(`${path} shows "${leak[0]}"`);
+  const root = (await page.locator("main").count()) > 0 ? page.locator("main").first() : page.locator("body");
+  const text = await root.innerText();
+  const modelTexts = await root.evaluate((el) => [...el.querySelectorAll("[data-model-text]")].map((n) => n.innerText));
+  const leak = findValueLeak(text, modelTexts);
+  if (leak) problems.push(`${path} shows "${leak}"`);
 }
 
 /** Reject raw entity IDs rendered as visible text on /research pages without mutating live DOM. */
@@ -288,8 +288,8 @@ async function assertDynamicDetailRenders(page, path, role, problems, spec) {
     problems.push(`${spec.name}: #${spec.headingId} is not visible on ${href}`);
     return;
   }
-  const leak = (await section.innerText()).match(VALUE_LEAK_PATTERN);
-  if (leak) problems.push(`${spec.name}: ${href} shows "${leak[0]}"`);
+  const leak = findValueLeak(await section.innerText());
+  if (leak) problems.push(`${spec.name}: ${href} shows "${leak}"`);
   if (spec.name === "backtest-detail") {
     const ddBtn = page.getByRole("button", { name: "Underwater Drawdown" });
     if ((await ddBtn.count()) > 0) {
