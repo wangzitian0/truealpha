@@ -37,6 +37,7 @@ from data_engine.datahub.strategy_bridge import (
     seed_strategy_inputs_from_capture,
     undeclared_primary_listing_issuers,
 )
+from data_engine.db_forensics import report_slow_statement
 from data_engine.environment_universes import rule_environment
 from data_engine.external_op import external_op
 from data_engine.sources import gateway
@@ -167,6 +168,7 @@ def _run_tick(context: dg.OpExecutionContext, config: LiveTickConfig, tick: Univ
         _summary_on_failure(context, f"{tick.log_label} {config.executed_at}", corroborations),
         gateway.capacity_scope(),
         db.connect() as connection,
+        report_slow_statement(connection, tick.log_label, log=context.log.warning),
     ):
         register_release_manifest(connection)
         ensure_served_head_artifacts(connection)

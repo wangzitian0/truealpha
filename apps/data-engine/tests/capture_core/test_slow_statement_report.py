@@ -29,7 +29,9 @@ def test_a_statement_that_runs_past_the_limit_is_reported_with_its_wait_state(da
     monkeypatch.setattr("data_engine.db_forensics.db.connect", lambda **_: psycopg.connect(database, autocommit=True))
     lines: list[str] = []
     with psycopg.connect(database) as connection:
-        with report_slow_statement(connection, "fund consolidation", log=lines.append, after_seconds=0.5):
+        with report_slow_statement(
+            connection, "fund consolidation", log=lines.append, after_seconds=0.5, check_seconds=0.2
+        ):
             connection.execute("select pg_sleep(2)")
     assert len(lines) == 1, lines
     report = lines[0]
@@ -51,6 +53,16 @@ def test_a_fast_statement_is_not_reported_and_the_watcher_ends_at_once(database:
     assert time.monotonic() - started < 5.0
 
 
+def test_a_backend_that_waits_between_statements_is_not_reported(database: str, monkeypatch) -> None:
+    monkeypatch.setattr("data_engine.db_forensics.db.connect", lambda **_: psycopg.connect(database, autocommit=True))
+    lines: list[str] = []
+    with psycopg.connect(database) as connection:
+        with report_slow_statement(connection, "idle", log=lines.append, after_seconds=0.3, check_seconds=0.1):
+            connection.execute("select 1")
+            time.sleep(1.0)  # a tick waiting for a vendor: the transaction is open, no statement runs
+    assert lines == []
+
+
 def test_the_report_names_the_session_that_blocks_the_statement(database: str, monkeypatch) -> None:
     monkeypatch.setattr("data_engine.db_forensics.db.connect", lambda **_: psycopg.connect(database, autocommit=True))
     with psycopg.connect(database, autocommit=True) as admin:
@@ -58,7 +70,7 @@ def test_the_report_names_the_session_that_blocks_the_statement(database: str, m
     lines: list[str] = []
     with psycopg.connect(database) as holder, psycopg.connect(database, options="-c lock_timeout=1500") as waiter:
         holder.execute("lock table public.slowstmt_t in access exclusive mode")
-        with report_slow_statement(waiter, "blocked", log=lines.append, after_seconds=0.5):
+        with report_slow_statement(waiter, "blocked", log=lines.append, after_seconds=0.5, check_seconds=0.2):
             with pytest.raises(psycopg.errors.LockNotAvailable):
                 waiter.execute("lock table public.slowstmt_t in access share mode")
         holder_pid = holder.info.backend_pid
