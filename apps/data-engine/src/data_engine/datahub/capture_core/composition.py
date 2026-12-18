@@ -161,6 +161,25 @@ def ensure_environment_identity(
     )
 
 
+def register_release_manifest(connection: psycopg.Connection[Any]) -> str:
+    """Write this release's manifest row into `staging.contract_objects`, commit it, return its id.
+
+    The id is the same for every tick of a release, so every tick writes the same row. A tick
+    runs in one transaction that commits minutes later; an uncommitted row would make any other
+    tick that starts at the same time wait for it until `lock_timeout` (#2138). Call this before
+    the tick's first write: the commit ends the connection's transaction, so it commits nothing
+    else, and a later tick finds the row already committed and writes nothing.
+    """
+    identity = measure_release_identity()
+    connection.execute(
+        "insert into staging.contract_objects (contract_id, contract_kind, content_sha256, payload) "
+        "values (%s, 'release_manifest', %s, %s) on conflict (contract_id) do nothing",
+        (identity.manifest_id, identity.content_sha256, psycopg.types.json.Jsonb(identity.payload)),
+    )
+    connection.commit()
+    return identity.manifest_id
+
+
 def ensure_served_head_artifacts(connection: psycopg.Connection[Any]) -> int:
     """Register every contract universe head in `mart.served_artifact` (#1522)."""
     contract = load_environment_contract()
@@ -278,13 +297,9 @@ def plan_and_persist(
     repository.bind_campaign_list(campaign.campaign_id, list_version.list_version_id)
     repository.put_run(run)
 
-    identity = measure_release_identity()
-    release_manifest_id = identity.manifest_id
-    connection.execute(
-        "insert into staging.contract_objects (contract_id, contract_kind, content_sha256, payload) "
-        "values (%s, 'release_manifest', %s, %s) on conflict (contract_id) do nothing",
-        (release_manifest_id, identity.content_sha256, psycopg.types.json.Jsonb(identity.payload)),
-    )
+    # `register_release_manifest` wrote and committed the row at the start of the tick (#2138); a
+    # row that is missing fails the core snapshot trigger ("release is not durable").
+    release_manifest_id = measure_release_identity().manifest_id
     run_plan = {
         "run_id": run.run_id,
         "release_manifest_id": release_manifest_id,
@@ -736,5 +751,6 @@ __all__ = [
     "forced_capture_version",
     "live_version_for",
     "plan_and_persist",
+    "register_release_manifest",
     "run_capture_pipeline",
 ]
