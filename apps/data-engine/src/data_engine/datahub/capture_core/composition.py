@@ -298,7 +298,7 @@ def plan_and_persist(
     repository.put_run(run)
 
     # `register_release_manifest` wrote and committed the row at the start of the tick (#2138); a
-    # row that is missing here fails the `capture_run_plans` insert below.
+    # row that is missing fails the core snapshot trigger ("release is not durable").
     release_manifest_id = measure_release_identity().manifest_id
     run_plan = {
         "run_id": run.run_id,
