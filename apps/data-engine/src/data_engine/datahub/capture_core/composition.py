@@ -161,6 +161,17 @@ def ensure_environment_identity(
     )
 
 
+def register_release_manifest(connection: psycopg.Connection[Any]) -> str:
+    """Write this release's manifest row into `staging.contract_objects` and return its id."""
+    identity = measure_release_identity()
+    connection.execute(
+        "insert into staging.contract_objects (contract_id, contract_kind, content_sha256, payload) "
+        "values (%s, 'release_manifest', %s, %s) on conflict (contract_id) do nothing",
+        (identity.manifest_id, identity.content_sha256, psycopg.types.json.Jsonb(identity.payload)),
+    )
+    return identity.manifest_id
+
+
 def ensure_served_head_artifacts(connection: psycopg.Connection[Any]) -> int:
     """Register every contract universe head in `mart.served_artifact` (#1522)."""
     contract = load_environment_contract()
@@ -278,13 +289,7 @@ def plan_and_persist(
     repository.bind_campaign_list(campaign.campaign_id, list_version.list_version_id)
     repository.put_run(run)
 
-    identity = measure_release_identity()
-    release_manifest_id = identity.manifest_id
-    connection.execute(
-        "insert into staging.contract_objects (contract_id, contract_kind, content_sha256, payload) "
-        "values (%s, 'release_manifest', %s, %s) on conflict (contract_id) do nothing",
-        (release_manifest_id, identity.content_sha256, psycopg.types.json.Jsonb(identity.payload)),
-    )
+    release_manifest_id = register_release_manifest(connection)
     run_plan = {
         "run_id": run.run_id,
         "release_manifest_id": release_manifest_id,
@@ -736,5 +741,6 @@ __all__ = [
     "forced_capture_version",
     "live_version_for",
     "plan_and_persist",
+    "register_release_manifest",
     "run_capture_pipeline",
 ]
