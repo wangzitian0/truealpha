@@ -141,6 +141,7 @@ __setApiFetch(async (input) => {
             output_invariants: [
               { invariant_id: "selected-weights-close", kind: "critical", population: 20, violation_count: 0, deferred: false, sample_rows: [], checked_at: "2026-11-25T01:00:00Z" },
               { invariant_id: "llm-audit-fact", kind: "fact", population: 5, violation_count: 2, deferred: false, sample_rows: [], checked_at: "2026-11-25T01:00:00Z" },
+              { invariant_id: "llm-semantic-critic", kind: "fact", population: 20, violation_count: 4, deferred: false, sample_rows: [["AAPL", "rows carry null snapshot/execution/materialized-output ids"]], checked_at: "2026-11-25T01:00:00Z" },
             ],
             output_invariant_summary: {
               critical_violations: 0,
@@ -569,6 +570,13 @@ try {
   ]) {
     assert(dhRich.includes(needle), `AdminDatahubPage missing ${needle}`);
   }
+  // #2149: the critic's own words may contain "null"; the page marks them so walk-tree does not read them as a leaked value.
+  const markedNotes = [...dhRich.matchAll(/data-model-text[^>]*>([^<]*)</g)].map((m) => m[1]);
+  assert(
+    markedNotes.length >= 2 && markedNotes.every((t) => t.includes("rows carry null snapshot")),
+    `critic notes must carry data-model-text in the invariants table and the semantic panel (got ${markedNotes.length})`,
+  );
+  assert(!/data-model-text[^>]*>[^<]*selected-weights-close/.test(dhRich), "only model-written text is marked");
   const factCardStart = dhRich.indexOf("Output Invariants");
   const factCardSlice = dhRich.slice(factCardStart, factCardStart + 450);
   assert(!factCardSlice.includes("text-red-300") && factCardSlice.includes("text-amber-300"), "Output Invariants card must use amber (not red) when only fact violations exist");
