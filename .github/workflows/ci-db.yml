@@ -81,3 +81,42 @@ jobs:
             echo "::error::expected at least 1 SQL contract file under db/tests/*_contract.sql, ran $count"
             exit 1
           fi
+
+  # Does the release before this commit keep running on what this commit's chain makes of the
+  # database? The fresh-database passes of `migrate` cannot show that: a commit can drop or move
+  # an object the release that serves now still reads, and every pass above stays green. Replay
+  # of the 25 newest commits that changed db/migrations found two such commits (a165afab,
+  # 41b75669); the text scan that ran here before this job gave both of them class A (#2129,
+  # infra2-sdk#428). The walk (base boot, snapshot, new boot, compare, second boot, rollback
+  # boot) is db/check_migration_compat.sh. HEAD^1 is the tip of the base branch on a
+  # pull_request or merge_group event and the commit before on a push, so the checkout keeps
+  # two commits.
+  migration-compat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: truealpha
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/setup-uv
+        with:
+          enable-cache: true
+      - run: scripts/ci_retry_uv.sh --all-packages --frozen
+      - name: Walk the base release over the new chain
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/truealpha
+        run: sh db/check_migration_compat.sh

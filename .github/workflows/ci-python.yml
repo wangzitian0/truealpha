@@ -64,10 +64,6 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/truealpha
         run: sh db/apply_migrations.sh
-      - name: Gate raw SQL migrations against live PostgreSQL catalog
-        env:
-          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/truealpha
-        run: .venv/bin/python -m infra2_sdk.delivery check-schema --sql-migrations-dir db/migrations --json
       - name: Run S3 tests
         run: |
           set -euo pipefail

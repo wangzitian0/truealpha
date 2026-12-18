@@ -118,9 +118,9 @@ def test_delivery_poll_cli_sends_non_urllib_user_agent_and_checks_version() -> N
 
 def test_runtime_hooks_manifest_smoke_and_cells() -> None:
     manifest = RuntimeHooksManifest.from_file(_REPO_ROOT / "runtime-hooks.manifest.json")
-    assert manifest.schema_check is not None
-    assert manifest.schema_check.image_repository == "ghcr.io/wangzitian0/truealpha-llm-service"
-    assert manifest.schema_check.sql_migrations_dir == "db/migrations"
+    # Raw SQL migrations are judged in CI by the catalog (db/check_migration_compat.sh); the
+    # deploy gate compares nothing for them, so the manifest declares no schema_check.
+    assert manifest.schema_check is None
     by_id = {row.id: row for row in manifest.checks}
     assert by_id["smoke"].resolve_cells() == ("staging.operation", "prod.operation")
     assert by_id["health"].resolve_cells() == ("preview.post", "staging.post", "prod.post", "scheduled_audit")
