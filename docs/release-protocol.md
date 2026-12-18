@@ -13,9 +13,10 @@ workflow `app-release-tag.yml` of `infra2-sdk` (`wangzitian0/infra2-sdk#423`, is
 shared workflow picks the newest commit of `main` that has no release tag and whose own newest Preview record passed
 (the `delivery-ledger` branch of `infra2`; a record of a later commit never covers an earlier one), points the three images at the tag, and then
 creates the tag through the API. A tag that a workflow creates with its own token starts no
-`ci-required.yml` run, so the retag is part of the shared workflow. The caller is manual for
-now (`workflow_dispatch`, `dry_run` is the default); the schedule follows after the first real
-tag was checked. Its recovery table is in `docs/app-release-tag.md` of `infra2-sdk`.
+workflow that runs on a tag push, so the retag is part of the shared workflow. The caller runs every
+15 minutes (`schedule`) and on `workflow_dispatch` (`dry_run` is the default there). A tag that a
+person pushes gets no images: `ci-required.yml` has no tag trigger and no retag job, so release
+through the workflow. Its recovery table is in `docs/app-release-tag.md` of `infra2-sdk`.
 
 ## Central release train and `runtime-hooks.manifest.json`
 

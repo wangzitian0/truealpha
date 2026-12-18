@@ -1,12 +1,15 @@
 # Cut the release tag vX.Y.Z from the green Preview verdict of the infra2 ledger, and point the
 # three images at the tag in the same run (truealpha#2140; wangzitian0/infra2-sdk#423, T2a).
 # The shared workflow reads the verdict, retags the images, then creates the tag through the API.
-# A tag that a workflow creates with its own token starts no `ci-required.yml` run, so
-# `images_promote` does not run for it: the shared workflow does the retag.
-# This file is manual only; the schedule is added after the first real tag was checked (T2b).
+# A tag that a workflow creates with its own token starts no workflow that runs on a tag push, so
+# the shared workflow does the retag. `ci-required.yml` has no tag trigger and no retag job (T2b).
+# It runs every 15 minutes, and on dispatch; a run that finds no untagged commit with a passing
+# Preview record ends green and writes nothing.
 name: release-tag
 
 on:
+  schedule:
+    - cron: "*/15 * * * *"
   workflow_dispatch:
     inputs:
       bump:
@@ -32,5 +35,6 @@ jobs:
       app: truealpha
       images: '["ghcr.io/wangzitian0/truealpha-app-web","ghcr.io/wangzitian0/truealpha-llm-service","ghcr.io/wangzitian0/truealpha-data-engine"]'
       source_tag_prefix: "sha-"
-      bump: ${{ inputs.bump }}
-      dry_run: ${{ inputs.dry_run }}
+      # A scheduled run has no inputs: it raises the patch part and writes.
+      bump: ${{ inputs.bump || 'patch' }}
+      dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
