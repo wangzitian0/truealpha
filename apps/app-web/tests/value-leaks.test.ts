@@ -3,6 +3,8 @@
  * marks with `data-model-text` (the LLM critic's notes on /admin/datahub may say "null").
  */
 
+export {};
+
 const bunTestModuleId = "bun:test";
 const { test, expect } = (await import(bunTestModuleId)) as {
   test: (name: string, fn: () => void) => void;

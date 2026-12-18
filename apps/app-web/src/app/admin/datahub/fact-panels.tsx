@@ -9,6 +9,11 @@ export function safeCell(value: unknown): string {
   return formatCell(JSON.stringify(value));
 }
 
+/** The sample rows of an `llm-semantic-*` check are the critic model's own sentences; walk-tree does not read them as values. */
+function isModelText(inv: Record<string, unknown>): boolean {
+  return String(inv.invariant_id ?? "").startsWith("llm-semantic-");
+}
+
 export function badgeTone(
   tone: "emerald" | "red" | "amber" | "neutral",
   layout: "inline" | "truncate" = "inline",
@@ -296,7 +301,7 @@ export function DatahubFactPanels({ stats }: { stats: Record<string, unknown> })
                 </td>
                 <td className="px-3 py-2">{safeCell(inv.population)}</td>
                 <td className="px-3 py-2"><span className={badgeTone(violationTone)}>{safeCell(inv.violation_count)}</span></td>
-                <td className="px-3 py-2">
+                <td className="px-3 py-2" {...(isModelText(inv) ? { "data-model-text": "" } : {})}>
                   {Array.isArray(inv.sample_rows) && inv.sample_rows.length > 0 ? safeCell(inv.sample_rows.slice(0, 2)) : "0 samples"}
                 </td>
                 <td className="px-3 py-2 whitespace-nowrap">{formatCompactUtc(inv.checked_at as string | null | undefined)}</td>
@@ -340,7 +345,7 @@ export function DatahubFactPanels({ stats }: { stats: Record<string, unknown> })
                     {samples.length > 0 ? (
                       <div className="space-y-1">
                         {samples.slice(0, 6).map((row, idx) => (
-                          <div key={idx} className="truncate max-w-[540px]">
+                          <div key={idx} className="truncate max-w-[540px]" data-model-text="">
                             {Array.isArray(row) ? row.map((cell) => String(cell)).join(" · ") : safeCell(row)}
                           </div>
                         ))}
