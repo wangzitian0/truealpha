@@ -9,9 +9,23 @@ export function safeCell(value: unknown): string {
   return formatCell(JSON.stringify(value));
 }
 
-/** The sample rows of an `llm-semantic-*` check are the critic model's own sentences; walk-tree does not read them as values. */
-function isModelText(inv: Record<string, unknown>): boolean {
-  return String(inv.invariant_id ?? "").startsWith("llm-semantic-");
+/**
+ * Sample rows of an `llm-semantic-*` check hold the critic model's sentences. Each string cell is marked `data-model-text`,
+ * so walk-tree does not read a word of it as a leaked value; any other cell (null, number, nested) is shown by `safeCell`
+ * and stays unmarked, so a real leak there still fails.
+ */
+function ModelSampleRow({ row }: { row: unknown }) {
+  const cells = Array.isArray(row) ? row : [row];
+  return (
+    <>
+      {cells.map((cell, i) => (
+        <span key={i}>
+          {i > 0 ? " · " : ""}
+          {typeof cell === "string" && cell !== "" ? <span data-model-text="">{cell}</span> : safeCell(cell)}
+        </span>
+      ))}
+    </>
+  );
 }
 
 export function badgeTone(
@@ -301,8 +315,20 @@ export function DatahubFactPanels({ stats }: { stats: Record<string, unknown> })
                 </td>
                 <td className="px-3 py-2">{safeCell(inv.population)}</td>
                 <td className="px-3 py-2"><span className={badgeTone(violationTone)}>{safeCell(inv.violation_count)}</span></td>
-                <td className="px-3 py-2" {...(isModelText(inv) ? { "data-model-text": "" } : {})}>
-                  {Array.isArray(inv.sample_rows) && inv.sample_rows.length > 0 ? safeCell(inv.sample_rows.slice(0, 2)) : "0 samples"}
+                <td className="px-3 py-2">
+                  {Array.isArray(inv.sample_rows) && inv.sample_rows.length > 0 ? (
+                    String(inv.invariant_id ?? "").startsWith("llm-semantic-") ? (
+                      inv.sample_rows.slice(0, 2).map((row, idx) => (
+                        <div key={idx}>
+                          <ModelSampleRow row={row} />
+                        </div>
+                      ))
+                    ) : (
+                      safeCell(inv.sample_rows.slice(0, 2))
+                    )
+                  ) : (
+                    "0 samples"
+                  )}
                 </td>
                 <td className="px-3 py-2 whitespace-nowrap">{formatCompactUtc(inv.checked_at as string | null | undefined)}</td>
               </tr>
@@ -345,8 +371,8 @@ export function DatahubFactPanels({ stats }: { stats: Record<string, unknown> })
                     {samples.length > 0 ? (
                       <div className="space-y-1">
                         {samples.slice(0, 6).map((row, idx) => (
-                          <div key={idx} className="truncate max-w-[540px]" data-model-text="">
-                            {Array.isArray(row) ? row.map((cell) => String(cell)).join(" · ") : safeCell(row)}
+                          <div key={idx} className="truncate max-w-[540px]">
+                            <ModelSampleRow row={row} />
                           </div>
                         ))}
                       </div>
