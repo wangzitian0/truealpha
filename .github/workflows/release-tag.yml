@@ -27,7 +27,7 @@ jobs:
     permissions:
       contents: write
       packages: write
-    uses: wangzitian0/infra2-sdk/.github/workflows/app-release-tag.yml@v4.17.0
+    uses: wangzitian0/infra2-sdk/.github/workflows/app-release-tag.yml@v4.17.1
     with:
       app: truealpha
       images: '["ghcr.io/wangzitian0/truealpha-app-web","ghcr.io/wangzitian0/truealpha-llm-service","ghcr.io/wangzitian0/truealpha-data-engine"]'
