@@ -226,6 +226,54 @@ def _fetch_ids_by_cik(connection: Any, ciks: Sequence[int]) -> dict[int, int]:
     return out
 
 
+_PROFILE_COLUMNS = (
+    "cik",
+    "sic",
+    "sic_description",
+    "category",
+    "state_of_incorporation",
+    "fiscal_year_end",
+    "primary_exchange",
+    "entity_type",
+    "source_fetch_id",
+    "knowable_at",
+)
+
+
+def _stored_issuer_profiles(connection: Any, issuer_ids: set[str]) -> dict[str, tuple[Any, ...]]:
+    """The stored profile of each issuer, read without a lock; an issuer with no row is absent."""
+    rows = connection.execute(
+        f"select issuer_id::text, {', '.join(_PROFILE_COLUMNS)} from staging.issuer_profiles "
+        "where issuer_id = any(%s::uuid[])",
+        (sorted(issuer_ids),),
+    ).fetchall()
+    return {str(row[0]): tuple(row[1:]) for row in rows or ()}
+
+
+def _merged_profile(
+    stored: tuple[Any, ...],
+    cik: int,
+    cls: IssuerClassification,
+    fetch_id: int | None,
+    knowable_at: datetime,
+) -> tuple[Any, ...]:
+    """The row that the upsert of `persist_issuer_profiles` would leave: a new value that is not null wins,
+    the earlier `knowable_at` wins, and the cik is the new one."""
+    new = (
+        cik,
+        cls.sic,
+        cls.sic_description,
+        cls.category,
+        cls.state_of_incorporation,
+        cls.fiscal_year_end,
+        cls.primary_exchange,
+        cls.entity_type,
+        fetch_id,
+    )
+    kept = tuple(old if value is None else value for old, value in zip(stored[1:9], new[1:], strict=True))
+    return (new[0], *kept, min(stored[9], knowable_at))
+
+
 def persist_issuer_profiles(
     connection: Any,
     *,
@@ -260,11 +308,16 @@ def persist_issuer_profiles(
             if cik_text and str(cik_text).isdigit():
                 resolved_uuids.setdefault(int(str(cik_text)), set()).add(str(eid))
     fetch_ids = _fetch_ids_by_cik(connection, list(resolved_uuids))
+    stored = _stored_issuer_profiles(connection, {iid for ids in resolved_uuids.values() for iid in ids})
     written = 0
     for cik in sorted(resolved_uuids):
         cls = classifications[cik]
         fetch_id = fetch_ids.get(cik)
         for iid in sorted(resolved_uuids[cik]):
+            if iid in stored and stored[iid] == _merged_profile(stored[iid], cik, cls, fetch_id, effective_ts):
+                # Nothing to change. An upsert would still lock the row until this tick's transaction ends,
+                # minutes later, and make a tick that writes the same issuer wait for it (#2154).
+                continue
             connection.execute(
                 """
                 insert into staging.issuer_profiles (
