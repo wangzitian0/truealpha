@@ -162,12 +162,21 @@ jobs:
           fi
           echo "shard ${{ matrix.shard }}: ${#FILES[@]} files"
           # #1412 L1: through the make target; FILES is this shard.
-          PYTEST_ADDOPTS='-m "not s3" --durations=0 --durations-min=0' make test-python FILES="${FILES[*]}"
+          PYTEST_ADDOPTS="-m 'not s3' --durations=0 --durations-min=0 --junitxml=${RUNNER_TEMP}/junit-shard-${{ matrix.shard }}.xml" make test-python FILES="${FILES[*]}"
         env:
           ENVIRONMENT: ci
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/truealpha
           DATA_ENGINE_REQUIRED: ${{ inputs.data_engine_required }}
           TRUEALPHA_REQUIRE_RUNTIME: "1"
+      # Job logs expire after about 3 days; the failing test names must outlive them (#2154).
+      - name: Keep the junit file of a failed shard
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/junit-shard-${{ matrix.shard }}.xml
+          if-no-files-found: ignore
+          retention-days: 30
 
   # truealpha#454: dagster-webserver/dagster-daemon under `-m data_engine.dagster_defs`
   # each spawn and heartbeat-manage their own local code-server subprocess with a
