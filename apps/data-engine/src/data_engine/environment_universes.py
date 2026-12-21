@@ -53,12 +53,6 @@ def scheduled_universe_names(environment: str | None = None) -> tuple[str, ...]:
     )
 
 
-def standard_history_universe_names(environment: str | None = None) -> tuple[str, ...]:
-    return tuple(
-        lane_name(key) for key in load_environment_contract().standard_history_universes(rule_environment(environment))
-    )
-
-
 def any_environment_universe_names() -> tuple[str, ...]:
     contract = load_environment_contract()
     keys: list[str] = []

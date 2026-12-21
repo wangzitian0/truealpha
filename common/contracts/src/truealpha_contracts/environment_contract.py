@@ -78,9 +78,6 @@ def _pct(owner: str, pct: Mapping[str, Any]) -> None:
 class EnvironmentUniverse(StrictFrozenModel):
     key: _NE
     status: UniverseStatus
-    #: False keeps the universe out of the weekly 36-month `standard_history_schedule` here; the run stays
-    #: reachable by hand and its single-cutoff backfills are unchanged (#2158).
-    standard_history: bool = True
 
 
 class UniverseMembership(StrictFrozenModel):
@@ -594,13 +591,6 @@ class EnvironmentContract(CanonicalHash, StrictFrozenModel):
 
     def scheduled_universes(self, env: str | None) -> tuple[str, ...]:
         return () if (s := self._spec(env)) is None else tuple(e.key for e in s.universes if e.status == "scheduled")
-
-    def standard_history_universes(self, env: str | None) -> tuple[str, ...]:
-        return (
-            ()
-            if (s := self._spec(env)) is None
-            else tuple(e.key for e in s.universes if e.status == "scheduled" and e.standard_history)
-        )
 
     def standards_plane_crons(self) -> dict[str, str]:
         return {name: spec.cron for name, spec in self.standards_plane_schedules.schedules.items()}
