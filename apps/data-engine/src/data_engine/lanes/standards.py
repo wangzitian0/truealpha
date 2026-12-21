@@ -138,6 +138,8 @@ class StandardHistoryConfig(dg.Config):
     universe: str = lane_name(universes_with_role("strategy")[0])
     standard: str = ""
     months: int = STANDARD_HISTORY_MONTHS
+    #: Ignore the watermark of the last successful run and visit every cutoff (#2158).
+    full: bool = False
 
 
 class HeadReportsStartConfig(StandardBackfillConfig):
@@ -877,6 +879,7 @@ def run_standard_history(context: dg.OpExecutionContext, config: StandardHistory
                     standard_name=name,
                     tick=tick,
                     months=config.months,
+                    full=config.full,
                     log=context.log.info,
                 )
             )
@@ -887,6 +890,8 @@ def run_standard_history(context: dg.OpExecutionContext, config: StandardHistory
             "universe": config.universe,
             "standards": ", ".join(names),
             "months": config.months,
+            "full": config.full,
+            **{f"{name}_scope": report.scope for name, report in zip(names, reports, strict=True)},
             **{f"{name}_{key}": value for name, values in counts.items() for key, value in values.items()},
         }
     )

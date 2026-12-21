@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 
 from truealpha_contracts.models import DataSource, RawCapture, RawObjectRef
@@ -41,6 +44,23 @@ def get_uri_payload(
         content_type=content_type or "application/octet-stream",
     )
     return (store or object_store()).get(ref)
+
+
+_RECORDED_FETCH_IDS: ContextVar[list[int] | None] = ContextVar("recorded_fetch_ids", default=None)
+
+
+@contextmanager
+def record_inserted_fetches() -> Iterator[list[int]]:
+    """Collect the id of every `raw.fetches` row that `insert_fetch` inserts in this context (#2158).
+
+    A caller that has to tell its own writes from everyone else's (the incremental standard history) reads
+    the list after the block. A row that already existed is not collected: it is not this caller's write."""
+    ids: list[int] = []
+    token = _RECORDED_FETCH_IDS.set(ids)
+    try:
+        yield ids
+    finally:
+        _RECORDED_FETCH_IDS.reset(token)
 
 
 def insert_fetch(
@@ -90,6 +110,8 @@ def insert_fetch(
         ),
     ).fetchone()
     if row is not None:
+        if (recorder := _RECORDED_FETCH_IDS.get()) is not None:
+            recorder.append(row[0])
         return row[0]
     return conn.execute(
         "select id from raw.fetches where source = %s and source_record_id = %s and payload_sha256 = %s",
