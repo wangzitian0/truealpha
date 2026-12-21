@@ -77,11 +77,17 @@ run_retries:
 # The tag limit is one below max_concurrent_runs, so the waiting runs never hold every slot.
 # A run that does not wait always holds one slot, finishes, and passes it to the next queued run.
 # The queue does not start a run that exceeds a limit and starts the next one.
+# A standard backfill or history run scans the same Postgres tables over many cutoffs. Two of them
+# at once slowed each scan 10x to 60x (#2158), so the jobs that carry the tag truealpha/standards_run
+# run one at a time; the other slot stays free for every other job.
 run_queue:
   dequeue_interval_seconds: 30
   max_concurrent_runs: 2
   tag_concurrency_limits:
     - key: truealpha/waits_for_runs
+      value: "true"
+      limit: 1
+    - key: truealpha/standards_run
       value: "true"
       limit: 1
 

@@ -142,7 +142,7 @@
       "universes": [
         {"key": "topt", "status": "scheduled"},
         {"key": "qqq", "status": "scheduled"},
-        {"key": "sp500", "status": "scheduled"}
+        {"key": "sp500", "status": "scheduled", "standard_history": false}
       ],
       "ticks": {
         "topt": {},
