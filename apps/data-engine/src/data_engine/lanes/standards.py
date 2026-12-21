@@ -32,7 +32,6 @@ from data_engine.environment_universes import (
     any_environment_universe_names,
     contract_schedule_status,
     scheduled_universe_names,
-    standard_history_universe_names,
 )
 from data_engine.external_op import external_op
 from data_engine.quality.nightly_verdicts import check_name, is_registered, newest_is_red, tick_from_config, verdict
@@ -922,9 +921,9 @@ def _build_standard_history_schedule(environment: str = settings.environment) ->
             for key in universes_with_role("strategy")
             if lane_name(key)
             in (
-                standard_history_universe_names()
+                scheduled_universe_names()
                 if environment == settings.environment
-                else standard_history_universe_names(environment)
+                else scheduled_universe_names(environment)
             )
         ],
         name="standard_history_schedule",

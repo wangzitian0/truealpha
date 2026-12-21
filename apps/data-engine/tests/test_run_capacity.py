@@ -61,19 +61,16 @@ def test_standard_runs_hold_one_slot_at_a_time_in_every_environment() -> None:
             assert jobs[name].tags.get(STANDARDS_RUN_TAG) == "true", (environment, name)
 
 
-def test_the_weekly_history_runs_the_universes_the_contract_names_for_history() -> None:
-    """#2158: Staging proves sp500 for production, but no gate reads its 36-month history."""
-    contract = load_environment_contract()
-    assert contract.scheduled_universes("staging") == ("topt", "qqq", "sp500")
-    assert contract.standard_history_universes("staging") == ("topt", "qqq")
-    assert contract.standard_history_universes("production") == ("topt", "qqq")
-
-
 @pytest.mark.parametrize(
     ("environment", "universes"),
-    [("staging", ["topt", "universe-list:qqq"]), ("production", ["topt", "universe-list:qqq"])],
+    [
+        ("staging", ["topt", "universe-list:qqq", "universe-list:sp500"]),
+        ("production", ["topt", "universe-list:qqq"]),
+    ],
 )
-def test_the_history_schedule_requests_only_the_history_universes(environment: str, universes: list[str]) -> None:
+def test_the_history_schedule_requests_every_scheduled_universe_with_sp500_last(
+    environment: str, universes: list[str]
+) -> None:
     schedule = _build_standard_history_schedule(environment)
     context = dg.build_schedule_context(scheduled_execution_time=datetime(2026, 12, 28, 9, 7, tzinfo=UTC))
     requests = schedule.evaluate_tick(context).run_requests
