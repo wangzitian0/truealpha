@@ -25,6 +25,8 @@ CONTRACT_BOUND_TAG = "truealpha/contract_max_runtime"
 MAX_RUNTIME_ALIAS_TAG = "dagster/max_runtime_seconds"
 #: Jobs that wait on upstream ticks hold a slot in `_await_settled`; dynamic tight bounds kill them mid-wait.
 WAITS_FOR_RUNS_TAG = "truealpha/waits_for_runs"
+#: Standard backfill and history runs. The run queue admits one of them at a time (#2158).
+STANDARDS_RUN_TAG = "truealpha/standards_run"
 #: The universe of a run. One job serves universes of 20 and of 500 issuers, so the measured
 #: run times of one universe do not bound a run of another.
 UNIVERSE_TAG = "truealpha/universe"

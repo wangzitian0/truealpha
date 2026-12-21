@@ -32,10 +32,11 @@ from data_engine.environment_universes import (
     any_environment_universe_names,
     contract_schedule_status,
     scheduled_universe_names,
+    standard_history_universe_names,
 )
 from data_engine.external_op import external_op
 from data_engine.quality.nightly_verdicts import check_name, is_registered, newest_is_red, tick_from_config, verdict
-from data_engine.run_launcher import UNIVERSE_TAG, config_universe
+from data_engine.run_launcher import STANDARDS_RUN_TAG, UNIVERSE_TAG, config_universe
 from data_engine.sources import gateway
 
 STANDARD_BACKFILL_JOB_NAME = "standard_backfill_pipeline"
@@ -799,7 +800,7 @@ def fail_if_a_lane_failed(context: dg.OpExecutionContext, analyst_summary: str, 
         raise RuntimeError(str(failure or coverage_failure))
 
 
-@dg.job(name=STANDARD_BACKFILL_JOB_NAME)
+@dg.job(name=STANDARD_BACKFILL_JOB_NAME, tags={STANDARDS_RUN_TAG: "true"})
 def standard_backfill_pipeline_job() -> None:
     analyst_summary = run_analyst_ratings(run_supply_chain_exposure(run_theme_purity(run_standard_backfill())))
     fail_if_a_lane_failed(analyst_summary, run_question_coverage(analyst_summary))
@@ -895,7 +896,7 @@ def run_standard_history(context: dg.OpExecutionContext, config: StandardHistory
     return json.dumps(summaries, sort_keys=True)
 
 
-@dg.job(name=STANDARD_HISTORY_JOB_NAME)
+@dg.job(name=STANDARD_HISTORY_JOB_NAME, tags={STANDARDS_RUN_TAG: "true"})
 def standard_history_backfill_pipeline_job() -> None:
     run_standard_history()
 
@@ -916,9 +917,9 @@ def _build_standard_history_schedule(environment: str = settings.environment) ->
             for key in universes_with_role("strategy")
             if lane_name(key)
             in (
-                scheduled_universe_names()
+                standard_history_universe_names()
                 if environment == settings.environment
-                else scheduled_universe_names(environment)
+                else standard_history_universe_names(environment)
             )
         ],
         name="standard_history_schedule",
