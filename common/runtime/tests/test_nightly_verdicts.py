@@ -111,6 +111,96 @@ def test_every_check_green_and_on_time_passes(capsys: pytest.CaptureFixture[str]
     assert "all " in capsys.readouterr().out
 
 
+_ROLLING_SUMMARY = "canary_live_pipeline (2 of 9 runs failed). 30 jobs, 2 of 400 runs failed in 7 days"
+
+
+def _with(name: str, hours_ago: float, **kwargs: object) -> list[dict[str, object]]:
+    return [v for v in _all_green() if v["check"] != name] + [_verdict(name, hours_ago, **kwargs)]
+
+
+def test_the_release_gate_logs_a_red_rolling_verdict_as_a_fact_and_passes(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A 7-day failure rate can be red from runs before the judged release (wangzitian0/infra2#2517)."""
+    verdicts = _with("job_run_health", 1.0, ok=False, summary=_ROLLING_SUMMARY)
+
+    assert _run(verdicts) == 1
+    assert "job_run_health: red since" in capsys.readouterr().err
+
+    assert _run(verdicts, rolling_as_facts=True) == 0
+    captured = capsys.readouterr()
+    assert "production: fact: job_run_health: red since" in captured.out
+    assert _ROLLING_SUMMARY in captured.out
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize(
+    "other",
+    sorted(
+        name
+        for name, expectation in EXPECTED.items()
+        # Production schedules no sp500 universe, so its release gate expects no sp500 verdict.
+        if expectation.kind == "critical" and name != "job_run_health" and "sp500" not in name
+    ),
+)
+def test_the_release_gate_still_fails_on_every_other_red_critical_verdict(
+    capsys: pytest.CaptureFixture[str], other: str
+) -> None:
+    verdicts = _with(other, 1.0, ok=False, summary="red regression")
+    assert _run(verdicts, rolling_as_facts=True) == 1
+    assert f"{other}: red since" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("ok", [True, False, None])
+def test_the_release_gate_still_fails_on_a_stale_rolling_verdict(
+    capsys: pytest.CaptureFixture[str], ok: bool | None
+) -> None:
+    stale = EXPECTED["job_run_health"].max_age_hours + 1
+    assert _run(_with("job_run_health", stale, ok=ok), rolling_as_facts=True) == 1
+    assert "stopped ticking" in capsys.readouterr().err
+
+
+def test_the_release_gate_still_fails_on_a_missing_rolling_verdict(capsys: pytest.CaptureFixture[str]) -> None:
+    verdicts = [v for v in _all_green() if v["check"] != "job_run_health"]
+    assert _run(verdicts, rolling_as_facts=True) == 1
+    assert "job_run_health: no verdict at all" in capsys.readouterr().err
+
+
+def test_only_the_production_release_gate_row_passes_the_rolling_flag() -> None:
+    """The scheduled audit reads the same verdict and keeps failing on it."""
+    rows = json.loads((REPO_ROOT / "runtime-hooks.manifest.json").read_text(encoding="utf-8"))["checks"]
+    assert [row["id"] for row in rows if "--rolling-as-facts" in " ".join(row["argv"])] == ["prod_verdicts"]
+
+
+def test_the_command_line_flag_reaches_the_judgement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _release_repo(tmp_path)
+    now = datetime.now(UTC)
+    sp500 = set(_sp500_checks())
+    verdicts = [
+        {
+            "check": name,
+            "ran_at": (now - timedelta(hours=2)).isoformat(),
+            "ok": name != "job_run_health",
+            "summary": "ok",
+        }
+        for name in sorted(EXPECTED)
+        if name not in sp500
+    ]
+    body = json.dumps(
+        {
+            "git_sha": "v0.0.70",
+            "data_engine_git_sha": "v0.0.70",
+            "governed_pointers": _fresh_pointers(("universe:topt-us-2026-03-31", "universe:qqq-us-2026-03-31")),
+            "nightly_verdicts": verdicts,
+        }
+    )
+    monkeypatch.setattr(_module, "_default_http_get", lambda url: (200, body))
+    argv = [URL, "--environment", "production", "--repo", str(repo)]
+
+    assert _module.main(argv) == 1
+    assert _module.main([*argv, "--rolling-as-facts"]) == 0
+
+
 @pytest.mark.parametrize(
     "critical_check",
     [

@@ -155,7 +155,7 @@
       "argv": [
         "sh",
         "-c",
-        "PYTHONPATH=common/runtime/src python3 -m truealpha_tools.nightly_verdicts \"${APP_URL%/}/api/health\" --environment \"$ENVIRONMENT\" --repo . --check-governed-pointers"
+        "PYTHONPATH=common/runtime/src python3 -m truealpha_tools.nightly_verdicts \"${APP_URL%/}/api/health\" --environment \"$ENVIRONMENT\" --repo . --check-governed-pointers --rolling-as-facts"
       ],
       "needs": [
         "running_service"

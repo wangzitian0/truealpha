@@ -26,6 +26,8 @@ RELEASE_EXPECTATIONS_PATH = "tools/nightly_verdicts.json"
 RELEASE_CONTRACT_PATH = "common/contracts/src/truealpha_contracts/data/environment_contract.v1.json"
 STALE_AFTER_CADENCES = 2
 FUTURE_TOLERANCE_HOURS = 1.0
+# Verdicts over a rolling window of history: a red one can come wholly from runs before the judged release.
+ROLLING_VERDICTS = frozenset({"job_run_health"})
 
 
 class VerdictCheckFailure(RuntimeError):
@@ -362,6 +364,7 @@ def judge(
     first_declared: Callable[[str], datetime | None] | None = None,
     notes: list[str] | None = None,
     facts: list[str] | None = None,
+    rolling_as_facts: bool = False,
 ) -> list[str]:
     newest: dict[str, Verdict] = {}
     for entry in verdicts:
@@ -412,7 +415,7 @@ def judge(
         elif not verdict.ok:
             if age > expectation.max_age_hours:
                 failures.append(_stale_message(name, verdict, age, expectation))
-            elif expectation.kind == "critical":
+            elif expectation.kind == "critical" and not (rolling_as_facts and name in ROLLING_VERDICTS):
                 failures.append(f"{name}: red since {verdict.ran_at.isoformat()} ({age:.1f} h ago) — {verdict.summary}")
             elif facts is not None:
                 facts.append(f"{name}: red since {verdict.ran_at.isoformat()} ({age:.1f} h ago) — {verdict.summary}")
@@ -442,6 +445,7 @@ def check_nightly_verdicts(
     now: datetime | None = None,
     first_declared: FirstDeclared | None = None,
     check_governed_pointers: bool = False,
+    rolling_as_facts: bool = False,
 ) -> int:
     del check_governed_pointers  # governed_pointers is always strictly enforced on /api/health
     if http_get is None:
@@ -492,7 +496,15 @@ def check_nightly_verdicts(
     since = (lambda check: first_declared(check, release)) if first_declared and release else None
     failures = [
         *pointer_failures,
-        *judge(report.verdicts, expectations, reference, first_declared=since, notes=notes, facts=facts),
+        *judge(
+            report.verdicts,
+            expectations,
+            reference,
+            first_declared=since,
+            notes=notes,
+            facts=facts,
+            rolling_as_facts=rolling_as_facts,
+        ),
     ]
     for note in notes:
         print(f"{name}: pending: {note}")
@@ -521,6 +533,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="fail when governed_pointers on /api/health is unknown, missing, or empty",
     )
+    parser.add_argument(
+        "--rolling-as-facts",
+        action="store_true",
+        help=(
+            "for the release gate: log a red, on-time rolling verdict "
+            f"({', '.join(sorted(ROLLING_VERDICTS))}) as a fact; a stale or missing one still fails"
+        ),
+    )
     arguments = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     return check_nightly_verdicts(
         arguments.url,
@@ -529,6 +549,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         contract_reader=git_release_reader(arguments.repo, path=RELEASE_CONTRACT_PATH),
         first_declared=lambda check, release: first_declared_at(check, release=release, repo=arguments.repo),
         check_governed_pointers=arguments.check_governed_pointers,
+        rolling_as_facts=arguments.rolling_as_facts,
     )
 
 
