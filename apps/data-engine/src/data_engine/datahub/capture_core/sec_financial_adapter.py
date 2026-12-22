@@ -1826,7 +1826,11 @@ def build_route(context: RouteContext, cells: Sequence[RouteCell]) -> SecFinanci
 
     from data_engine.datahub.capture_core.concept_mapping import resolve_ruleset
     from data_engine.datahub.capture_core.headcount import PostgresHeadcountExtractor
-    from data_engine.datahub.capture_core.issuer_registry import persist_issuer_profiles, resolve_issuer_classifications
+    from data_engine.datahub.capture_core.issuer_registry import (
+        persist_issuer_profiles,
+        resolve_issuer_classifications,
+        submissions_fetch_ids,
+    )
     from data_engine.datahub.capture_core.moomoo_origin import moomoo_financials_origin
     from data_engine.datahub.standards.listing_unit_ratio import CoverRatioReader
     from data_engine.datahub.standards.planner import resolve_issuer_cik
@@ -1859,11 +1863,16 @@ def build_route(context: RouteContext, cells: Sequence[RouteCell]) -> SecFinanci
         for iid, _, _, tkr in context.coordinates.values():
             if tkr in cik_by_ticker:
                 issuer_ids_by_cik.setdefault(cik_by_ticker[tkr], []).append(iid)
-        persist_issuer_profiles(
-            connection,
-            classifications=registry.classifications,
-            issuer_ids_by_cik=issuer_ids_by_cik,
-            knowable_at=context.cutoff,
+        context.before_commit.append(
+            partial(
+                persist_issuer_profiles,
+                connection,
+                classifications=registry.classifications,
+                issuer_ids_by_cik=issuer_ids_by_cik,
+                knowable_at=context.cutoff,
+                # Looked up now, so the reference names the fetch of this read and not a later tick's.
+                fetch_ids=submissions_fetch_ids(connection, list(registry.classifications)),
+            )
         )
     classifications = registry.classifications
     listing_ids = [coordinate[2] for coordinate in context.coordinates.values()]

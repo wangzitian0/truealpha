@@ -200,7 +200,7 @@ def resolve_issuer_classifications(ciks: Mapping[str, int]) -> RegistryReading:
     return RegistryReading(classifications=classifications, unavailable=unavailable)
 
 
-def _fetch_ids_by_cik(connection: Any, ciks: Sequence[int]) -> dict[int, int]:
+def submissions_fetch_ids(connection: Any, ciks: Sequence[int]) -> dict[int, int]:
     """Return latest `raw.fetches.id` per CIK for SEC submissions payloads."""
     if not ciks:
         return {}
@@ -280,8 +280,13 @@ def persist_issuer_profiles(
     classifications: Mapping[int, IssuerClassification],
     issuer_ids_by_cik: Mapping[int, Sequence[str]],
     knowable_at: datetime | None = None,
+    fetch_ids: Mapping[int, int] | None = None,
 ) -> int:
-    """Upsert SEC submissions profile metadata into staging.issuer_profiles when present."""
+    """Upsert SEC submissions profile metadata into staging.issuer_profiles when present.
+
+    A written row stays locked until the caller commits, so call this right before a commit (#2154).
+    `fetch_ids` maps CIK to the `raw.fetches.id` of the read; without it the latest one is looked up.
+    """
     if connection is None or not classifications:
         return 0
     reg_row = connection.execute("select to_regclass('staging.issuer_profiles')").fetchone()
@@ -307,7 +312,8 @@ def persist_issuer_profiles(
         for eid, cik_text in ei_rows or ():
             if cik_text and str(cik_text).isdigit():
                 resolved_uuids.setdefault(int(str(cik_text)), set()).add(str(eid))
-    fetch_ids = _fetch_ids_by_cik(connection, list(resolved_uuids))
+    if fetch_ids is None:
+        fetch_ids = submissions_fetch_ids(connection, list(resolved_uuids))
     stored = _stored_issuer_profiles(connection, {iid for ids in resolved_uuids.values() for iid in ids})
     written = 0
     for cik in sorted(resolved_uuids):
@@ -315,8 +321,7 @@ def persist_issuer_profiles(
         fetch_id = fetch_ids.get(cik)
         for iid in sorted(resolved_uuids[cik]):
             if iid in stored and stored[iid] == _merged_profile(stored[iid], cik, cls, fetch_id, effective_ts):
-                # Nothing to change. An upsert would still lock the row until this tick's transaction ends,
-                # minutes later, and make a tick that writes the same issuer wait for it (#2154).
+                # Nothing to change. An upsert would rewrite the row, move `recorded_at` and lock it (#2154).
                 continue
             connection.execute(
                 """
