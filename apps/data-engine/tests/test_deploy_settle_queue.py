@@ -6,6 +6,7 @@ once, and the post-deploy page walk on the same host ran out of its time limit.
 
 from __future__ import annotations
 
+import sys
 import time
 from pathlib import Path
 
@@ -44,8 +45,6 @@ def _dequeued(instance: dg.DagsterInstance) -> set[str]:
 def test_a_backlog_run_waits_after_a_deploy_and_then_starts(
     environment: str, backlog_job: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clock = [0.0]
-    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     jobs = {job.name: job for job in build_definitions(environment).resolve_all_job_defs()}
     with dg.instance_for_test(overrides=_instance_config()) as instance:
         for name in (backlog_job, CANARY_JOB):
@@ -58,9 +57,17 @@ def test_a_backlog_run_waits_after_a_deploy_and_then_starts(
             )
             instance.add_run(run)
 
-        # The daemon has just started: the backlog run waits, the canary run of the deploy starts.
-        assert _dequeued(instance) == {CANARY_JOB}
+        # The daemon started at time 0 of this clock.
+        clock = [0.0]
+        coordinator_module = sys.modules[type(instance.run_coordinator).__module__]
+        monkeypatch.setattr(coordinator_module, "_DAEMON_STARTED", 0.0, raising=False)
+        monkeypatch.setattr(time, "monotonic", lambda: clock[0])
 
-        # The window is over: the same queued run starts.
-        clock[0] = 1e12
+        # For 20 minutes the backlog run waits, and the canary run of the deploy starts.
+        for seconds in (0.0, 1199.0):
+            clock[0] = seconds
+            assert _dequeued(instance) == {CANARY_JOB}, seconds
+
+        # Then the same queued run starts.
+        clock[0] = 1200.0
         assert _dequeued(instance) == {backlog_job, CANARY_JOB}
