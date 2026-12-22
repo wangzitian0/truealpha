@@ -1,0 +1,54 @@
+# CI-only additions to docker-compose.yml, read through docker-compose.app-images.yml.
+#
+# GIT_COMMIT_SHA is the build argument release-images.yml passes to every image.
+
+services:
+  llm-service:
+    build:
+      args:
+        GIT_COMMIT_SHA: ${GIT_COMMIT_SHA:-unknown}
+
+  app-web:
+    build:
+      args:
+        GIT_COMMIT_SHA: ${GIT_COMMIT_SHA:-unknown}
+
+  # This check imports the Dagster definitions and exits. It proves that the image starts,
+  # nothing more: no daemon, no webserver, no run, no database, no entrypoint.
+  data-engine:
+    build:
+      context: .
+      dockerfile: apps/data-engine/Dockerfile
+      args:
+        GIT_COMMIT_SHA: ${GIT_COMMIT_SHA:-unknown}
+    image: ${REGISTRY:-ghcr.io}/${IMAGE_PREFIX:-wangzitian0/truealpha}-data-engine:${SERVICE_VERSION:-local}
+    profiles: [image-check]
+    command: ["python", "-c", "import data_engine.dagster_defs"]
+    networks: [runtime]
+
+  # The second data state of the walk (#580): the same two images over a database that holds
+  # principals and no research rows.
+  llm-service-empty:
+    extends:
+      file: docker-compose.yml
+      service: llm-service
+    build: !reset null
+    container_name: truealpha-llm-empty${ENV_SUFFIX:-}
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/truealpha_empty
+    ports: !override
+      - "127.0.0.1:8001:8000"
+
+  app-web-empty:
+    extends:
+      file: docker-compose.yml
+      service: app-web
+    build: !reset null
+    container_name: truealpha-web-empty${ENV_SUFFIX:-}
+    environment:
+      LLM_SERVICE_URL: http://llm-service-empty:8000
+    depends_on: !override
+      llm-service-empty:
+        condition: service_healthy
+    ports: !override
+      - "127.0.0.1:3001:3000"

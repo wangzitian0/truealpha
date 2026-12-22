@@ -1,0 +1,53 @@
+name: app-images
+
+# A smoke signal, not part of `ci-required`: build the three images from compose, start them and
+# walk the browser journey against those containers, through the reusable workflow of
+# infra2-sdk (its docs/app-images.md). Nothing is published: release-images.yml is still the
+# only publisher.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    # The inputs of the three images and of the journey.
+    paths:
+      - "apps/**"
+      - "common/**"
+      - "db/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".dockerignore"
+      - "docker-compose*.yml"
+      - "scripts/app_images_*.sh"
+      - "scripts/walk_junit.py"
+      - "scripts/ci_retry_uv.sh"
+      - ".github/actions/app-images-setup/**"
+      - ".github/actions/setup-uv/**"
+      - ".github/workflows/app-images.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-images-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  images:
+    # `packages: write` is required to call the workflow: its cache job declares it, also when
+    # `write_cache: false` skips that job. The journey job itself gets `packages: read`.
+    permissions:
+      contents: read
+      packages: write
+    uses: wangzitian0/infra2-sdk/.github/workflows/app-images-verify.yml@eea1856bf9ec8998ceebd622df8e135a59ba6445
+    with:
+      images: >-
+        {"app-web": "ghcr.io/wangzitian0/truealpha-app-web",
+         "llm-service": "ghcr.io/wangzitian0/truealpha-llm-service",
+         "data-engine": "ghcr.io/wangzitian0/truealpha-data-engine"}
+      compose_file: docker-compose.app-images.yml
+      start_command: bash scripts/app_images_start.sh
+      journey_command: bash scripts/app_images_journey.sh
+      # No app-images-publish.yml follows, and release-images.yml keeps writing :buildcache.
+      publish: false
+      write_cache: false
