@@ -13,6 +13,7 @@ reachable from the host would switch on.
 from __future__ import annotations
 
 import json
+import logging
 
 import pytest
 from truealpha_runtime.testing import OtlpCollectorStub, run_python_probe
@@ -122,9 +123,14 @@ def test_an_error_log_reaches_the_collector_under_the_rendered_identity() -> Non
 
 
 def test_noisy_framework_loggers_are_capped_at_warning() -> None:
-    import logging
+    """The import sets the cap, and a fresh interpreter reads it. This does not show that the cap
+    holds: `dg.build_op_context` and a job run set the `dagster` logger back to DEBUG."""
+    names = ("dagster", "grpc", "httpx", "httpcore")
+    proc = run_python_probe(
+        "import json, logging, data_engine.dagster_defs\n"
+        f"print(json.dumps({{name: logging.getLogger(name).level for name in {names!r}}}))",
+        {},
+    )
 
-    import data_engine.dagster_defs  # noqa: F401 - module import applies logger levels
-
-    for logger_name in ("dagster", "grpc", "httpx", "httpcore"):
-        assert logging.getLogger(logger_name).level == logging.WARNING
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout.strip().splitlines()[-1]) == dict.fromkeys(names, logging.WARNING)

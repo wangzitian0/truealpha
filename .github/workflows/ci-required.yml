@@ -97,6 +97,8 @@ jobs:
               - '.github/workflows/ci-python.yml'
             data_engine:
               - 'apps/data-engine/**'
+              # data-engine tests import llm_service (surface proof, ETF confidence and freshness).
+              - 'apps/llm-service/**'
               - 'common/contracts/**'
               - 'common/factors/**'
               - 'common/runtime/**'
