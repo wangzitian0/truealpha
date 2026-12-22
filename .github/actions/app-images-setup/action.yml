@@ -1,0 +1,12 @@
+name: app-images setup
+description: >-
+  The toolchain of the journey in .github/workflows/app-images.yml. The reusable workflow of
+  infra2-sdk runs an action at this path before the image build. It installs tools only:
+  scripts/app_images_journey.sh installs the dependencies after the build.
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-uv
+      with:
+        enable-cache: true
+    - uses: oven-sh/setup-bun@v2

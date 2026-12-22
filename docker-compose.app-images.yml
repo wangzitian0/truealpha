@@ -1,0 +1,9 @@
+# The compose file of .github/workflows/app-images.yml. CI only: `make runtime-up` and
+# `make stack-up` read docker-compose.yml alone.
+#
+# It is one file that includes two, because the image build of infra2-sdk reads exactly one
+# compose file (`compose_file`); its `override_file` is added at run time, not at build time.
+include:
+  - path:
+      - docker-compose.yml
+      - docker-compose.app-images.override.yml
