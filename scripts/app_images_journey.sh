@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The `journey_command` of .github/workflows/app-images.yml: seed the stack that
+# The `journey_command` of the verify job (ci-required.yml and app-images.yml): seed the stack that
 # scripts/app_images_start.sh started, walk it in a browser (populated and empty, as
 # .github/workflows/ci-web.yml does) and write the JUnit report to $JOURNEY_JUNIT.
 set -euo pipefail

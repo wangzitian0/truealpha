@@ -211,6 +211,7 @@ jobs:
       pull-requests: read
       actions: write
 
+  # Builds and boot-smokes the images. It pushes nothing: images_publish below is the publisher.
   images_build:
     if: >-
       ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
@@ -225,44 +226,39 @@ jobs:
     needs: changes
     permissions:
       contents: read
-      packages: write
+      packages: read
     uses: ./.github/workflows/release-images.yml
     with:
-      publish: false
-      publish_candidate: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.force_images) }}
       app_web: ${{ github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.force_images) || needs.changes.outputs.image_app_web == 'true' }}
       llm_service: ${{ github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.force_images) || needs.changes.outputs.image_llm_service == 'true' }}
       data_engine: ${{ github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.force_images) || needs.changes.outputs.image_data_engine == 'true' }}
 
-  images_release:
+  # The publish path (#2171): every commit that can publish builds the images from compose and
+  # walks the browser journey against them; `required` counts the result; images_publish then
+  # pushes `:<sha7>` of exactly those images. The `if` here and in images_publish are one list.
+  images_verify:
     if: >-
-      always() &&
-      (github.event_name == 'push' ||
-       (github.event_name == 'workflow_dispatch' &&
-        github.ref == 'refs/heads/main' &&
-        inputs.force_images)) &&
-      needs.changes.result == 'success' &&
-      (needs.security.result == 'success' || needs.security.result == 'skipped') &&
-      (needs.db.result == 'success' || needs.db.result == 'skipped') &&
-      (needs.python.result == 'success' || needs.python.result == 'skipped') &&
-      (needs.web.result == 'success' || needs.web.result == 'skipped') &&
-      needs.images_build.result == 'success'
-    needs: [changes, security, db, python, web, images_build]
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.force_images)
     permissions:
       contents: read
-      packages: write
-    uses: ./.github/workflows/release-images.yml
+      packages: write  # the cache job of the workflow; its journey job gets `packages: read`
+    uses: wangzitian0/infra2-sdk/.github/workflows/app-images-verify.yml@eea1856bf9ec8998ceebd622df8e135a59ba6445
     with:
+      images: >-
+        {"app-web": "ghcr.io/wangzitian0/truealpha-app-web",
+         "llm-service": "ghcr.io/wangzitian0/truealpha-llm-service",
+         "data-engine": "ghcr.io/wangzitian0/truealpha-data-engine"}
+      compose_file: docker-compose.app-images.yml
+      start_command: bash scripts/app_images_start.sh
+      journey_command: bash scripts/app_images_journey.sh
       publish: true
-      app_web: true
-      llm_service: true
-      data_engine: true
-      prebuilt: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.force_images) }}
+      write_cache: true
 
   required:
     name: ci-required
     if: always()
-    needs: [changes, security, db, python, web, images_build, images_release]
+    needs: [changes, security, db, python, web, images_build, images_verify]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -277,3 +273,92 @@ jobs:
             exit 1
           fi
           echo "All affected CI dependencies passed or were explicitly skipped."
+
+  # After `required`, so a red dependency or a red walk publishes nothing: only the verdict
+  # `success` pushes. `!cancelled()`: jobs that `required` accepts as skipped would else skip
+  # this one, and the run would stay green with no image.
+  images_publish:
+    needs: [images_verify, required]
+    if: >-
+      !cancelled() &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.force_images))
+    permissions:
+      contents: read
+      packages: write
+    uses: wangzitian0/infra2-sdk/.github/workflows/app-images-publish.yml@eea1856bf9ec8998ceebd622df8e135a59ba6445
+    with:
+      images: >-
+        {"app-web": "ghcr.io/wangzitian0/truealpha-app-web",
+         "llm-service": "ghcr.io/wangzitian0/truealpha-llm-service",
+         "data-engine": "ghcr.io/wangzitian0/truealpha-data-engine"}
+      verdict: ${{ needs.required.result }}
+      verified: ${{ needs.images_verify.outputs.verified }}
+
+  # SBOM and provenance of what the registry holds for `:<sha7>`, kept in the attestation store
+  # of GitHub (`gh attestation verify`). Nothing is written to the registry. It runs after a
+  # partly failed publish too, for the images that did arrive.
+  images_attest:
+    needs: [images_verify, required, images_publish]
+    if: ${{ !cancelled() && needs.required.result == 'success' && needs.images_verify.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [truealpha-app-web, truealpha-llm-service, truealpha-data-engine]
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Read the digest from the registry
+        id: registry
+        env:
+          IMAGE: ghcr.io/wangzitian0/${{ matrix.image }}
+          VERIFIED: ${{ needs.images_verify.outputs.verified }}
+        run: |
+          set -euo pipefail
+          ref="$IMAGE:${GITHUB_SHA:0:7}"
+          digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $ref" >&2; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          # A tag that existed before this run is not pushed again: provenance would then claim
+          # a build that this run did not make. The image ID of the walk is the manifest digest
+          # or the config digest, by the image store of the runner.
+          config="$(docker buildx imagetools inspect "$IMAGE@$digest" --raw | jq -r '.config.digest // empty')"
+          walked="$(jq -r --arg ref "$ref" '.images[$ref] // empty' <<<"$VERIFIED")"
+          if [[ -n "$walked" && ( "$walked" == "$digest" || "$walked" == "$config" ) ]]; then
+            echo "built_here=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::$ref is not the image that this run walked: no provenance from this run"
+          fi
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        env:
+          # An SBOM with every file of the image can pass the 16 MB limit of an attestation.
+          SYFT_FILE_METADATA_SELECTION: none
+        with:
+          image: ghcr.io/wangzitian0/${{ matrix.image }}@${{ steps.registry.outputs.digest }}
+          format: spdx-json
+          output-file: ${{ runner.temp }}/sbom.spdx.json
+          upload-artifact: false
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ github.token }}
+      - name: Attest the SBOM
+        uses: actions/attest@v4
+        with:
+          subject-name: ghcr.io/wangzitian0/${{ matrix.image }}
+          subject-digest: ${{ steps.registry.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/sbom.spdx.json
+      - name: Attest the build provenance
+        if: steps.registry.outputs.built_here == 'true'
+        uses: actions/attest@v4
+        with:
+          subject-name: ghcr.io/wangzitian0/${{ matrix.image }}
+          subject-digest: ${{ steps.registry.outputs.digest }}

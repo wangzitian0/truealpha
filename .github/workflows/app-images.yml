@@ -1,13 +1,11 @@
 name: app-images
 
-# A smoke signal, not part of `ci-required`: build the three images from compose, start them and
-# walk the browser journey against those containers, through the reusable workflow of
-# infra2-sdk (its docs/app-images.md). Nothing is published: release-images.yml is still the
-# only publisher.
+# A smoke signal of a pull request, not part of `ci-required`: build the three images from
+# compose, start them and walk the browser journey against those containers, through the
+# reusable workflow of infra2-sdk (its docs/app-images.md). Nothing is published. On main,
+# ci-required.yml runs the same walk and publishes the walked images.
 
 on:
-  push:
-    branches: [main]
   pull_request:
     # The inputs of the three images and of the journey.
     paths:
@@ -29,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: app-images-${{ github.event.pull_request.number || github.sha }}
+  group: app-images-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -48,6 +46,6 @@ jobs:
       compose_file: docker-compose.app-images.yml
       start_command: bash scripts/app_images_start.sh
       journey_command: bash scripts/app_images_journey.sh
-      # No app-images-publish.yml follows, and release-images.yml keeps writing :buildcache.
+      # No app-images-publish.yml follows, and only ci-required.yml writes :buildcache.
       publish: false
       write_cache: false

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The `start_command` of .github/workflows/app-images.yml: start the built images and return
+# The `start_command` of the verify job (ci-required.yml and app-images.yml): start the built images and return
 # when they are healthy. COMPOSE_FILE and SERVICE_VERSION come from the reusable workflow.
 set -euo pipefail
 
