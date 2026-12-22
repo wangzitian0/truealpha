@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -358,7 +358,7 @@ def build_routes(
     plan: PlannedRun,
     connection: psycopg.Connection[Any] | None = None,
     *,
-    before_commit: list[Callable[[], object]] | None = None,
+    before_commit: list[Callable[[], object]],
 ) -> dict[str, SourceFetchPort]:
     """Resolve planned work items to the registered `SourceFetchPort` adapters.
 
@@ -376,7 +376,7 @@ def build_routes(
         drill=plan.drill,
         raw_coordinates=plan.raw_coordinates,
         universe_id=plan.universe_id,
-        before_commit=before_commit if before_commit is not None else [],
+        before_commit=before_commit,
     )
     cells_by_source: dict[str, list[RouteCell]] = {}
     for work_item_id, binding in plan.bindings.items():
@@ -435,12 +435,20 @@ def _shortfall_text(status: CaptureStatus) -> str:
     )
 
 
+def _commit(connection: psycopg.Connection[Any], before_commit: Sequence[Callable[[], object]]) -> None:
+    """Run the deferred writes and commit, so their rows stay locked only for that (#2154)."""
+    for write in before_commit:
+        write()
+    connection.commit()
+
+
 def _record_and_refuse(
     connection: psycopg.Connection[Any],
     plan: PlannedRun,
     status: CaptureStatus,
     *,
     halt_reason: ObligationReasonCode | None = None,
+    before_commit: Sequence[Callable[[], object]] = (),
 ) -> NoReturn:
     shortfall = _shortfall_text(status)
     graded = quality_report.build_report(connection, plan.run_id)
@@ -459,7 +467,7 @@ def _record_and_refuse(
         "unresolved": _unresolved_obligations(connection, plan.run_id),
     }
     report_id = quality_report.persist(connection, graded)
-    connection.commit()
+    _commit(connection, before_commit)
     raise CaptureNotPublishableError(
         run_id=plan.run_id,
         quality_report_id=report_id,
@@ -695,10 +703,10 @@ def run_capture_pipeline(
         raw_coordinates=plan.raw_coordinates,
     )
     if not resumed:
+        before_commit: list[Callable[[], object]] = []
         satisfied = frozenset() if force_fetch else _satisfy_from_recent_observations(connection, plan, cutoff=cutoff)
         live_items = [item for item in plan.work_items if item.work_item_id not in satisfied]
         if live_items:
-            before_commit: list[Callable[[], object]] = []
             routes = build_routes(plan, connection, before_commit=before_commit)
             with ExitStack() as route_stack:
                 for route in routes.values():
@@ -715,12 +723,11 @@ def run_capture_pipeline(
                     recorded_at=cutoff,
                     max_attempts=_MAX_ATTEMPTS,
                 )
-            # Only now: a commit follows on every path below, so these rows are locked briefly (#2154).
-            for write in before_commit:
-                write()
             if report.halted:
                 status = PostgresCaptureControlRepository(connection).status(plan.run_id)
-                _record_and_refuse(connection, plan, status, halt_reason=report.halt_reason)
+                _record_and_refuse(
+                    connection, plan, status, halt_reason=report.halt_reason, before_commit=before_commit
+                )
         else:
             run_ref = EvidenceNodeRef(kind=EvidenceNodeKind.CAPTURE_RUN, node_id=plan.run_id)
             run_stamp = BitemporalStamp(valid_from=cutoff.date(), transaction_time=cutoff, recorded_at=cutoff)
@@ -730,8 +737,8 @@ def run_capture_pipeline(
             )
         status = PostgresCaptureControlRepository(connection).status(plan.run_id)
         if not status.complete or status.success_count + status.unchanged_count != status.obligation_count:
-            _record_and_refuse(connection, plan, status)
-        connection.commit()
+            _record_and_refuse(connection, plan, status, before_commit=before_commit)
+        _commit(connection, before_commit)
     if plan.coordinates:
         from truealpha_runtime.mart_refresh import MART_ENTITY_IDENTITY, refresh_mart_materialized_views
 

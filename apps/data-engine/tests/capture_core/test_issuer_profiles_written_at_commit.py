@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 import psycopg
 import pytest
 from data_engine.config import settings
+from data_engine.datahub import quality_report
 from data_engine.datahub.capture_core import composition, issuer_registry
 from data_engine.datahub.capture_core.issuer_registry import (
     IssuerClassification,
@@ -100,8 +101,9 @@ def _issuer_ids_by_cik(coordinates: Mapping[str, tuple[str, ...]]) -> dict[int, 
     return {cik: [issuer] for cik, issuer in enumerate(issuers, start=1)}
 
 
-def test_a_second_tick_writes_the_same_profiles_while_the_first_one_captures(
-    database: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("moment", ["capture", "quality report"])
+def test_a_second_tick_writes_the_same_profiles_while_the_first_one_is_open(
+    database: str, monkeypatch: pytest.MonkeyPatch, moment: str
 ) -> None:
     written: list[int] = []
 
@@ -118,9 +120,22 @@ def test_a_second_tick_writes_the_same_profiles_while_the_first_one_captures(
                 )
             )
 
+    during_capture = second_tick
+    if moment == "quality report":
+        # The report of a degraded run reads stored objects, so it can take long (#2154).
+        coordinates_seen: list[Mapping[str, tuple[str, ...]]] = []
+        during_capture = coordinates_seen.append
+        build_report = quality_report.build_report
+
+        def report_after_a_second_tick(connection: psycopg.Connection, run_id: str) -> object:
+            second_tick(coordinates_seen[0])
+            return build_report(connection, run_id)
+
+        monkeypatch.setattr(quality_report, "build_report", report_after_a_second_tick)
+
     # The replaced capture resolves no obligation, so the tick records a degraded run and commits it.
     with pytest.raises(composition.CaptureNotPublishableError):
-        _tick(database, monkeypatch, second_tick)
+        _tick(database, monkeypatch, during_capture)
 
     assert written[0] > 0
     assert _profile_count(database) == written[0]
