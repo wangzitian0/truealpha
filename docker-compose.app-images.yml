@@ -1,4 +1,4 @@
-# The compose file of .github/workflows/app-images.yml. CI only: `make runtime-up` and
+# The compose file that CI builds, walks and publishes from (ci-required.yml, app-images.yml): `make runtime-up` and
 # `make stack-up` read docker-compose.yml alone.
 #
 # It is one file that includes two, because the image build of infra2-sdk reads exactly one

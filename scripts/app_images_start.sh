@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The `start_command` of .github/workflows/app-images.yml: start the built images and return
+# The `start_command` of the verify job (ci-required.yml and app-images.yml): start the built images and return
 # when they are healthy. COMPOSE_FILE and SERVICE_VERSION come from the reusable workflow.
 set -euo pipefail
 
@@ -19,6 +19,12 @@ docker compose exec -T postgres psql -U postgres -d postgres -v ON_ERROR_STOP=1 
 docker compose up -d --wait --no-build app-web
 docker compose up -d --wait --no-build app-web-empty
 
-# Imports the Dagster definitions: the image starts, nothing more. No `--rm`: the reusable
-# workflow reads the image of this exited container.
+# The data-engine bytes that main publishes: the entrypoint the deploy runs is there, executable
+# and the file of this commit (release-images.yml checks the same on its own build).
+docker compose run --no-TTY --pull never --rm --entrypoint test data-engine -x /app/dagster-entrypoint.sh
+docker compose run --no-TTY --pull never --rm --entrypoint cat data-engine /app/dagster-entrypoint.sh |
+  cmp - apps/data-engine/dagster-entrypoint.sh
+
+# Loads the Dagster definitions. No `--rm`: the reusable workflow reads the image of this exited
+# container.
 docker compose run --no-TTY --pull never data-engine

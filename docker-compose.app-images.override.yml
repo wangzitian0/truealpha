@@ -13,8 +13,8 @@ services:
       args:
         GIT_COMMIT_SHA: ${GIT_COMMIT_SHA:-unknown}
 
-  # This check imports the Dagster definitions and exits. It proves that the image starts,
-  # nothing more: no daemon, no webserver, no run, no database, no entrypoint.
+  # This service loads the Dagster definitions and exits; scripts/app_images_start.sh checks
+  # the entrypoint file. No daemon, webserver, run or database.
   data-engine:
     build:
       context: .
@@ -23,7 +23,10 @@ services:
         GIT_COMMIT_SHA: ${GIT_COMMIT_SHA:-unknown}
     image: ${REGISTRY:-ghcr.io}/${IMAGE_PREFIX:-wangzitian0/truealpha}-data-engine:${SERVICE_VERSION:-local}
     profiles: [image-check]
-    command: ["python", "-c", "import data_engine.dagster_defs"]
+    command:
+      - python
+      - -c
+      - "import data_engine.dagster_defs as m; jobs = list(m.defs.jobs); assert len(jobs) >= 1, jobs"
     networks: [runtime]
 
   # The second data state of the walk (#580): the same two images over a database that holds

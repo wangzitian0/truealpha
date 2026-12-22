@@ -34,7 +34,8 @@ jobs:
     with:
       app: truealpha
       images: '["ghcr.io/wangzitian0/truealpha-app-web","ghcr.io/wangzitian0/truealpha-llm-service","ghcr.io/wangzitian0/truealpha-data-engine"]'
-      source_tag_prefix: "sha-"
+      # CI publishes the image of a main commit as `<repository>:<sha7>`, with no prefix.
+      source_tag_prefix: ""
       # A scheduled run has no inputs: it raises the patch part and writes.
       bump: ${{ inputs.bump || 'patch' }}
       dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
