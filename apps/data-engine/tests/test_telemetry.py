@@ -123,8 +123,8 @@ def test_an_error_log_reaches_the_collector_under_the_rendered_identity() -> Non
 
 
 def test_noisy_framework_loggers_are_capped_at_warning() -> None:
-    """The import sets the cap. A fresh interpreter reads it, because `dg.build_op_context` in any
-    earlier test sets the `dagster` logger to DEBUG."""
+    """The import sets the cap, and a fresh interpreter reads it. This does not show that the cap
+    holds: `dg.build_op_context` and a job run set the `dagster` logger back to DEBUG."""
     names = ("dagster", "grpc", "httpx", "httpcore")
     proc = run_python_probe(
         "import json, logging, data_engine.dagster_defs\n"
