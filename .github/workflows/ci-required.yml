@@ -297,8 +297,10 @@ jobs:
 
   # SBOM and provenance of what the registry holds for `:<sha7>`, kept in the attestation store
   # of GitHub (`gh attestation verify`). Nothing is written to the registry. It runs after a
-  # partly failed publish too, for the images that did arrive.
+  # partly failed publish too, for the images that did arrive. A fact, not a gate: a failure
+  # shows on the job and leaves the run green, so the published commit is not skipped downstream.
   images_attest:
+    continue-on-error: true
     needs: [images_verify, required, images_publish]
     if: ${{ !cancelled() && needs.required.result == 'success' && needs.images_verify.result == 'success' }}
     runs-on: ubuntu-24.04
