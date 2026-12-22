@@ -6,7 +6,7 @@ import psycopg
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "support"))
-from core_strategy_replay import run  # noqa: E402
+from core_strategy_replay import _compare_against_golden, _load_corpus, run  # noqa: E402
 from data_engine.strategy_replay_repository import (  # noqa: E402
     CLAIM_CEILING,
     write_replay,
@@ -19,6 +19,16 @@ from truealpha_contracts.common import canonical_sha256  # noqa: E402
 pytestmark = pytest.mark.deps
 
 _EXECUTED_AT = datetime(2026, 7, 18, 12, 0, 0, tzinfo=UTC)
+
+
+def test_the_evaluator_reproduces_the_golden_decision_set() -> None:
+    """The golden set is the expectation that the evaluator did not write. Every expected field
+    of every decision is compared, and the count guard keeps an empty set from passing."""
+    decisions, _ = run()
+    corpus = _load_corpus()
+
+    assert len(decisions) == len(corpus["golden_decision_set"]["decisions"]) == 10
+    assert _compare_against_golden(decisions, corpus) == []
 
 
 def test_write_replay_persists_the_run_and_all_ten_decisions(connection) -> None:

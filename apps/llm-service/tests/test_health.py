@@ -19,21 +19,6 @@ pytestmark = pytest.mark.smoke
 
 #: A test value for the MCP credential; the deployment generates the real one.
 MCP_TEST_TOKEN = "test-mcp-token"
-_HEALTH_CLOCK = [1000.0]
-
-
-@pytest.fixture(autouse=True)
-def _advance_health_cache_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], float]:
-    import infra2_sdk.service as sdk_service
-
-    _HEALTH_CLOCK[0] += 60.0
-    monkeypatch.setattr(sdk_service.time, "monotonic", lambda: _HEALTH_CLOCK[0])
-
-    def advance(seconds: float = 60.0) -> float:
-        _HEALTH_CLOCK[0] += seconds
-        return _HEALTH_CLOCK[0]
-
-    return advance
 
 
 def _stub_healthy_checks(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -277,7 +262,9 @@ def test_health_reports_the_newest_verdict_per_nightly_check(monkeypatch) -> Non
     assert {"status", "git_sha", "data_engine_git_sha", "governed_pointers"} <= set(payload)
 
 
-def test_health_hides_the_verdict_rows_of_a_universe_that_the_environment_does_not_schedule(monkeypatch) -> None:
+def test_health_hides_the_verdict_rows_of_a_universe_that_the_environment_does_not_schedule(
+    monkeypatch, health_clock: list[float]
+) -> None:
     """Staging schedules TOPT, QQQ, and S&P 500; production stops S&P 500. Append-only rows for
     unscheduled universes or retired checks are omitted by /health in the environment that stops them."""
     from datetime import UTC, datetime
@@ -301,7 +288,7 @@ def test_health_hides_the_verdict_rows_of_a_universe_that_the_environment_does_n
 
     monkeypatch.setattr(settings, "environment", "staging")
     staging = [entry["check"] for entry in TestClient(app).get("/health").json()["nightly_verdicts"]]
-    _HEALTH_CLOCK[0] += 10.0
+    health_clock[0] += 10.0
     monkeypatch.setattr(settings, "environment", "production")
     production = [entry["check"] for entry in TestClient(app).get("/health").json()["nightly_verdicts"]]
 
@@ -440,7 +427,9 @@ def test_health_reports_each_pointer_with_its_label_limit_reason_and_availabilit
     ]
 
 
-def test_health_hides_the_pointer_rows_of_a_universe_that_the_environment_does_not_schedule(monkeypatch) -> None:
+def test_health_hides_the_pointer_rows_of_a_universe_that_the_environment_does_not_schedule(
+    monkeypatch, health_clock: list[float]
+) -> None:
     """#1416 / #1651 / #1661: staging schedules TOPT, QQQ, and S&P 500; production schedules TOPT and QQQ
     and leaves S&P 500 stopped. Historical one-off rows stay in `mart.served_head` and must be omitted where
     their environment does not schedule them."""
@@ -487,7 +476,7 @@ def test_health_hides_the_pointer_rows_of_a_universe_that_the_environment_does_n
         "universe:topt-us-2026-03-31",
     ]
 
-    _HEALTH_CLOCK[0] += 10.0
+    health_clock[0] += 10.0
     monkeypatch.setattr(settings, "environment", "production")
     production_pointers = TestClient(app).get("/health").json()["governed_pointers"]
     assert [entry["universe_id"] for entry in production_pointers] == [
@@ -586,8 +575,9 @@ REAL_CONNECT = psycopg.connect
 
 @pytest.fixture(scope="module")
 def template_database() -> Iterator[str]:
-    """A scratch database with the real chain and no head. Each test clones it."""
-    with isolated_test_database("health") as db:
+    """A scratch database with the real chain and no head. Each test clones it. `template=None`:
+    the shared database holds the rows that earlier tests committed."""
+    with isolated_test_database("health", template=None) as db:
         yield db.name
 
 
@@ -921,7 +911,9 @@ def test_init_service_registers_only_health_with_extra(
         assert "/api/health" not in app.openapi()["paths"]
 
 
-def test_health_caches_checks_for_five_seconds_and_expires_after(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_health_caches_checks_for_five_seconds_and_expires_after(
+    monkeypatch: pytest.MonkeyPatch, health_clock: list[float]
+) -> None:
     calls = 0
 
     def _counting_extra() -> dict[str, object]:
@@ -947,12 +939,12 @@ def test_health_caches_checks_for_five_seconds_and_expires_after(monkeypatch: py
     )
     with TestClient(app) as client:
         first = client.get("/health").json()
-        _HEALTH_CLOCK[0] += 4.0
+        health_clock[0] += 4.0
         second = client.get("/health").json()
         assert first["data_engine_git_sha"] == second["data_engine_git_sha"] == "sha-1"
         assert calls == 1
 
-        _HEALTH_CLOCK[0] += 2.0
+        health_clock[0] += 2.0
         third = client.get("/health").json()
         assert third["data_engine_git_sha"] == "sha-2"
         assert calls == 2
@@ -991,7 +983,7 @@ def test_health_redacts_internal_hosts_and_passwords_from_public_response(
 
 
 def test_mcp_health_check_requires_token_and_verifies_bearer_and_readonly_tokens(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, health_clock: list[float]
 ) -> None:
     _stub_no_db_when_unarmed(monkeypatch)
     _stub_healthy_checks(monkeypatch)
@@ -1002,7 +994,7 @@ def test_mcp_health_check_requires_token_and_verifies_bearer_and_readonly_tokens
         assert unconfigured["checks"]["mcp"]["ok"] is False
         assert unconfigured["status"] == "degraded"
 
-        _HEALTH_CLOCK[0] += 10.0
+        health_clock[0] += 10.0
         monkeypatch.setattr(main.settings, "mcp_bearer_token", SecretStr(MCP_TEST_TOKEN))
         monkeypatch.setattr(main.settings, "mcp_readonly_token", SecretStr("readonly-test-token"))
         configured = client.get("/health").json()

@@ -11,14 +11,33 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 _CONTRACTS_TESTS = str(Path(__file__).resolve().parents[3] / "common" / "contracts" / "tests")
 if _CONTRACTS_TESTS not in sys.path:
     sys.path.insert(0, _CONTRACTS_TESTS)
+
+
+#: The SDK module's clock in these tests. It starts far above any machine uptime.
+_HEALTH_CLOCK = [1e9]
+
+
+@pytest.fixture(autouse=True)
+def health_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The SDK keeps the `/health` result for 5 s. The clock stands still inside a test and is
+    60 s later in the next one, so a test never reads the result of the test before it. A test
+    moves time with `health_clock[0] += seconds`."""
+    import infra2_sdk.service as sdk_service
+
+    _HEALTH_CLOCK[0] += 60.0
+    clock = SimpleNamespace(monotonic=lambda: _HEALTH_CLOCK[0], perf_counter=time.perf_counter)
+    monkeypatch.setattr(sdk_service, "time", clock)
+    return _HEALTH_CLOCK
 
 
 @pytest.fixture(autouse=True)

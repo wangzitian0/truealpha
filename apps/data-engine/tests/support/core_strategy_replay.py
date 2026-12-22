@@ -98,18 +98,15 @@ def _compare_against_golden(decisions: list[Decision], corpus: dict[str, Any]) -
     mismatches: list[str] = []
     for golden in corpus["golden_decision_set"]["decisions"]:
         key = (golden["issuer"]["id"], golden["cutoff_at"])
-        actual, expected = by_key.get(key), golden["expected"]
+        actual = by_key.get(key)
         if actual is None:
             mismatches.append(f"{key}: no computed decision")
             continue
-        expected_gap = Decimal(str(expected["valuation_gap"])) if expected["valuation_gap"] is not None else None
-        for attr, exp_val in (
-            ("outcome", expected["outcome"]),
-            ("exclusion_reason", expected["exclusion_reason"]),
-            ("rank", expected["rank"]),
-            ("valuation_gap", expected_gap),
-        ):
-            if (act_val := getattr(actual, attr)) != exp_val:
+        for attr, exp_val in golden["expected"].items():
+            act_val = getattr(actual, attr)
+            if isinstance(act_val, Decimal) and exp_val is not None:
+                exp_val = Decimal(exp_val)
+            if act_val != exp_val:
                 mismatches.append(f"{key}: {attr} {act_val!r} != golden {exp_val!r}")
     return mismatches
 
