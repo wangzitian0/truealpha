@@ -12,6 +12,7 @@ from truealpha_runtime.mart_refresh import refresh_mart_materialized_views
 
 from data_engine import db
 from data_engine.external_op import external_op
+from data_engine.run_launcher import BACKLOG_RUN_TAG
 
 ENTITY_BACKFILL_JOB_NAME = "entity_identity_backfill"
 
@@ -54,7 +55,7 @@ def entity_identity_backfill_op(context: dg.OpExecutionContext) -> dg.Output[dic
     )
 
 
-@dg.job(name=ENTITY_BACKFILL_JOB_NAME)
+@dg.job(name=ENTITY_BACKFILL_JOB_NAME, tags={BACKLOG_RUN_TAG: "true"})
 def entity_identity_backfill_job() -> None:
     entity_identity_backfill_op()
 

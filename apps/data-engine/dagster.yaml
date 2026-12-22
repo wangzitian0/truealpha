@@ -77,19 +77,26 @@ run_retries:
 # The tag limit is one below max_concurrent_runs, so the waiting runs never hold every slot.
 # A run that does not wait always holds one slot, finishes, and passes it to the next queued run.
 # The queue does not start a run that exceeds a limit and starts the next one.
+# A deploy restarts the daemon and the checks of the deploy then run against this stack. The
+# coordinator holds every run tagged truealpha/backlog_run (standard backfill, history, entity
+# backfill) in the queue for that time, whether a sensor, a schedule, a retry or a person asked for
+# it (infra2#2545). The window is DEPLOY_SETTLE_SECONDS in data_engine.run_coordinator.
 # A standard backfill or history run scans the same Postgres tables over many cutoffs. Two of them
 # at once slowed each scan 10x to 60x (#2158), so the jobs that carry the tag truealpha/standards_run
 # run one at a time; the other slot stays free for every other job.
-run_queue:
-  dequeue_interval_seconds: 30
-  max_concurrent_runs: 2
-  tag_concurrency_limits:
-    - key: truealpha/waits_for_runs
-      value: "true"
-      limit: 1
-    - key: truealpha/standards_run
-      value: "true"
-      limit: 1
+run_coordinator:
+  module: data_engine.run_coordinator
+  class: DeploySettleRunCoordinator
+  config:
+    dequeue_interval_seconds: 30
+    max_concurrent_runs: 2
+    tag_concurrency_limits:
+      - key: truealpha/waits_for_runs
+        value: "true"
+        limit: 1
+      - key: truealpha/standards_run
+        value: "true"
+        limit: 1
 
 # Tick retention (#1072). Several sensors poll every 30 seconds. Each poll that does no work
 # writes a SKIPPED tick to dagster.job_ticks. Dagster keeps SKIPPED sensor ticks for 7 days
