@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -354,8 +354,17 @@ def plan_and_persist(
     )
 
 
-def build_routes(plan: PlannedRun, connection: psycopg.Connection[Any] | None = None) -> dict[str, SourceFetchPort]:
-    """Resolve planned work items to the registered `SourceFetchPort` adapters."""
+def build_routes(
+    plan: PlannedRun,
+    connection: psycopg.Connection[Any] | None = None,
+    *,
+    before_commit: list[Callable[[], object]] | None = None,
+) -> dict[str, SourceFetchPort]:
+    """Resolve planned work items to the registered `SourceFetchPort` adapters.
+
+    A route builder appends its deferred writes to `before_commit`; the caller runs them
+    right before it commits the capture.
+    """
     context = RouteContext(
         cutoff=plan.cutoff,
         cutoff_date=last_settled_accession_date(plan.cutoff),
@@ -367,6 +376,7 @@ def build_routes(plan: PlannedRun, connection: psycopg.Connection[Any] | None = 
         drill=plan.drill,
         raw_coordinates=plan.raw_coordinates,
         universe_id=plan.universe_id,
+        before_commit=before_commit if before_commit is not None else [],
     )
     cells_by_source: dict[str, list[RouteCell]] = {}
     for work_item_id, binding in plan.bindings.items():
@@ -688,7 +698,8 @@ def run_capture_pipeline(
         satisfied = frozenset() if force_fetch else _satisfy_from_recent_observations(connection, plan, cutoff=cutoff)
         live_items = [item for item in plan.work_items if item.work_item_id not in satisfied]
         if live_items:
-            routes = build_routes(plan, connection)
+            before_commit: list[Callable[[], object]] = []
+            routes = build_routes(plan, connection, before_commit=before_commit)
             with ExitStack() as route_stack:
                 for route in routes.values():
                     close_fn = getattr(route, "close", None)
@@ -704,6 +715,9 @@ def run_capture_pipeline(
                     recorded_at=cutoff,
                     max_attempts=_MAX_ATTEMPTS,
                 )
+            # Only now: a commit follows on every path below, so these rows are locked briefly (#2154).
+            for write in before_commit:
+                write()
             if report.halted:
                 status = PostgresCaptureControlRepository(connection).status(plan.run_id)
                 _record_and_refuse(connection, plan, status, halt_reason=report.halt_reason)

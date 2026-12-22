@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -45,6 +45,9 @@ class RouteContext:
     drill: Any | None = None
     raw_coordinates: Mapping[str, tuple[str, str, str, str]] | None = None
     universe_id: str | None = None
+    # Writes a route builder defers until the capture is done. The tick is one transaction, so a row it
+    # writes stays locked until the commit; a row that another tick also writes belongs here (#2154).
+    before_commit: list[Callable[[], object]] = field(default_factory=list)
 
 
 class RouteBuilder(Protocol):
