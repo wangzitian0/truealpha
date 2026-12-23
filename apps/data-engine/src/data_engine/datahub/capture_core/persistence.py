@@ -159,8 +159,11 @@ class PostgresCaptureControlSink:
         default_freshness_max_age: timedelta = timedelta(days=2),
         coordinates: Mapping[str, tuple[str, str, str, str]] | None = None,
         raw_coordinates: Mapping[str, tuple[str, str, str, str]] | None = None,
+        raw_connection: Connection[Any] | None = None,
     ) -> None:
         self._connection = connection
+        # Two universes can land the same `raw.fetches` row, see `run_capture_pipeline` (#2154).
+        self._raw_connection = connection if raw_connection is None else raw_connection
         self._repository = PostgresCaptureControlRepository(connection)
         self._bindings = dict(bindings)
         self._source_label = source_label
@@ -279,7 +282,7 @@ class PostgresCaptureControlSink:
             raw.existing_raw_fetch_id
             if raw.existing_raw_fetch_id is not None
             else raw_store.insert_fetch(
-                self._connection,
+                self._raw_connection,
                 source=raw.source,
                 source_record_id=raw.record_id,
                 body=raw.body,

@@ -32,6 +32,7 @@ from data_engine.contracts.datahub import (
 )
 from data_engine.contracts.evidence_graph import (
     BitemporalStamp,
+    EvidenceEdge,
     EvidenceGraphWriter,
     EvidenceNode,
     EvidenceNodeKind,
@@ -442,6 +443,34 @@ def _commit(connection: psycopg.Connection[Any], before_commit: Sequence[Callabl
     connection.commit()
 
 
+class _GraphAtCommit:
+    """Hold the evidence graph of a capture until its commit (#2154).
+
+    A node id is its content, so two universes write the same node, and an edge id is the same for
+    the same cutoff. A node inserted during the capture stays locked until the tick commits, and a
+    second tick that inserts it waits. `write` sorts by id, so two ticks that commit together take
+    the shared rows in one order and cannot deadlock.
+    """
+
+    def __init__(self, writer: EvidenceGraphWriter) -> None:
+        self._writer = writer
+        self._nodes: dict[str, EvidenceNode] = {}
+        self._edges: dict[str, EvidenceEdge] = {}
+
+    def append(self, nodes: Sequence[EvidenceNode], edges: Sequence[EvidenceEdge]) -> None:
+        # The first write of an id wins, as `on conflict do nothing` does in the repository.
+        for node in nodes:
+            self._nodes.setdefault(node.ref.node_id, node)
+        for edge in edges:
+            self._edges.setdefault(edge.edge_id, edge)
+
+    def write(self) -> None:
+        self._writer.append(
+            [self._nodes[node_id] for node_id in sorted(self._nodes)],
+            [self._edges[edge_id] for edge_id in sorted(self._edges)],
+        )
+
+
 def _record_and_refuse(
     connection: psycopg.Connection[Any],
     plan: PlannedRun,
@@ -664,8 +693,14 @@ def run_capture_pipeline(
     universe_head_kind: str | None = None,
     force_fetch: bool = False,
     drill: Any | None = None,
+    raw_connection: psycopg.Connection[Any] | None = None,
 ) -> PipelineResult:
-    """Capture, commit durable evidence, then freeze, materialize, and grade in the caller's transaction."""
+    """Capture, commit durable evidence, then freeze, materialize, and grade in the caller's transaction.
+
+    `raw_connection` is an autocommit connection for the `raw.fetches` rows of the capture, so no
+    second tick waits for them (#2154). A row there records that the bytes landed, and it stays
+    when the tick rolls back. Without it the rows are written on `connection`.
+    """
     if cutoff.tzinfo is None or cutoff.utcoffset() is None:
         raise ValueError("cutoff must be timezone-aware")
     if force_fetch:
@@ -701,9 +736,11 @@ def run_capture_pipeline(
         default_freshness_max_age=plan.default_freshness_max_age,
         coordinates=plan.coordinates,
         raw_coordinates=plan.raw_coordinates,
+        raw_connection=raw_connection,
     )
     if not resumed:
-        before_commit: list[Callable[[], object]] = []
+        graph = _GraphAtCommit(writer or PostgresEvidenceGraphRepository(connection))
+        before_commit: list[Callable[[], object]] = [graph.write]
         satisfied = frozenset() if force_fetch else _satisfy_from_recent_observations(connection, plan, cutoff=cutoff)
         live_items = [item for item in plan.work_items if item.work_item_id not in satisfied]
         if live_items:
@@ -717,7 +754,7 @@ def run_capture_pipeline(
                     plan.run_id,
                     live_items,
                     routes,
-                    writer or PostgresEvidenceGraphRepository(connection),
+                    graph,
                     sink=sink,
                     cutoff=cutoff,
                     recorded_at=cutoff,
@@ -731,7 +768,7 @@ def run_capture_pipeline(
         else:
             run_ref = EvidenceNodeRef(kind=EvidenceNodeKind.CAPTURE_RUN, node_id=plan.run_id)
             run_stamp = BitemporalStamp(valid_from=cutoff.date(), transaction_time=cutoff, recorded_at=cutoff)
-            (writer or PostgresEvidenceGraphRepository(connection)).append(
+            graph.append(
                 [EvidenceNode(ref=run_ref, content_sha256=run_ref.content_sha256, stamp=run_stamp)],
                 [],
             )
