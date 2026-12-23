@@ -167,9 +167,12 @@ def _run_tick(context: dg.OpExecutionContext, config: LiveTickConfig, tick: Univ
         _summary_on_failure(context, f"{tick.log_label} {config.executed_at}", corroborations),
         gateway.capacity_scope(),
         db.connect() as connection,
+        db.connect(autocommit=True) as raw_connection,
     ):
         register_release_manifest(connection)
         ensure_served_head_artifacts(connection)
+        # A missing head is the same row for every tick. Committed here, no other tick waits for it (#2154).
+        connection.commit()
         pipeline = run_capture_pipeline(
             connection,
             cutoff=cutoff,
@@ -177,6 +180,7 @@ def _run_tick(context: dg.OpExecutionContext, config: LiveTickConfig, tick: Univ
             universe_head_kind=tick.universe_head_kind,
             label_prefix=tick.label_prefix,
             force_fetch=config.force_fetch,
+            raw_connection=raw_connection,
         )
         issuers = judge_issuers(connection, run_id=pipeline.run_id)
         registry_unavailable = _registry_unavailable(context, connection, tick, pipeline.run_id, issuers)
