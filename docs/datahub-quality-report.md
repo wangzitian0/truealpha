@@ -225,8 +225,10 @@ A manual launch with `force_fetch: true` skips the reuse window for every obliga
 deployment, meaning each new image digest or configuration hash, rollbacks included
 (#885). On staging that canary run has `force_fetch: true` (spending Twelve Data
 credits from staging's 320/day share), and staging also queues an unforced
-`topt_live_pipeline` check (`triggers.py`). Production, and any environment name other
-than `staging`, gets the unforced canary and waits for the next cycle.
+`topt_live_pipeline` check (`triggers.py`). The run queue holds that `topt` check for
+`DEPLOY_SETTLE_SECONDS` (`run_coordinator.py`), so of the two boot runs only the canary
+runs beside the post-deploy checks (#2166). Production, and any environment name other than `staging`,
+gets the unforced canary and waits for the next cycle.
 
 There are two ways to launch a forced run by hand:
 

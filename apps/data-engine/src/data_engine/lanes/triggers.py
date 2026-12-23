@@ -37,6 +37,7 @@ from data_engine.lanes.deepening import (
     DeepeningConfig,
     deepen_uncertain_cells_pipeline_job,
 )
+from data_engine.run_launcher import BACKLOG_RUN_TAG
 
 BOOT_CANARY_TAG = "truealpha/boot_canary"
 
@@ -297,7 +298,8 @@ def boot_canary_sensor(context: dg.SensorEvaluationContext):
             TICK_BY_JOB[TOPT_LIVE_JOB_NAME],
             executed_at,
             force_fetch=False,
-            tags=build_tags,
+            # No check of the deploy reads this run, so it waits out the settle window (#2166).
+            tags={BACKLOG_RUN_TAG: "true", **build_tags},
         )
 
 
