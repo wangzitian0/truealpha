@@ -11,15 +11,15 @@ dependencies = [
     # Base infra2-sdk extras shared by all runtime consumers:
     # http, telemetry (OTLP/HTTP exporter stack, #1034), postgres (psycopg + psycopg-pool), and s3.
     # Service-specific extras (`llm`, `fastapi`) live under [project.optional-dependencies].
-    "infra2-sdk[http,telemetry,postgres,s3] @ https://github.com/wangzitian0/infra2-sdk/releases/download/v4.18.1/infra2_sdk-4.18.1-py3-none-any.whl",
+    "infra2-sdk[http,telemetry,postgres,s3] @ https://github.com/wangzitian0/infra2-sdk/releases/download/v4.18.2/infra2_sdk-4.18.2-py3-none-any.whl",
 ]
 
 [project.optional-dependencies]
 llm = [
-    "infra2-sdk[llm] @ https://github.com/wangzitian0/infra2-sdk/releases/download/v4.18.1/infra2_sdk-4.18.1-py3-none-any.whl",
+    "infra2-sdk[llm] @ https://github.com/wangzitian0/infra2-sdk/releases/download/v4.18.2/infra2_sdk-4.18.2-py3-none-any.whl",
 ]
 fastapi = [
-    "infra2-sdk[fastapi] @ https://github.com/wangzitian0/infra2-sdk/releases/download/v4.18.1/infra2_sdk-4.18.1-py3-none-any.whl",
+    "infra2-sdk[fastapi] @ https://github.com/wangzitian0/infra2-sdk/releases/download/v4.18.2/infra2_sdk-4.18.2-py3-none-any.whl",
 ]
 
 [project.scripts]
