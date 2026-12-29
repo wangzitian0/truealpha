@@ -86,7 +86,11 @@ class Outcome:
 
 
 @contextmanager
-def verdict(name: str, *, registered: Collection[str], run_id: str, tick: datetime | None) -> Iterator[Outcome]:
+def verdict(
+    name: str, *, registered: Collection[str], run_id: str, tick: datetime | None, red_only: bool = False
+) -> Iterator[Outcome]:
+    """Record the verdict of the block. `red_only`, for a run that reads part of what the check
+    covers, records a failure and nothing else."""
     outcome = Outcome()
     if not is_registered(name, registered):
         log.info("%s is not a nightly check of this environment; no verdict recorded", name)
@@ -103,6 +107,9 @@ def verdict(name: str, *, registered: Collection[str], run_id: str, tick: dateti
         raise
     if outcome.failed:
         record(name, ran_at=tick or datetime.now(UTC), ok=False, summary=f"failed: {outcome.summary}", run_id=run_id)
+        return
+    if red_only:
+        log.info("%s: a partial run records only a failure (%s)", name, outcome.summary or "no failure")
         return
     record(
         name,

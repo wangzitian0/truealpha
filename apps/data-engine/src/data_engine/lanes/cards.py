@@ -1,7 +1,8 @@
 """On-demand & scheduled Xiaohongshu card materialization lane (#44, #2056)."""
 
+import json
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import dagster as dg
@@ -19,12 +20,15 @@ from data_engine.datahub.research_card_artifacts import (
 from data_engine.environment_universes import contract_schedule_status, scheduled_universe_names
 from data_engine.external_op import external_op
 from data_engine.quality.nightly_verdicts import tick_from_config, verdict
+from data_engine.run_launcher import BACKLOG_RUN_TAG
 
 CARD_MATERIALIZATION_JOB_NAME = "research_card_materialization_pipeline"
 RESEARCH_CARDS_VERDICT = "research_cards"
 NIGHTLY_VERDICTS: tuple[str, ...] = (RESEARCH_CARDS_VERDICT,)
 RESEARCH_CARDS_CRON = load_environment_contract().lane_cron("research_cards_schedule")
 XHS_CARD_FAILURE_RATE_CEILING = 0.10
+RESEARCH_CARDS_HEAD_SENSOR_NAME = "research_cards_head_sensor"
+RESEARCH_CARDS_HEAD_SENSOR_INTERVAL_SECONDS = 300
 
 
 class CardMaterializationConfig(dg.Config):
@@ -36,7 +40,20 @@ class CardMaterializationConfig(dg.Config):
     run_id: str | None = None
 
 
+def _universe_key(universe: str) -> str | None:
+    """The contract key that a universe key or lane name stands for, or None for any universe.
+
+    An unknown name raises `UnknownUniverse`: it must not fall back to the newest head of any universe.
+    """
+    clean = (universe or "").strip().lower()
+    if clean in ("", "all"):
+        return None
+    contract = load_environment_contract()
+    return clean if clean in contract.universes else contract.universe_of_lane(clean)
+
+
 def _resolve_head_for_cards(connection: Any, *, universe: str, run_id: str | None) -> tuple[str, datetime] | None:
+    key = _universe_key(universe)
     if run_id:
         row = connection.execute(
             "select r.run_id, c.cutoff "
@@ -48,13 +65,7 @@ def _resolve_head_for_cards(connection: Any, *, universe: str, run_id: str | Non
         if row and row[0] and row[1] is not None:
             return str(row[0]), row[1]
         return None
-    prefix_like: str | None = None
-    clean_u = (universe or "").strip().lower()
-    if clean_u and clean_u != "all":
-        try:
-            prefix_like = id_prefix_like(clean_u)
-        except Exception:  # noqa: BLE001
-            prefix_like = None
+    prefix_like = None if key is None else id_prefix_like(key)
     row = connection.execute(
         "select h.run_id, coalesce(c.cutoff, h.advanced_at) "
         "from mart.served_head h "
@@ -92,12 +103,18 @@ def run_research_card_materialization_op(
     fallback_cutoff = tick_from_config(config.executed_at)
     clean_subject = (config.subject_key or "").strip() or "theme:large_model_value"
     target_universes = _resolve_card_universes(config.universe)
+    # The verdict speaks for every scheduled universe. A run of fewer (or of one pinned run_id)
+    # records a failure, never a pass or pending over the failure of a universe it did not read.
+    covers_every_universe = not config.run_id and {_universe_key(u) for u in scheduled_universe_names()} <= {
+        _universe_key(u) for u in target_universes
+    }
     verdict_cm = (
         verdict(
             RESEARCH_CARDS_VERDICT,
             registered=NIGHTLY_VERDICTS,
             run_id=context.run_id,
             tick=fallback_cutoff,
+            red_only=not covers_every_universe,
         )
         if clean_subject == "*"
         else nullcontext(None)
@@ -241,11 +258,72 @@ def _build_research_cards_schedule(environment: str = settings.environment) -> d
 research_cards_schedule = _build_research_cards_schedule(settings.environment)
 
 
-def build_definitions(environment: str = settings.environment) -> dg.Definitions:
-    schedule = (
-        research_cards_schedule if environment == settings.environment else _build_research_cards_schedule(environment)
+def _build_research_cards_head_sensor(environment: str = settings.environment) -> dg.SensorDefinition:
+    """Request cards when a scheduled universe's consumer served head changes, once per head.
+
+    The library lists only the cards of the served head, so a new head has none until this runs.
+    `research_cards_schedule` is the backstop for a run that fails.
+    """
+
+    @dg.sensor(
+        name=RESEARCH_CARDS_HEAD_SENSOR_NAME,
+        job=research_card_materialization_pipeline_job,
+        minimum_interval_seconds=RESEARCH_CARDS_HEAD_SENSOR_INTERVAL_SECONDS,
+        default_status=(
+            dg.DefaultSensorStatus.RUNNING
+            if contract_schedule_status(environment) == dg.DefaultScheduleStatus.RUNNING
+            else dg.DefaultSensorStatus.STOPPED
+        ),
     )
-    return dg.Definitions(jobs=[research_card_materialization_pipeline_job], schedules=[schedule])
+    def _sensor(context: dg.SensorEvaluationContext):
+        followed: dict[str, str] = json.loads(context.cursor or "{}")
+        executed_at = datetime.now(UTC).replace(microsecond=0).isoformat()
+        universes = (
+            scheduled_universe_names() if environment == settings.environment else scheduled_universe_names(environment)
+        )
+        requests: list[dg.RunRequest] = []
+        with db.connect() as connection:
+            for universe in universes:
+                head = _resolve_head_for_cards(connection, universe=universe, run_id=None)
+                if head is None or followed.get(universe) == head[0]:
+                    continue
+                run_id = followed[universe] = head[0]
+                requests.append(
+                    dg.RunRequest(
+                        run_key=f"research-cards:head:{universe}:{run_id}",
+                        # Held only while the checks of a new deployment run (infra2#2545).
+                        tags={BACKLOG_RUN_TAG: "true"},
+                        run_config=dg.RunConfig(
+                            ops={
+                                "run_research_card_materialization_op": CardMaterializationConfig(
+                                    executed_at=executed_at,
+                                    subject_key="*",
+                                    universe=universe,
+                                    run_id=run_id,
+                                )
+                            }
+                        ),
+                    )
+                )
+        context.update_cursor(json.dumps(followed, sort_keys=True))
+        if not requests:
+            yield dg.SkipReason("no scheduled universe has a new consumer head")
+            return
+        yield from requests
+
+    return _sensor
+
+
+research_cards_head_sensor = _build_research_cards_head_sensor(settings.environment)
+
+
+def build_definitions(environment: str = settings.environment) -> dg.Definitions:
+    if environment == settings.environment:
+        schedule, sensor = research_cards_schedule, research_cards_head_sensor
+    else:
+        schedule = _build_research_cards_schedule(environment)
+        sensor = _build_research_cards_head_sensor(environment)
+    return dg.Definitions(jobs=[research_card_materialization_pipeline_job], schedules=[schedule], sensors=[sensor])
 
 
 defs = build_definitions()

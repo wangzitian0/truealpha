@@ -457,8 +457,9 @@ class MartResearchReadRepository:
     def load_subjects(self, *, request: ResearchReportRequest, context: AccessContext) -> tuple[ReportSubject, ...]:
         if request.report_kind is ResearchReportKind.ETF:
             return tuple(self._load_etf_subject(eid, request.cutoff_at) for eid in request.target_entity_ids)
+        bound = {} if request.capture_run_id is None else {"capture_run_id": request.capture_run_id}
         res = self._strategy_repository.get_latest(
-            strategy_id=request.strategy_id or _DEFAULT_STRATEGY_ID, context=context
+            strategy_id=request.strategy_id or _DEFAULT_STRATEGY_ID, context=context, **bound
         )
         report = res if isinstance(res, StrategyRunReport) else None
         if report is None:

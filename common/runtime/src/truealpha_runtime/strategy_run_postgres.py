@@ -81,6 +81,22 @@ LATEST_RUN_SQL = """
 """
 
 
+#: The run that one capture run is bound to, served head or not. It has no head age.
+BOUND_RUN_SQL = """
+    select r.strategy_run_id, r.corpus_sha256, r.executed_at,
+           true as is_governed,
+           r.strategy_version, r.definition_content_sha256,
+           null as head_run_id, null as head_availability,
+           null as head_age_hours, null as head_limit_hours, null as head_freshness
+    from mart.strategy_runs r
+    join mart.strategy_run_capture_bindings b on b.strategy_run_id = r.strategy_run_id
+    where b.capture_run_id = %s
+      and r.strategy_key = %s
+    order by r.executed_at desc, r.created_at desc, r.strategy_run_id desc
+    limit 1
+"""
+
+
 _PEG_CONSENSUS_LATERAL = """
     left join lateral (
         select mc.value, mc.reason_codes
@@ -345,11 +361,18 @@ class PostgresStrategyRunRepository:
         context: AccessContext,
         universe: str | None = None,
         convention: str | None = None,
+        capture_run_id: str | None = None,
     ) -> StrategyRunReport | StrategyRunUnavailable:
-        """Read the latest governed strategy run on an already-pooled read-only cursor."""
+        """Read the latest governed strategy run on an already-pooled read-only cursor.
+
+        `capture_run_id` reads the run bound to that capture run instead, and ignores `universe`.
+        """
         del context
         norm_convention = _normalize_convention(convention)
-        cursor.execute(LATEST_RUN_SQL, latest_run_params(strategy_id, universe=universe))
+        if capture_run_id is None:
+            cursor.execute(LATEST_RUN_SQL, latest_run_params(strategy_id, universe=universe))
+        else:
+            cursor.execute(BOUND_RUN_SQL, (capture_run_id, strategy_id))
         run_row = cursor.fetchone()
         if run_row is None:
             return StrategyRunUnavailable(strategy_id=strategy_id, reason="no_runs_recorded")
@@ -392,6 +415,7 @@ class PostgresStrategyRunRepository:
         context: AccessContext,
         universe: str | None = None,
         convention: str | None = None,
+        capture_run_id: str | None = None,
     ) -> StrategyRunReport | StrategyRunUnavailable:
         try:
             with (
@@ -406,6 +430,7 @@ class PostgresStrategyRunRepository:
                     context=context,
                     universe=universe,
                     convention=convention,
+                    capture_run_id=capture_run_id,
                 )
                 cursor.execute("reset role")
                 return result
