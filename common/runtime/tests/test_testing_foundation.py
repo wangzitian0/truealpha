@@ -113,3 +113,38 @@ def test_a_named_database_that_exists_is_not_dropped() -> None:
                 "select count(*) from information_schema.tables where table_schema in ('raw', 'staging', 'mart')"
             ).fetchone()
             assert row is not None and row[0] == 0, "apply_chain=False gave a database with the chain applied"
+
+
+def test_clone_teardown_uses_connect_from_entry_when_inner_monkeypatches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Teardown must drop the clone using the `psycopg.connect` active at entry even when a test
+    replaces `psycopg.connect` inside the context and tears `monkeypatch` down afterward."""
+    calls: list[tuple[str, bool]] = []
+
+    class _FakeAdmin:
+        def __enter__(self) -> _FakeAdmin:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def execute(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+    def _entry_connect(dsn: str, *, connect_timeout: int = 3, autocommit: bool = False) -> _FakeAdmin:
+        del connect_timeout
+        calls.append((dsn, autocommit))
+        return _FakeAdmin()
+
+    def _hijacked(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("hijacked psycopg.connect should not run during teardown")
+
+    monkeypatch.setenv("ALLOW_CLEAR_TEST", "1")
+    monkeypatch.setattr(psycopg, "connect", _entry_connect)
+    with clone_test_database("postgresql://u:p@127.0.0.1:5432/source_db", "health_clone"):
+        assert len(calls) == 1
+        assert calls[0][1] is True
+        psycopg.connect = _hijacked  # type: ignore[assignment]
+        inner_after_exit = _hijacked
+    assert len(calls) == 2
+    assert calls[1][1] is True
+    assert psycopg.connect is inner_after_exit
