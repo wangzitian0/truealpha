@@ -2548,6 +2548,11 @@
           "duration_ms": {
             "type": "number",
             "title": "Duration Ms"
+          },
+          "critical": {
+            "type": "boolean",
+            "title": "Critical",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -2557,7 +2562,8 @@
           "detail",
           "duration_ms"
         ],
-        "title": "CheckDetail"
+        "title": "CheckDetail",
+        "description": "One check verdict inside a ``/health`` response body."
       },
       "CoverageDecisionDto": {
         "properties": {
@@ -3639,6 +3645,13 @@
             "type": "object",
             "title": "Checks"
           },
+          "verdicts": {
+            "items": {
+              "$ref": "#/components/schemas/HealthVerdict"
+            },
+            "type": "array",
+            "title": "Verdicts"
+          },
           "reasons": {
             "items": {
               "type": "string"
@@ -3657,7 +3670,39 @@
           "checks",
           "reasons"
         ],
-        "title": "HealthResponse"
+        "title": "HealthResponse",
+        "description": "Response body of ``/health`` and ``/api/health``."
+      },
+      "HealthVerdict": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "ok": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ok"
+          },
+          "critical": {
+            "type": "boolean",
+            "title": "Critical",
+            "default": false
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "HealthVerdict",
+        "description": "One non-probe verdict inside a ``/health`` response body."
       },
       "InputEvidenceStatus": {
         "type": "string",
