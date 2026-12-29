@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import hashlib
+from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -325,6 +327,9 @@ def test_cards_lane_records_research_cards_verdict_and_schedule(monkeypatch: Any
             return None
 
     monkeypatch.setattr(cards.db, "connect", lambda: _Conn())
+    # topt is the only scheduled universe here, so a topt run is the whole nightly check.
+    every_scheduled = cards.scheduled_universe_names
+    monkeypatch.setattr(cards, "scheduled_universe_names", lambda *_a: ("topt",))
     cutoff_iso = "2026-11-30T04:30:00+00:00"
     ctx = dg.build_op_context()
     full_cfg = cards.CardMaterializationConfig(executed_at=cutoff_iso, subject_key="*", universe="topt")
@@ -414,6 +419,7 @@ def test_cards_lane_records_research_cards_verdict_and_schedule(monkeypatch: Any
     # 6. Formal Dagster schedule emits ONE sequential full-head RunRequest per tick (#2056, #2068)
     from data_engine.environment_universes import scheduled_universe_names
 
+    monkeypatch.setattr(cards, "scheduled_universe_names", every_scheduled)
     sched = cards._build_research_cards_schedule("staging")
     tick = datetime(2026, 11, 30, 4, 30, tzinfo=UTC)
     reqs = list(sched.evaluate_tick(dg.build_schedule_context(scheduled_execution_time=tick)).run_requests)
@@ -1081,3 +1087,118 @@ def test_materialize_head_research_cards_isolates_per_report_build_failures(monk
     )
     assert counts == {"written": 4, "model_glm": 4, "failed": 2, "skipped_existing": 0}
     assert persisted == ["theme:large_model_value", "theme:large_model_value", "issuer:good", "etf:good"]
+
+
+def _seed_consumer_head(connection: Any, universe: str, minutes_ago: int) -> str:
+    """One consumer head in the real `mart.served_head`; the fixture connection rolls it back."""
+    at = datetime.now(UTC) - timedelta(minutes=minutes_ago)
+    digest = hashlib.sha256(f"cards|{universe}|{at.isoformat()}".encode()).hexdigest()
+    run_id = f"capture-run:{digest}"
+    connection.execute(
+        "insert into staging.evidence_nodes "
+        "(node_id, kind, content_sha256, valid_from, transaction_time, recorded_at) "
+        "values (%s, 'capture_run', %s, %s, %s, %s)",
+        (run_id, digest, at.date(), at, at),
+    )
+    connection.execute(
+        "insert into mart.current_pointer (pointer_id, content_sha256, environment, universe_id, "
+        "universe_version, factor_id, target_run_id, sequence, previous_run_id, advanced_at) "
+        "select %s, %s, environment, %s, 'v1', 'gross_profit_per_employee', %s, 0, null, %s "
+        "from mart.environment_identity",
+        (f"current-pointer:{digest}", digest, f"universe:{universe}-us-cards-{digest[:12]}", run_id, at),
+    )
+    return run_id
+
+
+def test_each_lane_resolves_the_consumer_head_of_its_own_universe(connection: Any) -> None:
+    from data_engine.lanes import cards
+    from truealpha_contracts.environment_contract import UnknownUniverse
+
+    topt = _seed_consumer_head(connection, "topt", minutes_ago=3)
+    qqq = _seed_consumer_head(connection, "qqq", minutes_ago=2)
+    sp500 = _seed_consumer_head(connection, "sp500", minutes_ago=1)
+
+    def resolved(universe: str) -> str:
+        head = cards._resolve_head_for_cards(connection, universe=universe, run_id=None)
+        assert head is not None, universe
+        return head[0]
+
+    assert resolved("topt") == topt
+    assert resolved("universe-list:qqq") == qqq, "the lane name, not the newest head of any universe"
+    assert resolved("qqq") == qqq, "a manual trigger names the universe key"
+    assert resolved("universe-list:sp500") == sp500
+    assert resolved("all") == resolved("") == sp500
+    for run_id in (None, sp500):
+        with pytest.raises(UnknownUniverse):
+            cards._resolve_head_for_cards(connection, universe="universe-list:nasdaq", run_id=run_id)
+
+
+def test_head_sensor_requests_cards_once_per_new_head(connection: Any, monkeypatch: Any) -> None:
+    import dagster as dg
+    from data_engine.lanes import cards
+
+    monkeypatch.setattr(cards.db, "connect", lambda: nullcontext(connection))
+    sensor = cards._build_research_cards_head_sensor("staging")
+    assert sensor.default_status == dg.DefaultSensorStatus.RUNNING
+    assert cards._build_research_cards_head_sensor("preview").default_status == dg.DefaultSensorStatus.STOPPED
+    assert sensor.name in {s.name for s in cards.build_definitions("staging").sensors or ()}
+
+    heads = {
+        "topt": _seed_consumer_head(connection, "topt", minutes_ago=6),
+        "universe-list:qqq": _seed_consumer_head(connection, "qqq", minutes_ago=5),
+        "universe-list:sp500": _seed_consumer_head(connection, "sp500", minutes_ago=4),
+    }
+
+    def evaluate(cursor: str | None) -> tuple[list[dict[str, Any]], str | None]:
+        data = sensor.evaluate_tick(dg.build_sensor_context(cursor=cursor))
+        configs = [r.run_config["ops"]["run_research_card_materialization_op"]["config"] for r in data.run_requests]
+        return configs, data.cursor
+
+    configs, cursor = evaluate(None)
+    assert {c["universe"]: c["run_id"] for c in configs} == heads
+    assert {c["subject_key"] for c in configs} == {"*"}
+
+    configs, cursor = evaluate(cursor)
+    assert configs == [], "an unchanged head is requested once"
+
+    advanced = _seed_consumer_head(connection, "qqq", minutes_ago=1)
+    configs, cursor = evaluate(cursor)
+    assert [(c["universe"], c["run_id"]) for c in configs] == [("universe-list:qqq", advanced)]
+    assert evaluate(cursor)[0] == []
+
+
+def test_a_run_of_one_universe_records_only_a_failing_research_cards_verdict(monkeypatch: Any) -> None:
+    import dagster as dg
+    from data_engine.lanes import cards
+    from data_engine.quality import nightly_verdicts
+
+    recorded: list[bool | None] = []
+    monkeypatch.setattr(nightly_verdicts, "is_registered", lambda *_a, **_k: True)
+    monkeypatch.setattr(nightly_verdicts, "record", lambda _name, *, ok, **_k: recorded.append(ok))
+    monkeypatch.setattr(cards, "scheduled_universe_names", lambda *_a: ("topt", "universe-list:qqq"))
+    monkeypatch.setattr(cards.db, "connect", lambda: nullcontext(SimpleNamespace(commit=lambda: None)))
+    head = ("capture-run:" + "a" * 64, datetime(2026, 9, 30, tzinfo=UTC))
+    monkeypatch.setattr(cards, "_resolve_head_for_cards", lambda *_a, **_k: head)
+    monkeypatch.setattr(cards, "fallback_existing_count", lambda *_a, **_k: 0)
+
+    def run(universe: str, *, failed: int = 0, capacity_limited: int = 0, run_id: str | None = None) -> None:
+        recorded.clear()
+        counts = {"written": 0 if capacity_limited else 9, "failed": failed, "capacity_limited": capacity_limited}
+        monkeypatch.setattr(cards, "materialize_head_research_cards", lambda *_a, **_k: counts)
+        config = cards.CardMaterializationConfig(
+            executed_at="2026-11-30T04:30:00+00:00", subject_key="*", universe=universe, run_id=run_id
+        )
+        cards.run_research_card_materialization_op(dg.build_op_context(), config)
+
+    for partial in ("universe-list:qqq", "all"):
+        run(partial)
+        assert recorded == [], f"{partial}: a pass would hide the failure of a universe it did not read"
+        run(partial, capacity_limited=3)
+        assert recorded == [], f"{partial}: so would a pending verdict"
+        run(partial, failed=9)
+        assert recorded == [False]
+
+    run("topt,universe-list:qqq", run_id=head[0])
+    assert recorded == [], "one pinned run_id is one universe's cards"
+    run("topt,universe-list:qqq")
+    assert recorded == [True]
