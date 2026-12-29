@@ -1002,5 +1002,6 @@ def test_mcp_health_check_requires_token_and_verifies_bearer_and_readonly_tokens
             "ok": True,
             "detail": "ok",
             "duration_ms": configured["checks"]["mcp"]["duration_ms"],
+            "critical": False,
         }
         assert configured["status"] == "healthy"
