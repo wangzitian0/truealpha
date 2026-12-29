@@ -139,6 +139,47 @@ def test_get_refuses_a_gzip_object_that_holds_another_payload() -> None:
         _store(client).get(_ref())
 
 
+def test_get_delegates_to_sdk_s3_get_bytes_and_wraps_sdk_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    from infra2_sdk.storage import S3, S3NotFoundError, S3UnavailableError
+    from truealpha_runtime.storage import is_not_found
+
+    settings = RuntimeSettings(
+        _env_file=None,
+        environment="test",
+        s3_endpoint="http://localhost:9000",
+        s3_access_key="s3local",
+        s3_secret_key="s3_local_secret",
+    )
+    store = S3RawObjectStore(settings)
+    ref = _ref()
+    calls: list[str] = []
+
+    def _ok(self: S3, key: str) -> bytes:
+        assert self is store.s3_settings
+        calls.append(key)
+        return BODY
+
+    monkeypatch.setattr(S3, "get_bytes", _ok)
+    assert store.get(ref) == BODY
+    assert calls == [ref.key]
+
+    missing = S3NotFoundError("not found")
+    unavailable = S3UnavailableError("down")
+    assert is_not_found(missing) is True
+    assert is_not_found(unavailable) is False
+
+    for exc in (missing, unavailable):
+
+        def _fail(self: S3, _key: str, _err: Exception = exc) -> bytes:
+            assert self is store.s3_settings
+            raise _err
+
+        monkeypatch.setattr(S3, "get_bytes", _fail)
+        with pytest.raises(StorageError, match="cannot read") as raised:
+            store.get(ref)
+        assert raised.value.__cause__ is exc
+
+
 class MemoryS3:
     """Fake S3 client that keeps each object with its metadata."""
 

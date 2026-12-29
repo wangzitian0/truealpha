@@ -399,11 +399,9 @@ def _seed_s3_documents(conn: psycopg.Connection) -> None:
     if not (os.environ.get("S3_ENDPOINT") or "").strip():
         return
     from llm_service.config import settings
-    from truealpha_runtime.storage import put_object_bytes
 
     s3 = settings.to_s3_settings()
     s3.ensure_bucket()
-    client = s3.client()
     prefix = settings.s3_documents_prefix.strip("/") or "documents"
     content_type = "text/markdown; charset=utf-8"
 
@@ -413,7 +411,7 @@ def _seed_s3_documents(conn: psycopg.Connection) -> None:
         ).encode()
         digest = hashlib.sha256(note_bytes).hexdigest()
         object_key = f"{prefix}/{pid}/{digest[:2]}/{digest}"
-        put_object_bytes(client, bucket=settings.s3_bucket, key=object_key, data=note_bytes, content_type=content_type)
+        s3.put_bytes(object_key, note_bytes, content_type=content_type)
         doc_id = f"document:{uuid.uuid5(uuid.NAMESPACE_URL, f'e2e-doc:{pid}')}"
         rev_id = f"revision:{uuid.uuid5(uuid.NAMESPACE_URL, f'e2e-rev:{pid}')}"
         conn.execute(

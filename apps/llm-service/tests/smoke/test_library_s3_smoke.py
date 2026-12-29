@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from infra2_sdk.storage import S3
 from llm_service.config import settings
 from llm_service.main import app
 from llm_service.mcp import build_mcp_server
 from llm_service.services import library_service
-from truealpha_runtime.storage import read_object_bytes
 from truealpha_runtime.testing import skip_or_fail
 
 from ._smoke_support import (
@@ -25,7 +24,7 @@ from ._smoke_support import (
 pytestmark = [pytest.mark.deps, pytest.mark.smoke, pytest.mark.s3]
 
 
-def _ensure_smoke_s3_bucket() -> Any:
+def _ensure_smoke_s3_bucket() -> S3:
     if (
         not (settings.s3_endpoint or "").strip()
         or not settings.s3_access_key.strip()
@@ -35,10 +34,9 @@ def _ensure_smoke_s3_bucket() -> Any:
     s3_settings = settings.to_s3_settings()
     try:
         s3_settings.ensure_bucket(s3_settings.bucket)
-        client = s3_settings.client()
     except Exception as exc:  # noqa: BLE001
         skip_or_fail(f"no reachable object storage; CI runs the integration tests ({exc})")
-    return client
+    return s3_settings
 
 
 def test_library_documents_s3_roundtrip_and_rls_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -46,7 +44,7 @@ def test_library_documents_s3_roundtrip_and_rls_isolation(monkeypatch: pytest.Mo
     library_service.close_s3_client()
     try:
         with smoke_app_service_db(monkeypatch, "llm_s3_smoke") as ctx:
-            s3_client = _ensure_smoke_s3_bucket()
+            s3 = _ensure_smoke_s3_bucket()
             body_text = "Real RustFS S3 and Postgres RLS smoke document body."
             body_bytes = body_text.encode("utf-8")
             expected_sha = hashlib.sha256(body_bytes).hexdigest()
@@ -83,7 +81,7 @@ def test_library_documents_s3_roundtrip_and_rls_isolation(monkeypatch: pytest.Mo
                 # 3. Direct RustFS S3 readback matches stored bytes
                 prefix = settings.s3_documents_prefix.strip("/") or "documents"
                 object_key = f"{prefix}/{OWNER_A_PRINCIPAL_ID}/{expected_sha[:2]}/{expected_sha}"
-                assert read_object_bytes(s3_client, bucket=settings.s3_bucket, key=object_key) == body_bytes
+                assert s3.get_bytes(object_key) == body_bytes
 
                 # 4. Owner B cannot see or read Owner A's document (real Postgres RLS isolation)
                 listed_b = client_b.get("/api/v1/library/documents").json()
@@ -97,7 +95,7 @@ def test_library_documents_s3_roundtrip_and_rls_isolation(monkeypatch: pytest.Mo
                 listed_after = client_a.get("/api/v1/library/documents").json()
                 assert not any(doc["document_id"] == document_id for doc in listed_after["documents"])
                 assert client_a.get(f"/api/v1/library/documents/{document_id}").status_code == 404
-                assert read_object_bytes(s3_client, bucket=settings.s3_bucket, key=object_key) == body_bytes
+                assert s3.get_bytes(object_key) == body_bytes
 
             # 6. MCP create + detail round-trip on real Postgres + S3
             mcp = build_mcp_server()

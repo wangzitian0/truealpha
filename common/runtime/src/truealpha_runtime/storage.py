@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
-from infra2_sdk.storage import S3
+from infra2_sdk.storage import S3, S3NotFoundError, S3UnavailableError
 from truealpha_contracts.models import RawCapture, RawIngestionEnvelope, RawObjectRef
 
 from truealpha_runtime.config import ObjectStorageSettings, RuntimeSettings
@@ -20,7 +20,11 @@ _NOT_FOUND_CODES = frozenset({"404", "NoSuchKey", "NotFound", "NoSuchBucket"})
 
 
 def is_not_found(exc: Exception) -> bool:
-    """Return True if an S3 ClientError represents a missing bucket or key."""
+    """Return True if an S3 error represents a missing bucket or key."""
+    if isinstance(exc, S3NotFoundError):
+        return True
+    if isinstance(exc, S3UnavailableError):
+        return False
     if not isinstance(exc, ClientError):
         return False
     response = exc.response or {}
@@ -29,8 +33,8 @@ def is_not_found(exc: Exception) -> bool:
     return code in _NOT_FOUND_CODES or status == 404
 
 
-def read_object_bytes(client: Any, *, bucket: str, key: str) -> bytes:
-    """Read object bytes from S3 and close the streaming body."""
+def _read_streaming_body(client: Any, *, bucket: str, key: str) -> bytes:
+    """Read object bytes from an injected S3 client and close the streaming body."""
     response = client.get_object(Bucket=bucket, Key=key)
     body = response["Body"]
     try:
@@ -39,18 +43,6 @@ def read_object_bytes(client: Any, *, bucket: str, key: str) -> bytes:
         close_fn = getattr(body, "close", None)
         if callable(close_fn):
             close_fn()
-
-
-def put_object_bytes(
-    client: Any,
-    *,
-    bucket: str,
-    key: str,
-    data: bytes,
-    content_type: str = "application/octet-stream",
-) -> None:
-    """Write object bytes to S3 with content type."""
-    client.put_object(Bucket=bucket, Key=key, Body=data, ContentType=content_type)
 
 
 def _secret_digest(value: str | None) -> str:
@@ -296,6 +288,11 @@ class S3RawObjectStore:
                 raise StorageError(f"cannot store {ref.key}") from exc
         return envelope
 
+    def _read_bytes(self, key: str) -> bytes:
+        if not self._has_injected_client:
+            return self.s3_settings.get_bytes(key)
+        return _read_streaming_body(self.client, bucket=self.bucket, key=key)
+
     def _put(self, key: str, body: bytes, content_type: str, metadata: Mapping[str, str]) -> None:
         """Write one object. The service refuses the write when it receives other bytes."""
         self.client.put_object(
@@ -353,7 +350,7 @@ class S3RawObjectStore:
         """
         head = self.client.head_object(Bucket=self.bucket, Key=key)
         metadata = _metadata(head)
-        stored = read_object_bytes(self.client, bucket=self.bucket, key=key)
+        stored = self._read_bytes(key)
         if metadata.get("codec") == "gzip":
             payload = _gzip_payload(stored, 0)
             return (0, 0) if payload is not None and hashlib.sha256(payload).hexdigest() == digest else None
@@ -366,7 +363,7 @@ class S3RawObjectStore:
             content_type = str(head.get("ContentType") or "application/octet-stream")
             self._put(key, packed, content_type, {**metadata, "sha256": digest, "codec": "gzip"})
             try:
-                written = read_object_bytes(self.client, bucket=self.bucket, key=key)
+                written = self._read_bytes(key)
             except Exception:
                 written = b""
             if _gzip_payload(written, len(stored)) != stored:
@@ -384,7 +381,7 @@ class S3RawObjectStore:
             raise StorageError(f"object belongs to unexpected bucket {ref.bucket}")
         self._require_endpoint()
         try:
-            content = read_object_bytes(self.client, bucket=ref.bucket, key=ref.key)
+            content = self._read_bytes(ref.key)
         except Exception as exc:
             raise StorageError(f"cannot read {ref.key}: {exc}") from exc
         if hashlib.sha256(content).hexdigest() == ref.sha256:
