@@ -205,18 +205,16 @@ def test_real_postgres_auth_admin_ledger_documents_rls_and_served_head_withholdi
         monkeypatch.setattr(settings, "secret_key", SecretStr("test-session-secret-for-ci"))
         pw_hash = bcrypt.hashpw(b"correct-horse-battery", bcrypt.gensalt(rounds=4)).decode("ascii")
         stored_blobs: dict[str, bytes] = {}
-        monkeypatch.setattr(library_service, "_s3_client", lambda: object())
 
-        def _put_blob(_c: object, *, bucket: str, key: str, data: bytes, **_k: object) -> dict[str, object]:
-            stored_blobs[f"{bucket}/{key}"] = data
-            return {}
+        class _FakeS3:
+            def put_bytes(self, key: str, data: bytes, *, content_type: str = "application/octet-stream") -> None:
+                del content_type
+                stored_blobs[f"{settings.s3_bucket}/{key}"] = data
 
-        monkeypatch.setattr(library_service, "put_object_bytes", _put_blob)
-        monkeypatch.setattr(
-            library_service,
-            "read_object_bytes",
-            lambda _c, *, bucket, key: stored_blobs[f"{bucket}/{key}"],
-        )
+            def get_bytes(self, key: str) -> bytes:
+                return stored_blobs[f"{settings.s3_bucket}/{key}"]
+
+        monkeypatch.setattr(library_service, "_s3", _FakeS3)
 
         with psycopg.connect(db_url) as conn:
             conn.execute("insert into app.tenants (tenant_id) values ('tenant:t1') on conflict do nothing")

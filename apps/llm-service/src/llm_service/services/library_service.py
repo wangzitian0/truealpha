@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
+from infra2_sdk.storage import S3, S3NotFoundError
 from pydantic import BaseModel, Field
 from truealpha_contracts.common import require_stable_and_immutable
 from truealpha_runtime.access import AccessContext
@@ -31,7 +32,7 @@ from truealpha_runtime.research_report import (
     render_report_markdown,
 )
 from truealpha_runtime.research_report_mart import MartResearchReadRepository
-from truealpha_runtime.storage import CachedS3, is_not_found, put_object_bytes, read_object_bytes
+from truealpha_runtime.storage import CachedS3
 from truealpha_runtime.strategy_run_postgres import PostgresStrategyRunRepository
 
 from llm_service.config import settings
@@ -183,8 +184,8 @@ class LibraryReportResponse(BaseModel):
 _S3_CACHE = CachedS3()
 
 
-def _s3_client() -> Any:
-    return _S3_CACHE.get(settings).client()
+def _s3() -> S3:
+    return _S3_CACHE.get(settings)
 
 
 def close_s3_client() -> None:
@@ -196,17 +197,15 @@ def _put_s3_bytes(principal_id: str, data: bytes, content_type: str) -> tuple[st
     digest = hashlib.sha256(data).hexdigest()
     prefix = settings.s3_documents_prefix.strip("/") or "documents"
     key = f"{prefix}/{principal_id}/{digest[:2]}/{digest}"
-    put_object_bytes(_s3_client(), bucket=settings.s3_bucket, key=key, data=data, content_type=content_type)
+    _s3().put_bytes(key, data, content_type=content_type)
     return key, digest, len(data)
 
 
 def _get_s3_bytes(key: str) -> bytes | None:
     try:
-        return read_object_bytes(_s3_client(), bucket=settings.s3_bucket, key=key)
-    except Exception as exc:  # noqa: BLE001
-        if is_not_found(exc):
-            return None
-        raise
+        return _s3().get_bytes(key)
+    except S3NotFoundError:
+        return None
 
 
 def list_documents(
@@ -923,6 +922,4 @@ __all__ = [
     "get_document_detail",
     "list_documents",
     "parse_before_cursor",
-    "put_object_bytes",
-    "read_object_bytes",
 ]
