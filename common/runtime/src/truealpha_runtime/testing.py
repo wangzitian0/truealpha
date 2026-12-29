@@ -7,17 +7,15 @@ import re
 import subprocess
 import sys
 import threading
-import uuid
 import warnings
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
-from psycopg import sql
 from truealpha_contracts.models import RawCapture, RawIngestionEnvelope, RawObjectRef
 from truealpha_contracts.strategy import LargeModelValueV0Definition, load_live_strategy_corpus
 
@@ -356,38 +354,8 @@ def _admin_url_for(database_url: str, dbname: str = "postgres") -> str:
     return urlunsplit((base.scheme, base.netloc, f"/{dbname}", base.query, ""))
 
 
-def _new_db_name(prefix: str) -> str:
-    return f"truealpha_{prefix}_{os.getpid()}_{uuid.uuid4().hex[:8]}"
-
-
 def _dbname_for(database_url: str) -> str:
     return urlsplit(database_url).path.lstrip("/") if "://" in database_url else database_url
-
-
-_TERMINATE_BACKENDS_SQL = (
-    "select pg_terminate_backend(pid) from pg_stat_activity where datname = %s and pid != pg_backend_pid()"
-)
-
-
-def _clone_from_template(admin_conn: psycopg.Connection[Any], target_name: str, template_name: str) -> None:
-    from infra2_sdk.storage import Postgres
-
-    Postgres.close_pools()
-    admin_conn.execute(_TERMINATE_BACKENDS_SQL, (template_name,))
-    admin_conn.execute(
-        sql.SQL("create database {} template {}").format(sql.Identifier(target_name), sql.Identifier(template_name))
-    )
-
-
-def _drop_database_and_close(admin_conn: psycopg.Connection[Any], name: str) -> None:
-    from infra2_sdk.storage import Postgres
-
-    try:
-        Postgres.close_pools()
-        admin_conn.execute(_TERMINATE_BACKENDS_SQL, (name,))
-        admin_conn.execute(sql.SQL("drop database if exists {} with (force)").format(sql.Identifier(name)))
-    finally:
-        admin_conn.close()
 
 
 @contextmanager
@@ -403,39 +371,48 @@ def isolated_test_database(
     """Create a database, yield its URL, and drop it. `apply_chain=False` gives an empty database.
     `name` sets the exact database name."""
     import pytest
+    from infra2_sdk.testkit import test_database
 
     base_url = guard_db_write(database_url)
-    name = name or _new_db_name(name_prefix)
-    target_url = _admin_url_for(base_url, name)
+    environ = {**os.environ, "DATABASE_URL": base_url, "TESTKIT_ALLOW_EXTERNAL_DB": "1"}
+    effective_template = template if apply_chain else None
+    migrate = apply_migration_chain if apply_chain else None
+    prefix = f"truealpha_{name_prefix}"
+
+    def _enter(tpl: str | None) -> tuple[ExitStack, str]:
+        stack = ExitStack()
+        try:
+            target_url = stack.enter_context(
+                test_database(
+                    base_url,
+                    template=tpl,
+                    migrate=migrate,
+                    prefix=prefix,
+                    name=name,
+                    environ=environ,
+                    connect_timeout=connect_timeout,
+                )
+            )
+        except BaseException:
+            stack.close()
+            raise
+        return stack, target_url
+
     try:
-        admin_conn = psycopg.connect(_admin_url_for(base_url), connect_timeout=connect_timeout, autocommit=True)
+        try:
+            stack, target_url = _enter(effective_template)
+        except psycopg.errors.InvalidCatalogName:
+            if effective_template is None:
+                raise
+            stack, target_url = _enter(None)
     except psycopg.OperationalError as error:
         if os.environ.get("DATABASE_URL") or os.environ.get(REQUIRE_RUNTIME_ENV):
             pytest.fail(f"configured Postgres is unreachable: {error}", pytrace=False)
         skip_or_fail(f"no local Postgres; CI runs the required integration coverage ({error})")
         return
-    # The create is outside the `try`: the `finally` must not drop a database that this call did not create.
-    cloned = False
-    try:
-        if template is not None and apply_chain:
-            template_name = _dbname_for(template)
-            if admin_conn.execute("select 1 from pg_database where datname = %s", (template_name,)).fetchone():
-                try:
-                    _clone_from_template(admin_conn, name, template_name)
-                    cloned = True
-                except psycopg.Error:
-                    cloned = False
-        if not cloned:
-            admin_conn.execute(sql.SQL("create database {}").format(sql.Identifier(name)))
-    except BaseException:
-        admin_conn.close()
-        raise
-    try:
-        if apply_chain:
-            apply_migration_chain(target_url)
-        yield IsolatedDatabase(target_url, name)
-    finally:
-        _drop_database_and_close(admin_conn, name)
+
+    with stack:
+        yield IsolatedDatabase(target_url, _dbname_for(target_url))
 
 
 @contextmanager
@@ -445,14 +422,18 @@ def clone_test_database(
     *,
     connect_timeout: int = 3,
 ) -> Iterator[IsolatedDatabase]:
+    from infra2_sdk.testkit import test_database
+
     base_url = guard_db_write(source_database if "://" in source_database else None)
-    clone_name = _new_db_name(name_prefix)
-    admin_conn = psycopg.connect(_admin_url_for(base_url), connect_timeout=connect_timeout, autocommit=True)
-    try:
-        _clone_from_template(admin_conn, clone_name, _dbname_for(source_database))
-        yield IsolatedDatabase(_admin_url_for(base_url, clone_name), clone_name)
-    finally:
-        _drop_database_and_close(admin_conn, clone_name)
+    environ = {**os.environ, "DATABASE_URL": base_url, "TESTKIT_ALLOW_EXTERNAL_DB": "1"}
+    with test_database(
+        base_url,
+        template=source_database,
+        prefix=f"truealpha_{name_prefix}",
+        environ=environ,
+        connect_timeout=connect_timeout,
+    ) as target_url:
+        yield IsolatedDatabase(target_url, _dbname_for(target_url))
 
 
 SYNTHETIC_PROVISIONAL_DEFINITION_VERSION = "0.0.1-synthetic-provisional"
