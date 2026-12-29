@@ -20,6 +20,7 @@ from data_engine.datahub.research_card_artifacts import (
 from data_engine.environment_universes import contract_schedule_status, scheduled_universe_names
 from data_engine.external_op import external_op
 from data_engine.quality.nightly_verdicts import tick_from_config, verdict
+from data_engine.run_launcher import BACKLOG_RUN_TAG
 
 CARD_MATERIALIZATION_JOB_NAME = "research_card_materialization_pipeline"
 RESEARCH_CARDS_VERDICT = "research_cards"
@@ -290,6 +291,8 @@ def _build_research_cards_head_sensor(environment: str = settings.environment) -
                 requests.append(
                     dg.RunRequest(
                         run_key=f"research-cards:head:{universe}:{run_id}",
+                        # Held only while the checks of a new deployment run (infra2#2545).
+                        tags={BACKLOG_RUN_TAG: "true"},
                         run_config=dg.RunConfig(
                             ops={
                                 "run_research_card_materialization_op": CardMaterializationConfig(

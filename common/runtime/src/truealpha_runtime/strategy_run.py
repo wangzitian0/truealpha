@@ -121,5 +121,10 @@ class StrategyRunUnavailable(StrictFrozenModel):
 
 class StrategyRunReadRepository(Protocol):
     def get_latest(
-        self, *, strategy_id: str, context: AccessContext, universe: str | None = None
+        self,
+        *,
+        strategy_id: str,
+        context: AccessContext,
+        universe: str | None = None,
+        capture_run_id: str | None = None,
     ) -> StrategyRunReport | StrategyRunUnavailable: ...

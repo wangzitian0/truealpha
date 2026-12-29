@@ -116,6 +116,9 @@ class _Warehouse:
             self._row = (datetime(2026, 12, 23, tzinfo=UTC),)
         elif "entity_backfill_due" in sql:
             self._row = ("new evidence",)
+        elif "from mart.served_head h join mart.served_artifact" in sql:
+            # The card sensor finds a head that it has no cursor for, as on the first deploy.
+            self._row = ("capture-run:" + "c" * 64, datetime(2026, 12, 23, tzinfo=UTC))
         return self
 
     def fetchone(self) -> tuple[Any, ...] | None:
@@ -183,6 +186,7 @@ def test_after_a_staging_deploy_only_the_canary_run_starts(monkeypatch: pytest.M
         assert queued == [
             "canary_live_pipeline",
             "entity_identity_backfill",
+            *["research_card_materialization_pipeline"] * 3,
             "standard_backfill_pipeline",
             "topt_live_pipeline",
         ]

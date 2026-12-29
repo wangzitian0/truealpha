@@ -77,6 +77,8 @@ class ResearchReportRequest(StrictFrozenModel):
     section_kinds: tuple[ReportSectionKind, ...] = ()
     strategy_id: str | None = None
     title: str | None = None
+    #: Read the strategy run bound to this capture run, not the newest one of any universe.
+    capture_run_id: str | None = None
 
 
 class ResearchReport(StrictFrozenModel):

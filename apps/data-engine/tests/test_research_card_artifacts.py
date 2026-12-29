@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import uuid
+from collections.abc import Iterator
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import psycopg
 import pytest
 from data_engine.datahub import research_card_artifacts as mod
 from truealpha_contracts.execution import AvailabilityStatus
 from truealpha_runtime.research_cards import CardKind, CardSubject, ClaimClass
 from truealpha_runtime.research_report import ReportSectionKind, ResearchReportKind
+from truealpha_runtime.testing import isolated_test_database
 
 pytestmark = pytest.mark.contract
 
@@ -1089,8 +1094,15 @@ def test_materialize_head_research_cards_isolates_per_report_build_failures(monk
     assert persisted == ["theme:large_model_value", "theme:large_model_value", "issuer:good", "etf:good"]
 
 
+@pytest.fixture
+def card_database() -> Iterator[str]:
+    """A migrated database that holds no head of any other test: the newest head decides here."""
+    with isolated_test_database("research_cards", template=None) as url:
+        yield str(url)
+
+
 def _seed_consumer_head(connection: Any, universe: str, minutes_ago: int) -> str:
-    """One consumer head in the real `mart.served_head`; the fixture connection rolls it back."""
+    """One consumer head in the real `mart.served_head`."""
     at = datetime.now(UTC) - timedelta(minutes=minutes_ago)
     digest = hashlib.sha256(f"cards|{universe}|{at.isoformat()}".encode()).hexdigest()
     run_id = f"capture-run:{digest}"
@@ -1110,10 +1122,11 @@ def _seed_consumer_head(connection: Any, universe: str, minutes_ago: int) -> str
     return run_id
 
 
-def test_each_lane_resolves_the_consumer_head_of_its_own_universe(connection: Any) -> None:
+def test_each_lane_resolves_the_consumer_head_of_its_own_universe(card_database: str) -> None:
     from data_engine.lanes import cards
     from truealpha_contracts.environment_contract import UnknownUniverse
 
+    connection = psycopg.connect(card_database)
     topt = _seed_consumer_head(connection, "topt", minutes_ago=3)
     qqq = _seed_consumer_head(connection, "qqq", minutes_ago=2)
     sp500 = _seed_consumer_head(connection, "sp500", minutes_ago=1)
@@ -1131,12 +1144,14 @@ def test_each_lane_resolves_the_consumer_head_of_its_own_universe(connection: An
     for run_id in (None, sp500):
         with pytest.raises(UnknownUniverse):
             cards._resolve_head_for_cards(connection, universe="universe-list:nasdaq", run_id=run_id)
+    connection.close()
 
 
-def test_head_sensor_requests_cards_once_per_new_head(connection: Any, monkeypatch: Any) -> None:
+def test_head_sensor_requests_cards_once_per_new_head(card_database: str, monkeypatch: Any) -> None:
     import dagster as dg
     from data_engine.lanes import cards
 
+    connection = psycopg.connect(card_database)
     monkeypatch.setattr(cards.db, "connect", lambda: nullcontext(connection))
     sensor = cards._build_research_cards_head_sensor("staging")
     assert sensor.default_status == dg.DefaultSensorStatus.RUNNING
@@ -1165,6 +1180,7 @@ def test_head_sensor_requests_cards_once_per_new_head(connection: Any, monkeypat
     configs, cursor = evaluate(cursor)
     assert [(c["universe"], c["run_id"]) for c in configs] == [("universe-list:qqq", advanced)]
     assert evaluate(cursor)[0] == []
+    connection.close()
 
 
 def test_a_run_of_one_universe_records_only_a_failing_research_cards_verdict(monkeypatch: Any) -> None:
@@ -1202,3 +1218,137 @@ def test_a_run_of_one_universe_records_only_a_failing_research_cards_verdict(mon
     assert recorded == [], "one pinned run_id is one universe's cards"
     run("topt,universe-list:qqq")
     assert recorded == [True]
+
+
+def _seed_captured_head(connection: Any, universe: str, *, cutoff: datetime, with_strategy_run: bool = True) -> str:
+    """A capture run, the strategy run bound to it with one selected issuer, and its consumer head.
+
+    Returns the issuer id of that decision.
+    """
+
+    def _addressed(kind: str, identity: dict[str, Any]) -> tuple[str, str]:
+        payload = json.dumps(identity)
+        row = connection.execute(
+            "select %s || ':' || raw.canonical_sha256(jsonb_build_object('kind', %s::text, 'identity', %s::jsonb)), "
+            "raw.canonical_sha256(%s::jsonb)",
+            (kind, kind, payload, payload),
+        ).fetchone()
+        return str(row[0]), str(row[1])
+
+    universe_id = f"universe:{universe}-us-2026-03-31"
+    digest = hashlib.sha256(f"cards|{universe}".encode()).hexdigest()
+    environment = connection.execute("select environment from mart.environment_identity").fetchone()[0]
+    refs = [{"content_sha256": digest, "universe_id": universe_id, "universe_version": "2026-03-31"}]
+    cutoff_iso = cutoff.isoformat().replace("+00:00", "Z")
+    campaign = {
+        "campaign_policy_id": "test.cards:v1",
+        "environment": environment,
+        "cutoff": cutoff_iso,
+        "universe_refs": refs,
+    }
+    campaign_id, campaign_sha = _addressed("capture-campaign", campaign)
+    connection.execute(
+        "insert into raw.capture_campaigns (campaign_id, content_sha256, policy_id, environment, cutoff, "
+        "cutoff_canonical, universe_refs) values (%s, %s, 'test.cards:v1', %s, %s, %s, %s::jsonb)",
+        (campaign_id, campaign_sha, environment, cutoff, cutoff_iso, json.dumps(refs)),
+    )
+    schedule_policy_id, scope_id = f"schedule-policy:{digest}", f"capture-scope:{digest}"
+    connection.execute(
+        "insert into raw.capture_schedule_policies (schedule_policy_id, content_sha256, policy_version, "
+        "demanded_cadence, provider_availability_cadence, freshness_max_age, retry_policy, payload) values "
+        "(%s, %s, 'test-cards:v1', interval '1 day', 'manual-only:v1', interval '30 days', '{}'::jsonb, '{}'::jsonb)",
+        (schedule_policy_id, digest),
+    )
+    run = {
+        "campaign_id": campaign_id,
+        "run_sequence": 1,
+        "schedule_policy_id": schedule_policy_id,
+        "capture_scope_id": scope_id,
+    }
+    run_id, run_sha = _addressed("capture-run", run)
+    connection.execute(
+        "insert into raw.capture_runs (run_id, campaign_id, run_sequence, schedule_policy_id, capture_scope_id, "
+        "content_sha256) values (%s, %s, 1, %s, %s, %s)",
+        (run_id, campaign_id, schedule_policy_id, scope_id, run_sha),
+    )
+    connection.execute(
+        "insert into staging.evidence_nodes (node_id, kind, content_sha256, valid_from, transaction_time, "
+        "recorded_at) values (%s, 'capture_run', %s, %s, %s, %s)",
+        (run_id, run_id.split(":", 1)[1], cutoff.date(), cutoff, cutoff),
+    )
+    issuer_id = str(uuid.uuid5(uuid.NAMESPACE_URL, digest))
+    if with_strategy_run:
+        connection.execute(
+            "insert into mart.strategy_runs (strategy_run_id, content_sha256, strategy_key, strategy_version, "
+            "definition_content_sha256, corpus_sha256, claim_ceiling, executed_at) "
+            "values (%s, %s, 'large_model_value_v0', '1.0.0', %s, %s, 'preview', %s)",
+            (f"strategy-run:{digest}", digest, "a" * 64, "b" * 64, cutoff),
+        )
+        connection.execute(
+            "insert into mart.strategy_run_capture_bindings (capture_run_id, strategy_run_id, bound_by) "
+            "values (%s, %s, 'tick')",
+            (run_id, f"strategy-run:{digest}"),
+        )
+        connection.execute(
+            "insert into mart.strategy_decisions (strategy_decision_id, content_sha256, strategy_run_id, issuer_id, "
+            "cutoff_at, capital_adjusted_labor_efficiency, tier, current_price_to_sales, target_price_to_sales, "
+            "valuation_gap, eligible, outcome, rank, target_weight) "
+            "values (%s, %s, %s, %s, %s, '1234', 'tech', '2', '4', '0.5', true, 'selected', 1, '1.0')",
+            (f"strategy-decision:{digest}", digest, f"strategy-run:{digest}", issuer_id, cutoff),
+        )
+    connection.execute(
+        "insert into mart.current_pointer (pointer_id, content_sha256, environment, universe_id, universe_version, "
+        "factor_id, target_run_id, sequence, previous_run_id, advanced_at) "
+        "values (%s, %s, %s, %s, 'cards-test', 'gross_profit_per_employee', %s, 0, null, %s)",
+        (f"current-pointer:{digest}", digest, environment, universe_id, run_id, cutoff),
+    )
+    return issuer_id
+
+
+def test_cards_of_a_head_that_is_not_the_newest_hold_the_issuers_of_its_own_strategy_run(
+    card_database: str, monkeypatch: Any
+) -> None:
+    """Another universe ticked later: the cards of this head must not read that universe's run."""
+    import dagster as dg
+    from data_engine.lanes import cards
+
+    monkeypatch.setattr(
+        mod,
+        "generate_xhs_card_html",
+        lambda *_a, **_k: SimpleNamespace(
+            html="<html></html>", render_mode="model_glm", model="m", invocation_id=None, prompt_sha256="b" * 64
+        ),
+    )
+    now = datetime.now(UTC).replace(microsecond=0)
+    monkeypatch.setattr(mod.settings, "database_url", card_database)
+    with psycopg.connect(card_database) as connection:
+        topt = _seed_captured_head(connection, "topt", cutoff=now - timedelta(hours=3))
+        _seed_captured_head(connection, "sp500", cutoff=now - timedelta(hours=1))
+        _seed_captured_head(connection, "qqq", cutoff=now - timedelta(hours=2), with_strategy_run=False)
+
+    def build(universe: str) -> tuple[dict[str, int], list[tuple[str, str, dict[str, Any]]]]:
+        config = cards.CardMaterializationConfig(executed_at=now.isoformat(), subject_key="*", universe=universe)
+        counts = cards.run_research_card_materialization_op(dg.build_op_context(), config)
+        with psycopg.connect(card_database) as connection:
+            rows = connection.execute(
+                "select card_kind, subject_key, card_json from mart.research_card_artifacts "
+                "where universe = %s order by card_kind",
+                (universe,),
+            ).fetchall()
+        return counts, rows
+
+    counts, rows = build("topt")
+    assert counts == {"written": 3, "model_glm": 3, "failed": 0, "skipped_existing": 0}
+    assert [(kind, subject) for kind, subject, _ in rows] == [
+        ("company", topt),
+        ("ranking", "theme:large_model_value"),
+        ("strategy_summary", "theme:large_model_value"),
+    ]
+    for kind, _, card in rows:
+        assert [s["subject_id"] for s in card["subjects"]] == [topt], kind
+        assert card["subjects"][0]["metrics"], kind
+    assert "1234" in {m["value"] for m in rows[0][2]["subjects"][0]["metrics"]}
+
+    # A head with no strategy run gets no placeholder card: the row could never be replaced.
+    counts, rows = build("universe-list:qqq")
+    assert (counts["written"], counts["failed"], rows) == (0, 1, [])

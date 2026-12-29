@@ -22,6 +22,7 @@ from truealpha_runtime.research_cards import (
 )
 from truealpha_runtime.research_report import (
     ReportSectionKind,
+    ResearchReport,
     ResearchReportKind,
     ResearchReportRequest,
     build_research_report,
@@ -291,6 +292,16 @@ def _first_card_page(card: ResearchCard) -> ResearchCard:
     return pages[0] if pages else card
 
 
+def _lacks_strategy_data(report: ResearchReport) -> bool:
+    """Every subject is a placeholder for a missing strategy run. A card row is immutable, so
+    such a card is never written: it would keep the real card of this run out for good."""
+    missing = {"strategy_run_unavailable", "subject_not_in_strategy_run"}
+    return bool(report.subjects) and all(
+        any(missing.intersection(section.reason_codes) for section in getattr(subject, "sections", ()))
+        for subject in report.subjects
+    )
+
+
 def _single_card_report_spec(
     card_kind: CardKind,
     subject_key: str,
@@ -351,8 +362,12 @@ def materialize_single_research_card(
         cutoff_at=cutoff,
         section_kinds=sections,
         strategy_id=strategy_id,
+        capture_run_id=run_id,
     )
     report = build_research_report(req, repository, context=context)
+    if _lacks_strategy_data(report):
+        logger.warning("research_card_artifacts has no strategy data for %s (%s)", subject_key, run_id)
+        return {"written": 0, "model_glm": 0, "failed": 1, "skipped_existing": 0}
     card = build_card(report, card_kind)
     strategy_ctx = (
         build_strategy_context_from_report(report, strategy_id=strategy_id)
@@ -402,9 +417,12 @@ def materialize_head_research_cards(
         cutoff_at=cutoff,
         section_kinds=(ReportSectionKind.VALUATION, ReportSectionKind.STRATEGY_SUMMARY, ReportSectionKind.RANKING),
         strategy_id=strategy_id,
+        capture_run_id=run_id,
     )
     try:
         ranking_report = build_research_report(ranking_req, repository, context=context)
+        if _lacks_strategy_data(ranking_report):
+            raise ValueError("the head has no strategy data")
         ranking_card = build_card(ranking_report, CardKind.RANKING)
         ranking_ctx = build_strategy_context_from_report(ranking_report, strategy_id=strategy_id)
         ranking_card = enrich_card_metadata(ranking_card, ranking_report, strategy_context=ranking_ctx)
@@ -438,6 +456,7 @@ def materialize_head_research_cards(
                 ReportSectionKind.STRATEGY_SUMMARY,
             ),
             strategy_id=strategy_id,
+            capture_run_id=run_id,
         )
         try:
             company_report = build_research_report(company_req, repository, context=context)
