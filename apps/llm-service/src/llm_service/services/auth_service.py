@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import threading
-import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import bcrypt
 import jwt
-from infra2_sdk.http import RateLimitWindow
+from infra2_sdk.http import KeyedRateLimiter
 from pydantic import BaseModel
 from truealpha_runtime.access import AccessContext, AuthenticationMethod, PrincipalKind
 
@@ -61,7 +60,7 @@ class LogoutResponse(BaseModel):
 
 
 class LoginRateLimiter:
-    """Per-key sliding-window attempt limiter backed by `infra2_sdk.http.RateLimitWindow`."""
+    """Per-key sliding-window attempt limiter backed by `infra2_sdk.http.KeyedRateLimiter`."""
 
     def __init__(
         self,
@@ -74,40 +73,26 @@ class LoginRateLimiter:
         self._limit = max_attempts
         self._window_seconds = window_seconds
         self._max_keys = max(1, max_keys)
-        self._clock = now or time.monotonic
-        self._buckets: dict[str, RateLimitWindow] = {}
-        self._last_seen: dict[str, float] = {}
+        self._clock = now
         self._lock = threading.Lock()
+        self._limiter = self._build_limiter()
 
-    def _evict_if_full(self, current: float, incoming_key: str) -> None:
-        if incoming_key in self._buckets or len(self._buckets) < self._max_keys:
-            return
-        cutoff = current - self._window_seconds
-        expired = [k for k, seen_at in self._last_seen.items() if seen_at < cutoff]
-        for k in expired:
-            self._buckets.pop(k, None)
-            self._last_seen.pop(k, None)
-        while len(self._buckets) >= self._max_keys and self._last_seen:
-            oldest_key = min(self._last_seen, key=lambda k: self._last_seen[k])
-            self._buckets.pop(oldest_key, None)
-            self._last_seen.pop(oldest_key, None)
+    def _build_limiter(self) -> KeyedRateLimiter:
+        return KeyedRateLimiter(
+            self._limit,
+            self._window_seconds,
+            max_keys=self._max_keys,
+            clock=self._clock,
+        )
 
     def attempt(self, key: str) -> bool:
-        current = self._clock()
         with self._lock:
-            self._evict_if_full(current, key)
-            bucket = self._buckets.get(key)
-            if bucket is None:
-                bucket = RateLimitWindow(self._limit, self._window_seconds, clock=self._clock)
-                self._buckets[key] = bucket
-            self._last_seen[key] = current
-        allowed, _ = bucket.acquire()
-        return allowed
+            limiter = self._limiter
+        return limiter.allow(key)
 
     def reset(self) -> None:
         with self._lock:
-            self._buckets.clear()
-            self._last_seen.clear()
+            self._limiter = self._build_limiter()
 
 
 login_rate_limiter = LoginRateLimiter(10, 5 * 60)

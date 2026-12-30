@@ -161,10 +161,12 @@ def test_cf1_bearer_precedence_duplicate_auth_and_xff_rate_limit_immunity(
     assert blocked.status_code == 429
 
     # Bounded eviction protects LoginRateLimiter from IP flood memory exhaustion.
-    bounded = auth_service.LoginRateLimiter(max_attempts=5, window_seconds=60, max_keys=50)
+    bounded = auth_service.LoginRateLimiter(max_attempts=1, window_seconds=60, max_keys=50)
     for idx in range(200):
-        bounded.attempt(f"198.51.100.{idx}")
-    assert len(bounded._buckets) <= 50
+        assert bounded.attempt(f"198.51.100.{idx}") is True
+    # Most recent key remains tracked and blocked; oldest key was evicted and is allowed again.
+    assert bounded.attempt("198.51.100.199") is False
+    assert bounded.attempt("198.51.100.0") is True
 
 
 @pytest.mark.anyio

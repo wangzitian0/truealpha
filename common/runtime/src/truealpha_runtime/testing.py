@@ -358,17 +358,6 @@ def _dbname_for(database_url: str) -> str:
     return urlsplit(database_url).path.lstrip("/") if "://" in database_url else database_url
 
 
-def _close_with_connect(stack: ExitStack, connect_fn: Any) -> None:
-    """Run stack teardown with the `psycopg.connect` active at entry, even when a test
-    monkeypatches `psycopg.connect` inside the context and tears `monkeypatch` down later."""
-    current = psycopg.connect
-    psycopg.connect = connect_fn
-    try:
-        stack.close()
-    finally:
-        psycopg.connect = current
-
-
 @contextmanager
 def isolated_test_database(
     name_prefix: str = "test",
@@ -389,7 +378,6 @@ def isolated_test_database(
     effective_template = template if apply_chain else None
     migrate = apply_migration_chain if apply_chain else None
     prefix = f"truealpha_{name_prefix}"
-    connect_at_enter = psycopg.connect
 
     def _enter(tpl: str | None) -> tuple[ExitStack, str]:
         stack = ExitStack()
@@ -426,7 +414,7 @@ def isolated_test_database(
     try:
         yield IsolatedDatabase(target_url, _dbname_for(target_url))
     finally:
-        _close_with_connect(stack, connect_at_enter)
+        stack.close()
 
 
 @contextmanager
@@ -440,7 +428,6 @@ def clone_test_database(
 
     base_url = guard_db_write(source_database if "://" in source_database else None)
     environ = {**os.environ, "DATABASE_URL": base_url, "TESTKIT_ALLOW_EXTERNAL_DB": "1"}
-    connect_at_enter = psycopg.connect
     stack = ExitStack()
     try:
         target_url = stack.enter_context(
@@ -458,7 +445,7 @@ def clone_test_database(
     try:
         yield IsolatedDatabase(target_url, _dbname_for(target_url))
     finally:
-        _close_with_connect(stack, connect_at_enter)
+        stack.close()
 
 
 SYNTHETIC_PROVISIONAL_DEFINITION_VERSION = "0.0.1-synthetic-provisional"
