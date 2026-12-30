@@ -35,9 +35,9 @@ for 3 days. A commit that arrived together with a newer one in one push has no r
 ## Release tag
 
 The release tag `vX.Y.Z` is cut by `.github/workflows/release-tag.yml`, which calls the shared
-workflow `app-release-tag.yml` of `infra2-sdk` (`wangzitian0/infra2-sdk#423`, issue #2140). The
-shared workflow picks the newest commit of `main` that has no release tag and whose own newest Preview record passed
-(the `delivery-ledger` branch of `infra2`; a record of a later commit never covers an earlier one), points the three `:<sha7>` images at the tag, and then
+workflow `app-release-tag.yml` of `infra2-sdk` (`wangzitian0/infra2-sdk#423`, `#510`, issue #2140). The
+shared workflow picks the newest commit of `main` that has no release tag and whose own push CI
+passed, points the three `:<sha7>` images at the tag, and then
 creates the tag through the API. A tag that a workflow creates with its own token starts no
 workflow that runs on a tag push, so the retag is part of the shared workflow. The caller runs every
 15 minutes (`schedule`) and on `workflow_dispatch` (`dry_run` is the default there). A tag that a
@@ -51,13 +51,12 @@ is the single contract between `truealpha` and the `infra2` release train.
 `.github/workflows/ci-python.yml` validates it alongside
 `apps/app-web/required-env.manifest.json`, `apps/data-engine/required-env.generated.json`,
 and `apps/llm-service/required-env.generated.json` on every CI run via
-`python -m infra2_sdk.config check ...`, `EnvironmentManifest.validate_offline()`, and
-`python -m infra2_sdk.delivery check-hooks runtime-hooks.manifest.json`.
+`python -m truealpha_tools.code_checks batch no-trade-api env-manifests contract-conformance`
+(which runs `infra2_sdk.config check`, `infra2_sdk.config check-manifest`, and direct JSON validation of `runtime-hooks.manifest.json`).
 
 It lists each check once, with its `needs`, `writes`, `accepts_scale` and `timeout_seconds`. The SDK
 maps each check to the cells of the stage grid (`infra2_sdk/data/stages.yaml`), and `infra2` runs
-each cell within the `budget_seconds` of that cell in `stages.yaml`. Run
-`python -m infra2_sdk.delivery check-hooks runtime-hooks.manifest.json` to print the check-to-cell result.
+each cell within the `budget_seconds` of that cell in `stages.yaml`.
 A check leaves a default cell through `cells.remove` with a reason and an issue.
 The hook environment carries `APP_URL`, `APP_VERSION_REF` and `ENVIRONMENT`.
 A check `bootstrap` runs under a separate cap (`bootstrap_cap_seconds` in `stages.yaml`) outside the cell budget. It installs no OS package: the `ubuntu-24.04`

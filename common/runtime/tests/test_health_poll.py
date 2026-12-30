@@ -11,12 +11,15 @@ from threading import Thread
 from time import monotonic, time
 
 import pytest
-from infra2_sdk.delivery import RuntimeHooksManifest
 from truealpha_tools import data_engine_sha
 
 pytestmark = pytest.mark.smoke
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _load_hooks_manifest() -> dict[str, object]:
+    return json.loads((_REPO_ROOT / "runtime-hooks.manifest.json").read_text(encoding="utf-8"))
 
 
 def test_delivery_poll_cli_sends_non_urllib_user_agent_and_checks_version() -> None:
@@ -117,24 +120,32 @@ def test_delivery_poll_cli_sends_non_urllib_user_agent_and_checks_version() -> N
 
 
 def test_runtime_hooks_manifest_smoke_and_cells() -> None:
-    manifest = RuntimeHooksManifest.from_file(_REPO_ROOT / "runtime-hooks.manifest.json")
+    manifest = _load_hooks_manifest()
+    assert manifest["schema_version"] == 3
+    assert manifest["service"] == "truealpha/app"
     # Raw SQL migrations are judged in CI by the catalog (db/check_migration_compat.sh); the
     # deploy gate compares nothing for them, so the manifest declares no schema_check.
-    assert manifest.schema_check is None
-    by_id = {row.id: row for row in manifest.checks}
-    assert by_id["smoke"].resolve_cells() == ("staging.operation", "prod.operation")
-    assert by_id["health"].resolve_cells() == ("preview.post", "staging.post", "prod.post", "scheduled_audit")
-    assert by_id["nightly_verdicts"].resolve_cells() == ("scheduled_audit",)
-    assert "infra2_sdk.delivery poll" in " ".join(by_id["smoke"].argv)
-    health_cmd = " ".join(by_id["health"].argv)
+    assert "schema_check" not in manifest
+    checks = manifest["checks"]
+    assert isinstance(checks, list)
+    by_id = {row["id"]: row for row in checks}
+    assert tuple(by_id["code_checks"]["cells"]) == ("local.pre",)
+    assert tuple(by_id["code_checks_ci"]["cells"]) == ("ci.pre",)
+    assert tuple(by_id["ruff_lint"]["cells"]) == ("ci.pre",)
+    assert tuple(by_id["mypy"]["cells"]) == ("ci.pre",)
+    assert tuple(by_id["health"]["cells"]) == ("preview.post", "staging.post", "prod.post", "scheduled_audit")
+    assert tuple(by_id["walk_tree"]["cells"]) == ("preview.post", "staging.post", "prod.post")
+    assert tuple(by_id["nightly_verdicts"]["cells"]) == ("scheduled_audit",)
+    assert tuple(by_id["prod_verdicts"]["cells"]) == ("prod.post",)
+    health_cmd = " ".join(by_id["health"]["argv"])
     assert "infra2_sdk.delivery surface" in health_cmd
     assert "--expect-status POST:/api/mcp/=401" in health_cmd
     # `surface` checks the standard `git_sha` only; the data engine's commit is the App's own step of this row.
     assert "--sha-" not in health_cmd
     assert "--expected-digest" in health_cmd and "--expected-version" in health_cmd
     assert health_cmd.index("infra2_sdk.delivery surface") < health_cmd.index("truealpha_tools.data_engine_sha")
-    assert "truealpha_tools.nightly_verdicts" in " ".join(by_id["nightly_verdicts"].argv)
-    assert by_id["nightly_verdicts"].bootstrap == ""
+    assert "truealpha_tools.nightly_verdicts" in " ".join(by_id["nightly_verdicts"]["argv"])
+    assert by_id["nightly_verdicts"].get("bootstrap", "") == ""
 
 
 _COMMIT = "a" * 40
@@ -181,8 +192,10 @@ def health_server():
 def _run_health_row(
     url: str, environment: str, *, first_on_path: Path | None = None
 ) -> subprocess.CompletedProcess[str]:
-    manifest = RuntimeHooksManifest.from_file(_REPO_ROOT / "runtime-hooks.manifest.json")
-    argv = next(row.argv for row in manifest.checks if row.id == "health")
+    manifest = _load_hooks_manifest()
+    checks = manifest["checks"]
+    assert isinstance(checks, list)
+    argv = next(row["argv"] for row in checks if row["id"] == "health")
     path = [str(Path(sys.executable).parent), "/usr/bin", "/bin"]
     env = {
         "APP_URL": url,

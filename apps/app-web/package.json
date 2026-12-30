@@ -11,6 +11,12 @@
     "generate:api": "openapi-typescript openapi.json -o src/client/openapi.generated.ts && bun -e 'const f=\"src/client/openapi.generated.ts\",fs=require(\"fs\");let s=fs.readFileSync(f,\"utf8\").replace(/\\/\\*[\\s\\S]*?\\*\\//g,\"\").split(/\\r?\\n/).map(l=>l.trim()).filter(l=>l&&!/^[a-zA-Z0-9_?]+:\\s*never;?$/.test(l)&&!/^parameters:\\s*\\{\\s*\\};?$/.test(l)).join(\" \").replace(/\\s*([{};:,])\\s*/g,\"$1\").replace(/export(interface|type)/g,\"\\nexport $1\").replace(/(\\\"\\/[^\"]+\\\":\\{)/g,\"\\n$1\");fs.writeFileSync(f,\"// Auto-generated from openapi.json\\n\"+s.trim()+\"\\n\");'"
   },
   "dependencies": {
+    "@openpanel/nextjs": "^1.6.0",
+    "@opentelemetry/api": "~1.9.1",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.223.3",
+    "@opentelemetry/resources": "^2.12.2",
+    "@opentelemetry/sdk-trace-base": "^2.12.2",
+    "@opentelemetry/sdk-trace-web": "^2.12.2",
     "next": "16.4.6",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"

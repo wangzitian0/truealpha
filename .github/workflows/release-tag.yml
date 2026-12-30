@@ -1,10 +1,10 @@
-# Cut the release tag vX.Y.Z from the green Preview verdict of the infra2 ledger, and point the
-# three images at the tag in the same run (truealpha#2140; wangzitian0/infra2-sdk#423, T2a).
-# The shared workflow reads the verdict, retags the images, then creates the tag through the API.
+# Cut the release tag vX.Y.Z on the newest commit of `main` whose own push CI passed, and point the
+# three images at the tag in the same run (truealpha#2140; wangzitian0/infra2-sdk#423, #510).
+# The shared workflow reads the CI run status, retags the images, then creates the tag through the API.
 # A tag that a workflow creates with its own token starts no workflow that runs on a tag push, so
 # the shared workflow does the retag. `ci-required.yml` has no tag trigger and no retag job (T2b).
-# It runs every 15 minutes, and on dispatch; a run that finds no untagged commit with a passing
-# Preview record ends green and writes nothing.
+# It runs every 15 minutes, and on dispatch; a run that finds no untagged commit with passing push CI
+# ends green and writes nothing.
 name: release-tag
 
 on:
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: "Version part to raise: patch (default), minor or major; a Preview verdict is still required"
+        description: "Version part to raise: patch (default), minor or major; passing push CI is still required"
         type: choice
         options: [patch, minor, major]
         default: patch
@@ -30,9 +30,10 @@ jobs:
     permissions:
       contents: write
       packages: write
-    uses: wangzitian0/infra2-sdk/.github/workflows/app-release-tag.yml@2ee13a1b43ad812ec28b1445ddd8830ad12f0639 # v4.17.1
+      actions: read
+    # Pin updated to v4.19.4 merge SHA at release cut (#609/#510).
+    uses: wangzitian0/infra2-sdk/.github/workflows/app-release-tag.yml@09121d5e8a1c27db7a9519512bb1dc6d543a5700 # v4.19.4
     with:
-      app: truealpha
       images: '["ghcr.io/wangzitian0/truealpha-app-web","ghcr.io/wangzitian0/truealpha-llm-service","ghcr.io/wangzitian0/truealpha-data-engine"]'
       # CI publishes the image of a main commit as `<repository>:<sha7>`, with no prefix.
       source_tag_prefix: ""

@@ -199,7 +199,7 @@ def test_login_emits_openpanel_track_event_and_noop_when_unconfigured(monkeypatc
     monkeypatch.delenv("OPENPANEL_API_URL", raising=False)
     assert track_event("auth_login", {"principal_kind": "member"}) is False
 
-    seen: list[tuple[str, dict[str, object] | None, str | None]] = []
+    seen: list[tuple[str, dict[str, object] | None, str | None, tuple[str, ...]]] = []
     monkeypatch.setattr(
         auth_api,
         "authenticate_login",
@@ -208,11 +208,58 @@ def test_login_emits_openpanel_track_event_and_noop_when_unconfigured(monkeypatc
     monkeypatch.setattr(
         auth_api,
         "track_event",
-        lambda name, props=None, *, profile_id=None, **_kw: seen.append((name, dict(props or {}), profile_id)) or True,
+        lambda name, props=None, *, profile_id=None, sensitive_keys=(), **_kw: (
+            seen.append((name, dict(props or {}), profile_id, tuple(sensitive_keys))) or True
+        ),
     )
     resp = TestClient(app).post("/api/v1/auth/login", json={"email": "u@example.com", "password": "pw"})
     assert resp.status_code == 200
-    assert seen == [("auth_login", {"principal_kind": "member"}, "p-1")]
+    expected_sensitive = (
+        "amount",
+        "balance",
+        "account_number",
+        "acct",
+        "iban",
+        "card_number",
+        "ssn",
+        "phone",
+    )
+    assert seen == [("auth_login", {"principal_kind": "member"}, "p-1", expected_sensitive)]
+
+    # Verify infra2_sdk.analytics.track_event drops every declared sensitive key before posting.
+    from infra2_sdk import analytics as sdk_analytics
+
+    posted: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        sdk_analytics,
+        "_post_openpanel_event",
+        lambda _endpoint, _cid, payload, _timeout: posted.append(payload) or True,
+    )
+    ok = track_event(
+        "auth_login",
+        {
+            "principal_kind": "member",
+            "amount": 100,
+            "balance": 500,
+            "account_number": "12345",
+            "acct": "999",
+            "iban": "DE89370400440532013000",
+            "card_number": "4111",
+            "ssn": "000-00-0000",
+            "phone": "555-0100",
+        },
+        profile_id="p-1",
+        client_id="cid-test",
+        api_url="https://openpanel.example.test",
+        sensitive_keys=expected_sensitive,
+        background=False,
+    )
+    assert ok is True
+    assert len(posted) == 1
+    props = posted[0]["payload"]["properties"]  # type: ignore[index]
+    assert props["principal_kind"] == "member"
+    for key in expected_sensitive:
+        assert key not in props, f"expected sensitive key {key!r} to be stripped"
 
 
 def test_async_deps_generator_propagates_bind_log_context_into_sync_routes(

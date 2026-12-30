@@ -9,7 +9,7 @@ from truealpha_runtime.config import _schema_field as _f
 
 LLM_API_KEY_ENV = RuntimeEnvKey.LLM_API_KEY.value
 _DEFAULT_LLM_PROVIDER = "zai"
-_DEFAULT_LLM_BASE_URL = ""
+_DEFAULT_LLM_BASE_URL = "https://api.z.ai/api/coding/paas/v4"
 _DEFAULT_LLM_SMALL_MODEL = "glm-5.3-flash"
 
 

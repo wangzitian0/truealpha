@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from infra2_sdk.config import resolve_tier
 from infra2_sdk.http import create_http_client
+from truealpha_runtime.config import resolve_environment_tier
 
 HttpGet = Callable[[str], tuple[int, str]]
 GitRun = Callable[..., subprocess.CompletedProcess[str]]
@@ -119,7 +119,7 @@ def scheduled_lanes(contract_text: str, environment: str | None = None) -> list[
     if environment is None:
         specs = list(environments.values())
     else:
-        name = resolve_tier(environment).value
+        name = resolve_environment_tier(environment).value
         specs = [environments[name]] if name in environments else []
     scheduled: list[str] = []
     for spec in specs:
@@ -141,7 +141,7 @@ def scheduled_lane_prefixes(contract_text: str, environment: str | None = None) 
     if not environment:
         specs = list(environments.values())
     else:
-        name = resolve_tier(environment).value
+        name = resolve_environment_tier(environment).value
         specs = [environments[name]] if name in environments else []
     scheduled: list[tuple[str, str]] = []
     seen: set[str] = set()

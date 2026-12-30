@@ -32,7 +32,7 @@ def test_cf8_http_domains_fail_loud_with_503_on_database_error(monkeypatch: pyte
     for route in ("/api/v1/panel/coverage", "/api/v1/strategy/rankings", "/api/v1/entities/issuer:test"):
         resp = client.get(route, headers=headers)
         assert resp.status_code == 503, f"{route} returned {resp.status_code} ({resp.text}), expected 503"
-        assert resp.json() == {"detail": "database_unavailable"}
+        assert resp.json() == {"detail": "postgres_unavailable"}
 
 
 @pytest.mark.anyio

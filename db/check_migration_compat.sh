@@ -14,9 +14,9 @@
 # release that serves now); the tree of this commit is what boots next:
 #
 #   1. base boot      recreate the database and apply the chain of BASE
-#   2. snapshot       check-schema --write-snapshot (what the BASE release needs)
+#   2. snapshot       catalog_snapshot --write-snapshot (what the BASE release needs)
 #   3. new boot       apply the chain of this tree over the BASE state
-#   4. compare        check-schema --against: what the BASE release lost
+#   4. compare        catalog_snapshot --against: what the BASE release lost
 #   5. second boot    apply the chain of this tree again, over the state that step 3 made
 #   6. rollback boot  apply the chain of BASE over the state that step 3 made
 #
@@ -65,11 +65,11 @@ step() {
 
 # Steps 1 and 2 describe the base release alone; if they fail there is nothing to compare.
 sh "$base_db/reset_database.sh"
-"$python" -m infra2_sdk.delivery check-schema --write-snapshot "$work/base.snapshot.json"
+"$python" -m truealpha_tools.catalog_snapshot --write-snapshot "$work/base.snapshot.json"
 
 step "new boot (the chain of this tree over the base state)" sh "$new_db/apply_migrations.sh"
 step "compare (what the base release lost)" \
-    "$python" -m infra2_sdk.delivery check-schema --against "$work/base.snapshot.json" --json
+    "$python" -m truealpha_tools.catalog_snapshot --against "$work/base.snapshot.json" --json
 step "second boot (the chain of this tree again)" sh "$new_db/apply_migrations.sh"
 step "rollback boot (the chain of the base over the new state)" sh "$base_db/apply_migrations.sh"
 

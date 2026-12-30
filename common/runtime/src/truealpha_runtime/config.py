@@ -43,7 +43,20 @@ def database_url_field() -> Any:
     )
 
 
+_PREVIEW_SLOT_RE = re.compile(
+    r"\A(?:canary|branch-[a-z0-9][a-z0-9._-]*|commit-[0-9a-f]{7,40}|tag-v[0-9]+-[0-9]+-[0-9]+)\Z"
+)
+
+
+def _is_preview_slot(environment: str) -> bool:
+    """Match infra2 preview slot names until infra2 sends ENVIRONMENT=preview (#514)."""
+    cleaned = environment.strip().lower().removeprefix("preview/")
+    return bool(_PREVIEW_SLOT_RE.match(cleaned))
+
+
 def resolve_environment_tier(environment: str, *, github_actions: bool = False) -> EnvironmentTier:
+    if isinstance(environment, str) and _is_preview_slot(environment):
+        return EnvironmentTier.PREVIEW
     try:
         return _resolve_tier(environment, github_actions=github_actions)
     except ValueError:
@@ -126,7 +139,7 @@ class ObjectStorageSettings(CoreRuntimeSettings):
     s3_region: str = _schema_field("us-east-1", "s3", validation_alias=RuntimeEnvKey.S3_REGION.value)
     s3_use_path_style: bool = _schema_field(True, "s3", validation_alias=RuntimeEnvKey.S3_USE_PATH_STYLE.value)
     s3_connect_timeout_seconds: int = _schema_field(5, "s3", ge=1, le=60)
-    # Backend OTel keys declared directly so service manifests do not pull browser NEXT_PUBLIC_* from SDK telemetry.
+    # Backend OTel keys declared explicitly; browser NEXT_PUBLIC_* keys live in SDK browser_telemetry (v4.19.4, #514).
     otel_exporter_otlp_endpoint: str = _schema_field(
         "", "telemetry", empty_ok=True, validation_alias=RuntimeEnvKey.OTEL_EXPORTER_OTLP_ENDPOINT.value
     )

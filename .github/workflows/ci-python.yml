@@ -30,8 +30,9 @@ jobs:
         with:
           enable-cache: true
       - run: scripts/ci_retry_uv.sh --all-packages --frozen
-      - run: .venv/bin/python -m infra2_sdk.delivery doctor --hooks-manifest runtime-hooks.manifest.json --env-manifest apps/llm-service/required-env.generated.json
-      - run: .venv/bin/python -m infra2_sdk.delivery run ci.pre
+      - run: .venv/bin/python -m truealpha_tools.code_checks batch no-trade-api env-manifests contract-conformance
+      - run: .venv/bin/ruff check apps common scripts
+      - run: .venv/bin/mypy
 
   test-s3:
     runs-on: ubuntu-latest

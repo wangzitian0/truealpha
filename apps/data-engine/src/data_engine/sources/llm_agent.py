@@ -29,6 +29,7 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage, UsageLimits
 
+from data_engine.config import _DEFAULT_LLM_BASE_URL
 from data_engine.datahub.fetch_key import FetchKey
 from data_engine.sources import gateway, llm, model_policy
 from data_engine.sources.gateway import record_call
@@ -59,16 +60,19 @@ class _Captured:
     error: BaseException | None = None
 
 
-_OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+_DEFAULT_PROVIDER_BASE_URLS: dict[str, str] = {
+    "openai": "https://api.openai.com/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "zai": _DEFAULT_LLM_BASE_URL,
+}
 
 
 def _chat_completions_url(base_url: str | None, provider: str = "zai") -> str:
     clean_base = (base_url or "").strip().rstrip("/")
     if not clean_base:
         normalized = provider.strip().lower()
-        if normalized == "openai":
-            clean_base = _OPENAI_DEFAULT_BASE_URL
-        else:
+        clean_base = _DEFAULT_PROVIDER_BASE_URLS.get(normalized, "")
+        if not clean_base:
             try:
                 resolved = LlmSettings(provider=normalized, api_key="placeholder").base_url
             except ValueError:

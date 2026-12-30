@@ -243,7 +243,7 @@ jobs:
     permissions:
       contents: read
       packages: write  # the cache job of the workflow; its journey job gets `packages: read`
-    uses: wangzitian0/infra2-sdk/.github/workflows/app-images-verify.yml@eea1856bf9ec8998ceebd622df8e135a59ba6445
+    uses: wangzitian0/infra2-sdk/.github/workflows/app-images-verify.yml@09121d5e8a1c27db7a9519512bb1dc6d543a5700 # v4.19.4
     with:
       images: >-
         {"app-web": "ghcr.io/wangzitian0/truealpha-app-web",
@@ -286,7 +286,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: wangzitian0/infra2-sdk/.github/workflows/app-images-publish.yml@eea1856bf9ec8998ceebd622df8e135a59ba6445
+    uses: wangzitian0/infra2-sdk/.github/workflows/app-images-publish.yml@09121d5e8a1c27db7a9519512bb1dc6d543a5700 # v4.19.4
     with:
       images: >-
         {"app-web": "ghcr.io/wangzitian0/truealpha-app-web",
