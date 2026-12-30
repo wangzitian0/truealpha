@@ -1,8 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { firstNonEmpty } from "@/client/telemetry";
 import { AppChrome } from "@/components/app-chrome";
-import { BrowserTelemetry } from "@/components/browser-telemetry";
+import { BrowserTelemetry } from "@/components/BrowserTelemetry";
 import { HydrationMarker } from "@/components/hydration-marker";
 import "./globals.css";
 
@@ -13,6 +12,16 @@ export const metadata: Metadata = {
   title: "TrueAlpha",
   description: "Personal fundamental & supply-chain investment research",
 };
+
+function firstNonEmpty(...values: Array<string | undefined>): string | undefined {
+  for (const value of values) {
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (trimmed) return trimmed;
+    }
+  }
+  return undefined;
+}
 
 export default function RootLayout({
   children,
@@ -49,7 +58,6 @@ export default function RootLayout({
         <BrowserTelemetry
           openpanelClientId={env["OPENPANEL_CLIENT_ID"] ?? ""}
           openpanelApiUrl={env["OPENPANEL_API_URL"] ?? ""}
-          openpanelScriptUrl={env["OPENPANEL_SCRIPT_URL"] ?? ""}
           openpanelEnvironment={openpanelEnvironment}
           otelEndpoint={env["NEXT_PUBLIC_OTEL_EXPORTER_OTLP_ENDPOINT"] ?? ""}
           otelEnvironment={otelEnvironment}

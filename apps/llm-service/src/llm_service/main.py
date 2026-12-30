@@ -6,11 +6,11 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
-import psycopg
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -98,19 +98,6 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="truealpha-llm-service", lifespan=_lifespan)
 app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=list(TRUSTED_PROXIES))
-
-
-@app.exception_handler(psycopg.Error)
-async def _database_unavailable_handler(_request: Request, exc: psycopg.Error) -> JSONResponse:
-    logger.warning(
-        "database unavailable on request: %s",
-        redact_postgres_exception(
-            exc,
-            database_url=settings.database_url,
-            connect_timeout_seconds=settings.database_connect_timeout_seconds,
-        ),
-    )
-    return JSONResponse(status_code=503, content={"detail": "database_unavailable"})
 
 
 @app.exception_handler(BotoCoreError)
@@ -288,13 +275,69 @@ def _data_engine_facts() -> tuple[str, str, list[dict[str, Any]] | str, list[dic
     return git_sha, image_digest, pointers, verdicts
 
 
+def _expected_critical_verdicts(contract: Any) -> list[str]:
+    names = [name for name, spec in contract.nightly_verdicts.checks.items() if spec.kind == "critical"]
+    for universe_key in contract.scheduled_universes(settings.environment):
+        lane = contract.record(universe_key).lane_name
+        for check_name, spec in contract.nightly_verdicts.per_universe.items():
+            if spec.kind == "critical":
+                names.append(f"{check_name}@{lane}")
+    return sorted(names)
+
+
+def _generic_verdicts(
+    nightly_verdicts: list[dict[str, Any]] | str,
+    contract: Any,
+    *,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Project ``nightly_verdicts`` onto SDK ``HealthVerdict`` entries (#454)."""
+    if not isinstance(nightly_verdicts, list):
+        return [{"name": "nightly_verdicts", "ok": None, "critical": True, "detail": "unknown"}]
+    current = now or datetime.now(UTC)
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in nightly_verdicts:
+        name = str(entry["check"])
+        seen.add(name)
+        spec = _verdict_spec(contract, name)
+        critical = entry.get("kind") == "critical" if "kind" in entry else (spec is not None and spec.kind == "critical")
+        raw_ok = entry.get("ok")
+        ok: bool | None = None if raw_ok is None else bool(raw_ok)
+        detail: str | None = None
+        max_age_hours = entry.get("max_age_hours")
+        ran_at_raw = entry.get("ran_at")
+        if max_age_hours is not None and ran_at_raw:
+            try:
+                ran_at = datetime.fromisoformat(str(ran_at_raw))
+                if ran_at.tzinfo is None:
+                    ran_at = ran_at.replace(tzinfo=UTC)
+                age_hours = (current - ran_at).total_seconds() / 3600.0
+                if age_hours > float(max_age_hours):
+                    ok = False
+                    detail = "stale"
+            except ValueError:
+                ok = False
+                detail = "stale"
+        item: dict[str, Any] = {"name": name, "ok": ok, "critical": critical}
+        if detail is not None:
+            item["detail"] = detail
+        out.append(item)
+    for missing_name in _expected_critical_verdicts(contract):
+        if missing_name not in seen:
+            out.append({"name": missing_name, "ok": None, "critical": True, "detail": "missing"})
+    return out
+
+
 def _data_engine_health_extra() -> dict[str, Any]:
     git_sha, image_digest, pointers, verdicts = _data_engine_facts()
+    contract = load_environment_contract()
     return {
         "data_engine_git_sha": git_sha,
         "data_engine_image_digest": image_digest,
         "governed_pointers": pointers,
         "nightly_verdicts": verdicts,
+        "verdicts": _generic_verdicts(verdicts, contract),
     }
 
 

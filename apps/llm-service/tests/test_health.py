@@ -74,6 +74,9 @@ def test_health(monkeypatch: pytest.MonkeyPatch):
     payload = resp.json()
     assert payload.pop("governed_pointers") == "unknown"
     assert payload.pop("nightly_verdicts") == "unknown"
+    assert payload.pop("verdicts") == [
+        {"name": "nightly_verdicts", "ok": None, "critical": True, "detail": "unknown"}
+    ]
     checks = payload.pop("checks")
     assert set(checks) == {"database", "graph_store", "mcp", "object_storage"}
     for name in ("database", "graph_store", "mcp", "object_storage"):
@@ -322,6 +325,46 @@ def test_a_pending_verdict_is_reported_as_null_not_as_red(monkeypatch) -> None:
     ]
 
 
+def test_generic_verdicts_reports_critical_failures_for_sdk_health_response(monkeypatch) -> None:
+    """#454: `verdicts` matches `HealthVerdict` and fails `critical_failures()` on bad/unknown/stale/missing rows."""
+    from infra2_sdk.service import HealthResponse
+    from llm_service.config import settings
+    from truealpha_contracts.environment_contract import load_environment_contract
+
+    contract = load_environment_contract()
+    monkeypatch.setattr(settings, "environment", "staging")
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=UTC)
+
+    # unknown
+    unknown_verdicts = main._generic_verdicts("unknown", contract, now=now)
+    unknown_resp = HealthResponse.model_validate(
+        {"status": "healthy", "service": "s", "version": "v1", "git_sha": "abc", "checks": {}, "verdicts": unknown_verdicts, "reasons": []}
+    )
+    assert unknown_resp.critical_failures() == ("nightly_verdicts",)
+
+    # false, none, stale, missing (plus a failing non-critical fact that must not fail critical_failures)
+    fresh_ts = (now - timedelta(hours=1)).isoformat()
+    stale_ts = (now - timedelta(hours=96)).isoformat()
+    reported = [
+        {"check": "model_key_health", "ran_at": fresh_ts, "ok": False, "kind": "critical", "max_age_hours": 48.0},
+        {"check": "topt_baseline", "ran_at": fresh_ts, "ok": None, "kind": "critical", "max_age_hours": 48.0},
+        {"check": "output_invariants", "ran_at": stale_ts, "ok": True, "kind": "critical", "max_age_hours": 48.0},
+        {"check": "market_data_freshness", "ran_at": fresh_ts, "ok": True, "kind": "critical", "max_age_hours": 144.0},
+        {"check": "llm_semantic_audit", "ran_at": fresh_ts, "ok": False, "kind": "fact", "max_age_hours": 48.0},
+    ]
+    verdicts = main._generic_verdicts(reported, contract, now=now)
+    resp = HealthResponse.model_validate(
+        {"status": "healthy", "service": "s", "version": "v1", "git_sha": "abc", "checks": {}, "verdicts": verdicts, "reasons": []}
+    )
+    failures = set(resp.critical_failures())
+    assert {"model_key_health", "topt_baseline", "output_invariants", "job_run_health"} <= failures
+    assert "market_data_freshness" not in failures
+    assert "llm_semantic_audit" not in failures
+    by_name = {entry["name"]: entry for entry in verdicts}
+    assert by_name["output_invariants"]["detail"] == "stale"
+    assert by_name["job_run_health"]["detail"] == "missing"
+
+
 class _PointersOnly(_VerdictsOnly):
     """A connection whose only readable relations are the two the pointer read uses (#1062).
     Every other read fails the way a database that predates it does, and must not take this one
@@ -387,6 +430,7 @@ TOP_LEVEL_KEYS = {
     "data_engine_image_digest",
     "governed_pointers",
     "nightly_verdicts",
+    "verdicts",
 }
 
 

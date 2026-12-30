@@ -20,6 +20,17 @@ from llm_service.services.auth_service import (
     is_secure_cookie,
 )
 
+_SENSITIVE_ANALYTICS_KEYS = (
+    "amount",
+    "balance",
+    "account_number",
+    "acct",
+    "iban",
+    "card_number",
+    "ssn",
+    "phone",
+)
+
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
 
@@ -53,6 +64,7 @@ def login(payload: LoginRequest, request: Request, response: Response) -> LoginR
         "auth_login",
         {"principal_kind": principal.principal_kind},
         profile_id=principal.principal_id,
+        sensitive_keys=_SENSITIVE_ANALYTICS_KEYS,
     )
     return LoginResponse(
         ok=True,

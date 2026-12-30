@@ -1,4 +1,4 @@
-"""Fast code, manifest, and conformance checks executed by ``infra2_sdk.delivery run``."""
+"""Fast code, manifest, and conformance checks executed by ``Makefile`` and CI."""
 
 from __future__ import annotations
 
@@ -177,8 +177,52 @@ def run_no_trade_api(repo: Path) -> int:
     return 1
 
 
+def _check_runtime_hooks_manifest(repo: Path) -> bool:
+    """Validate runtime-hooks.manifest.json structure directly without deprecated SDK doctor."""
+    path = repo / "runtime-hooks.manifest.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"  FAIL  runtime-hooks.manifest.json: unreadable ({exc})", file=sys.stderr)
+        return False
+    if not isinstance(data, dict) or data.get("schema_version") != 3 or not isinstance(data.get("service"), str):
+        print("  FAIL  runtime-hooks.manifest.json: expected schema_version=3 and string service", file=sys.stderr)
+        return False
+    checks = data.get("checks")
+    if not isinstance(checks, list) or not checks:
+        print("  FAIL  runtime-hooks.manifest.json: checks must be a non-empty list", file=sys.stderr)
+        return False
+    seen_ids: set[str] = set()
+    for entry in checks:
+        if not isinstance(entry, dict):
+            print("  FAIL  runtime-hooks.manifest.json: each check must be an object", file=sys.stderr)
+            return False
+        check_id = entry.get("id")
+        argv = entry.get("argv")
+        cells = entry.get("cells")
+        timeout = entry.get("timeout_seconds")
+        if (
+            not isinstance(check_id, str)
+            or not check_id.strip()
+            or check_id in seen_ids
+            or not isinstance(argv, list)
+            or not argv
+            or not all(isinstance(part, str) and part for part in argv)
+            or not isinstance(cells, list)
+            or not all(isinstance(cell, str) and cell.strip() for cell in cells)
+            or isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or timeout <= 0
+        ):
+            print(f"  FAIL  runtime-hooks.manifest.json: invalid check entry {check_id!r}", file=sys.stderr)
+            return False
+        seen_ids.add(check_id)
+    print(f"  ok    runtime-hooks.manifest.json ({len(seen_ids)} checks)")
+    return True
+
+
 def run_env_manifests(repo: Path) -> int:
-    """Validate service env manifests, web manifest, and runtime-hooks schema via SDK doctor."""
+    """Validate service env manifests, web manifest, and runtime-hooks JSON."""
     ok = True
     ok &= _run(
         "env manifest: data-engine",
@@ -229,27 +273,18 @@ def run_env_manifests(repo: Path) -> int:
         ],
         cwd=repo,
     )
-    for label, manifest_rel in (
-        ("data-engine", "apps/data-engine/required-env.generated.json"),
-        ("llm-service", "apps/llm-service/required-env.generated.json"),
-        ("app-web", "apps/app-web/required-env.manifest.json"),
-    ):
-        ok &= _run(
-            f"delivery doctor: {label}",
-            [
-                sys.executable,
-                "-m",
-                "infra2_sdk.delivery",
-                "doctor",
-                "--cwd",
-                ".",
-                "--env-manifest",
-                manifest_rel,
-                "--hooks-manifest",
-                "runtime-hooks.manifest.json",
-            ],
-            cwd=repo,
-        )
+    ok &= _run(
+        "env manifest: app-web",
+        [
+            sys.executable,
+            "-m",
+            "infra2_sdk.config",
+            "check-manifest",
+            "apps/app-web/required-env.manifest.json",
+        ],
+        cwd=repo,
+    )
+    ok &= _check_runtime_hooks_manifest(repo)
     ok &= _check_web_process_env(repo)
     return 0 if ok else 1
 
