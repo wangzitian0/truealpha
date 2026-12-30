@@ -32,7 +32,7 @@ jobs:
       packages: write
       actions: read
     # Pin updated to v4.19.4 merge SHA at release cut (#609/#510).
-    uses: wangzitian0/infra2-sdk/.github/workflows/app-release-tag.yml@2ee13a1b43ad812ec28b1445ddd8830ad12f0639 # v4.17.1
+    uses: wangzitian0/infra2-sdk/.github/workflows/app-release-tag.yml@09121d5e8a1c27db7a9519512bb1dc6d543a5700 # v4.19.4
     with:
       images: '["ghcr.io/wangzitian0/truealpha-app-web","ghcr.io/wangzitian0/truealpha-llm-service","ghcr.io/wangzitian0/truealpha-data-engine"]'
       # CI publishes the image of a main commit as `<repository>:<sha7>`, with no prefix.
