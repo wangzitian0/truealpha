@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import dagster as dg
-from infra2_sdk.config import resolve_tier
 from truealpha_contracts.environment_contract import EnvironmentContract, load_environment_contract
 from truealpha_contracts.universes import lane_name
+from truealpha_runtime.config import resolve_environment_tier
 
 from data_engine.config import settings
 
@@ -17,7 +17,7 @@ def _resolve_known_environment(contract: EnvironmentContract, raw: str) -> str |
     if normalized in contract.environments:
         return normalized
     try:
-        tier = resolve_tier(raw).value
+        tier = resolve_environment_tier(raw).value
         if tier in contract.environments:
             return tier
     except ValueError:

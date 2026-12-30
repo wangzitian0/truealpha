@@ -43,7 +43,20 @@ def database_url_field() -> Any:
     )
 
 
+_PREVIEW_SLOT_RE = re.compile(
+    r"\A(?:canary|branch-[a-z0-9][a-z0-9._-]*|commit-[0-9a-f]{7,40}|tag-v[0-9]+-[0-9]+-[0-9]+)\Z"
+)
+
+
+def _is_preview_slot(environment: str) -> bool:
+    """Match infra2 preview slot names until infra2 sends ENVIRONMENT=preview (#514)."""
+    cleaned = environment.strip().lower().removeprefix("preview/")
+    return bool(_PREVIEW_SLOT_RE.match(cleaned))
+
+
 def resolve_environment_tier(environment: str, *, github_actions: bool = False) -> EnvironmentTier:
+    if isinstance(environment, str) and _is_preview_slot(environment):
+        return EnvironmentTier.PREVIEW
     try:
         return _resolve_tier(environment, github_actions=github_actions)
     except ValueError:

@@ -306,6 +306,8 @@ def _generic_verdicts(
         ok: bool | None = None if raw_ok is None else bool(raw_ok)
         detail: str | None = None
         max_age_hours = entry.get("max_age_hours")
+        if max_age_hours is None and spec is not None:
+            max_age_hours = spec.cadence_hours * 2
         ran_at_raw = entry.get("ran_at")
         if max_age_hours is not None and ran_at_raw:
             try:

@@ -8,8 +8,9 @@ from datetime import date, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from infra2_sdk.config import EnvironmentTier, resolve_tier
+from infra2_sdk.config import EnvironmentTier
 from truealpha_contracts.common import canonical_sha256
+from truealpha_runtime.config import resolve_environment_tier
 
 from data_engine.datahub.capture_core.source_registrations import TWELVE_DATA_ORIGIN
 
@@ -42,7 +43,7 @@ class DrillRefused(ValueError):
 
 def is_production(environment: str) -> bool:
     try:
-        return resolve_tier(environment) is EnvironmentTier.PRODUCTION
+        return resolve_environment_tier(environment) is EnvironmentTier.PRODUCTION
     except ValueError:
         return True
 

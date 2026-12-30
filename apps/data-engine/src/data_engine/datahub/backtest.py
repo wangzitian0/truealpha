@@ -37,7 +37,7 @@ from factors.backtest.statistics import evaluate_backtest_statistics
 from factors.composite.declarative_evaluator import evaluate_declarative_cutoff
 from factors.composite.strategy_evaluator import IssuerInput, evaluate_cutoff
 from factors.panel import IssuerClass
-from infra2_sdk.config import EnvironmentTier, resolve_tier
+from infra2_sdk.config import EnvironmentTier
 from truealpha_contracts.common import canonical_sha256
 from truealpha_contracts.strategy import (
     DeclarativePanelStrategyDefinition,
@@ -46,7 +46,7 @@ from truealpha_contracts.strategy import (
     QuarterlyCutoffSchedule,
     StrategyDefinition,
 )
-from truealpha_runtime.config import is_deployed_tier
+from truealpha_runtime.config import is_deployed_tier, resolve_environment_tier
 
 from data_engine.config import settings
 from data_engine.datahub._helpers import safe_fetchone
@@ -111,7 +111,7 @@ _NO_CODE_IDENTITY = ("", "unknown")
 def deployed_code_identity(environment: str, git_commit_sha: str) -> str:
     sha = (git_commit_sha or "").strip()
     try:
-        tier = resolve_tier(environment)
+        tier = resolve_environment_tier(environment)
     except ValueError:
         tier = EnvironmentTier.PRODUCTION
     if is_deployed_tier(tier) and sha.lower() in _NO_CODE_IDENTITY:
