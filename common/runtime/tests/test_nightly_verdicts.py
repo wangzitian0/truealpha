@@ -1275,3 +1275,40 @@ def test_check_governed_pointers_flag_enforces_strict_pointer_freshness(
             == 1
         )
         assert expected_err in capsys.readouterr().err
+
+
+def test_hook_runner_import_requires_only_stdlib_and_infra2_sdk() -> None:
+    """infra2's hook-venv installs only infra2-sdk (no pydantic_settings, psycopg, or boto3)."""
+    import sys
+
+    script = """
+import sys
+
+BLOCKED = frozenset({"pydantic_settings", "psycopg", "boto3"})
+
+class _Blocker:
+    def find_spec(self, fullname, path, target=None):
+        if fullname.split(".", 1)[0] in BLOCKED:
+            raise ModuleNotFoundError(f"blocked in hook-venv contract test: {fullname}", name=fullname)
+        return None
+
+sys.meta_path.insert(0, _Blocker())
+
+import truealpha_tools.data_engine_sha
+import truealpha_tools.nightly_verdicts as nv
+
+assert nv.resolve_environment_tier("production").value == "production"
+assert nv.resolve_environment_tier("branch-main").value == "preview"
+print("hook-venv import ok")
+"""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(REPO_ROOT / "common" / "runtime" / "src")
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+    assert "hook-venv import ok" in proc.stdout
