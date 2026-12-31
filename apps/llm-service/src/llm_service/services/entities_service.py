@@ -741,8 +741,10 @@ def _extract_observation_vintages(
     target_set = set(target_fields)
     out: list[ObservationVintageDto] = []
     for row in obs_rows:
-        scalars = row.get("scalar_fields") if isinstance(row.get("scalar_fields"), dict) else {}
-        vintage_map = row.get("vintage_json") if isinstance(row.get("vintage_json"), dict) else {}
+        raw_scalars = row.get("scalar_fields")
+        scalars: dict[str, Any] = raw_scalars if isinstance(raw_scalars, dict) else {}
+        raw_vintage = row.get("vintage_json")
+        vintage_map: dict[str, Any] = raw_vintage if isinstance(raw_vintage, dict) else {}
         obs_id = str(row.get("observation_id") or "")
         src_vid = str(row.get("source_vintage_id") or "")
         is_active = (obs_id in active_obs_ids) or (src_vid in active_vintage_ids)
@@ -758,7 +760,8 @@ def _extract_observation_vintages(
         if not matched_keys and target_set:
             continue
         for fkey in matched_keys:
-            f_meta = vintage_map.get(fkey) if isinstance(vintage_map.get(fkey), dict) else {}
+            raw_f_meta = vintage_map.get(fkey)
+            f_meta: dict[str, Any] = raw_f_meta if isinstance(raw_f_meta, dict) else {}
             acc = str(f_meta["accession"]) if f_meta.get("accession") else None
             quote = f_meta.get("evidence_ref") or f_meta.get("raw")
             quote_str = str(quote) if quote is not None and str(quote).strip() else None
