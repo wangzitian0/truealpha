@@ -56,19 +56,19 @@ export default function RootLayout({
     <html lang="en">
       <body className="flex min-h-dvh flex-col bg-background text-foreground antialiased">
         <header className="ios-material sticky top-0 z-50 border-b border-border/80 pt-[env(safe-area-inset-top,0px)]">
-          <div className="mx-auto flex h-14 max-w-7xl items-center gap-2.5 pl-[max(0.875rem,env(safe-area-inset-left,0px))] pr-[max(0.875rem,env(safe-area-inset-right,0px))] sm:h-16 sm:gap-3 sm:pl-6 sm:pr-6 lg:pl-8 lg:pr-8">
+          <div className="mx-auto flex h-12 max-w-7xl items-center gap-2 pl-[max(0.875rem,env(safe-area-inset-left,0px))] pr-[max(0.875rem,env(safe-area-inset-right,0px))] sm:h-14 sm:gap-3 sm:pl-6 sm:pr-6 lg:pl-8 lg:pr-8">
             <Link href="/research" className="flex shrink-0 items-center gap-2 rounded-xl py-1 pr-0.5 transition active:opacity-80 sm:gap-2.5 sm:pr-1">
-              <div className="flex h-7 w-7 items-center justify-center rounded-[9px] bg-gradient-to-tr from-blue-700 via-accent to-sky-400 text-sm font-bold text-white shadow-lg shadow-accent/25 sm:h-8 sm:w-8 sm:rounded-[10px] sm:text-base">
+              <div className="flex h-7 w-7 items-center justify-center rounded-[8px] bg-gradient-to-tr from-blue-700 via-accent to-sky-400 text-sm font-bold text-white shadow-lg shadow-accent/25 sm:h-8 sm:w-8 sm:rounded-[10px] sm:text-base">
                 α
               </div>
-              <span className="text-base font-semibold tracking-tight text-white sm:text-xl">
+              <span className="text-[15px] font-semibold tracking-tight text-white sm:text-lg">
                 TrueAlpha
               </span>
             </Link>
             <AppChrome />
           </div>
         </header>
-        <main className="mx-auto w-full max-w-7xl grow pb-[calc(5.75rem+env(safe-area-inset-bottom,0px))] pl-[max(0.875rem,env(safe-area-inset-left,0px))] pr-[max(0.875rem,env(safe-area-inset-right,0px))] pt-4 sm:pl-6 sm:pr-6 sm:pt-7 md:pb-10 lg:pl-8 lg:pr-8">
+        <main className="mx-auto w-full max-w-7xl grow pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] pl-[max(0.875rem,env(safe-area-inset-left,0px))] pr-[max(0.875rem,env(safe-area-inset-right,0px))] pt-2.5 sm:pl-6 sm:pr-6 sm:pt-5 md:pb-10 lg:pl-8 lg:pr-8">
           {children}
         </main>
         <BrowserTelemetry

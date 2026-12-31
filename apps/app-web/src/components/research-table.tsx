@@ -34,7 +34,7 @@ export function ResearchTable({
       className={`ta-table-shell ${className}`}
       data-mobile-view={mobileCards ? "cards" : "table"}
     >
-      {(filterPlaceholder || mobileCards) && (
+      {filterPlaceholder && (
         <TableQuickFilter
           placeholder={filterPlaceholder}
           enableViewToggle={mobileCards}

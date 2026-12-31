@@ -53,12 +53,12 @@ export function LibraryReportPreviewCard() {
   }
 
   return (
-    <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+    <div className="space-y-3 rounded-2xl border border-border/80 bg-card/95 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-white">Library Report Preview</h2>
-          <p className="text-xs text-gray-400">
-            Generate a deterministic theme report via <code className="text-accent">GET /api/v1/library/reports</code>.
+          <h2 className="text-sm font-semibold text-white">Theme Report Preview</h2>
+          <p className="text-xs text-muted-foreground">
+            Deterministic report generated from the governed head.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
