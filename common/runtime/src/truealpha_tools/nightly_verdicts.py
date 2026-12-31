@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from infra2_sdk.http import create_http_client
-from truealpha_runtime.config import resolve_environment_tier
+from truealpha_runtime.tier import resolve_environment_tier
 
 HttpGet = Callable[[str], tuple[int, str]]
 GitRun = Callable[..., subprocess.CompletedProcess[str]]

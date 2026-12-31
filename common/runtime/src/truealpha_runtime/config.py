@@ -5,25 +5,21 @@ import re
 from functools import cached_property
 from typing import Any
 
-from infra2_sdk.config import EnvironmentTier, RuntimeEnvKey
-from infra2_sdk.config import resolve_tier as _resolve_tier
+from infra2_sdk.config import RuntimeEnvKey
 from infra2_sdk.storage import S3, Postgres
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from truealpha_runtime.tier import (
+    DEPLOYED_TIERS,
+    EnvironmentTier,
+    is_deployed_tier,
+    resolve_environment_tier,
+)
+
 _S3_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
 
 DEFAULT_DATABASE_URL = "postgresql://postgres:postgres@localhost:55432/truealpha"
-DEPLOYED_TIERS = (
-    EnvironmentTier.PREVIEW,
-    EnvironmentTier.STAGING,
-    EnvironmentTier.PRODUCTION,
-)
-_DEPLOYED_TIERS = frozenset(DEPLOYED_TIERS)
-
-
-def is_deployed_tier(tier: EnvironmentTier) -> bool:
-    return tier in _DEPLOYED_TIERS
 
 
 def _schema_field(default: Any, group: str, **kw: Any) -> Any:
@@ -41,26 +37,6 @@ def database_url_field() -> Any:
         required_in=DEPLOYED_TIERS,
         validation_alias=RuntimeEnvKey.DATABASE_URL.value,
     )
-
-
-_PREVIEW_SLOT_RE = re.compile(
-    r"\A(?:canary|branch-[a-z0-9][a-z0-9._-]*|commit-[0-9a-f]{7,40}|tag-v[0-9]+-[0-9]+-[0-9]+)\Z"
-)
-
-
-def _is_preview_slot(environment: str) -> bool:
-    """Match infra2 preview slot names until infra2 sends ENVIRONMENT=preview (#514)."""
-    cleaned = environment.strip().lower().removeprefix("preview/")
-    return bool(_PREVIEW_SLOT_RE.match(cleaned))
-
-
-def resolve_environment_tier(environment: str, *, github_actions: bool = False) -> EnvironmentTier:
-    if isinstance(environment, str) and _is_preview_slot(environment):
-        return EnvironmentTier.PREVIEW
-    try:
-        return _resolve_tier(environment, github_actions=github_actions)
-    except ValueError:
-        raise ValueError(f"unknown ENVIRONMENT: {environment!r}") from None
 
 
 class CoreRuntimeSettings(BaseSettings):
