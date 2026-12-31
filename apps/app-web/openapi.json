@@ -266,6 +266,65 @@
             }
           },
           {
+            "name": "factor_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Factor Key"
+            }
+          },
+          {
+            "name": "sort_dir",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort Dir"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -649,6 +708,22 @@
                 }
               ],
               "title": "Cutoff"
+            }
+          },
+          {
+            "name": "node_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Node Key"
             }
           }
         ],
@@ -3227,6 +3302,27 @@
             },
             "type": "object",
             "title": "Display Map"
+          },
+          "peg_conventions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PegConventionCellDto"
+            },
+            "type": "object",
+            "title": "Peg Conventions"
+          },
+          "factor_forest": {
+            "items": {
+              "$ref": "#/components/schemas/FactorTreeDto"
+            },
+            "type": "array",
+            "title": "Factor Forest"
+          },
+          "factor_groups": {
+            "items": {
+              "$ref": "#/components/schemas/FactorCategoryGroupDto"
+            },
+            "type": "array",
+            "title": "Factor Groups"
           }
         },
         "type": "object",
@@ -3269,6 +3365,345 @@
           "label"
         ],
         "title": "EntityDisplayItem"
+      },
+      "FactorCatalogItemDto": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "short_label": {
+            "type": "string",
+            "title": "Short Label"
+          },
+          "category_id": {
+            "type": "string",
+            "title": "Category Id"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tags"
+          },
+          "node_kind": {
+            "type": "string",
+            "title": "Node Kind"
+          },
+          "value_kind": {
+            "type": "string",
+            "title": "Value Kind"
+          },
+          "default_sort": {
+            "type": "string",
+            "title": "Default Sort",
+            "default": "desc"
+          },
+          "rankable": {
+            "type": "boolean",
+            "title": "Rankable",
+            "default": true
+          },
+          "formula_op": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Formula Op"
+          },
+          "formula_display": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Formula Display"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "is_materialized": {
+            "type": "boolean",
+            "title": "Is Materialized",
+            "default": true
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "short_label",
+          "category_id",
+          "node_kind",
+          "value_kind"
+        ],
+        "title": "FactorCatalogItemDto"
+      },
+      "FactorCategoryGroupDto": {
+        "properties": {
+          "category_id": {
+            "type": "string",
+            "title": "Category Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "short_label": {
+            "type": "string",
+            "title": "Short Label"
+          },
+          "order": {
+            "type": "integer",
+            "title": "Order"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "factors": {
+            "items": {
+              "$ref": "#/components/schemas/FactorCatalogItemDto"
+            },
+            "type": "array",
+            "title": "Factors"
+          }
+        },
+        "type": "object",
+        "required": [
+          "category_id",
+          "label",
+          "short_label",
+          "order",
+          "description"
+        ],
+        "title": "FactorCategoryGroupDto"
+      },
+      "FactorForestNodeDto": {
+        "properties": {
+          "node_key": {
+            "type": "string",
+            "title": "Node Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "short_label": {
+            "type": "string",
+            "title": "Short Label"
+          },
+          "category_id": {
+            "type": "string",
+            "title": "Category Id"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tags"
+          },
+          "node_kind": {
+            "type": "string",
+            "title": "Node Kind"
+          },
+          "value_kind": {
+            "type": "string",
+            "title": "Value Kind"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "period": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "availability_status": {
+            "type": "string",
+            "title": "Availability Status",
+            "default": "unavailable"
+          },
+          "reason_codes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reason Codes"
+          },
+          "formula_op": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Formula Op"
+          },
+          "formula_display": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Formula Display"
+          },
+          "rankable": {
+            "type": "boolean",
+            "title": "Rankable",
+            "default": true
+          },
+          "history_periods_count": {
+            "type": "integer",
+            "title": "History Periods Count",
+            "default": 0
+          },
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/FactorForestNodeDto"
+            },
+            "type": "array",
+            "title": "Children"
+          }
+        },
+        "type": "object",
+        "required": [
+          "node_key",
+          "label",
+          "short_label",
+          "category_id",
+          "node_kind",
+          "value_kind"
+        ],
+        "title": "FactorForestNodeDto"
+      },
+      "FactorTreeDto": {
+        "properties": {
+          "tree_key": {
+            "type": "string",
+            "title": "Tree Key"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "subtitle": {
+            "type": "string",
+            "title": "Subtitle"
+          },
+          "category_id": {
+            "type": "string",
+            "title": "Category Id"
+          },
+          "applicable": {
+            "type": "boolean",
+            "title": "Applicable",
+            "default": true
+          },
+          "applicability_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applicability Note"
+          },
+          "node_count": {
+            "type": "integer",
+            "title": "Node Count",
+            "default": 0
+          },
+          "available_count": {
+            "type": "integer",
+            "title": "Available Count",
+            "default": 0
+          },
+          "roots": {
+            "items": {
+              "$ref": "#/components/schemas/FactorForestNodeDto"
+            },
+            "type": "array",
+            "title": "Roots"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tree_key",
+          "title",
+          "subtitle",
+          "category_id"
+        ],
+        "title": "FactorTreeDto"
       },
       "FundValuationDto": {
         "properties": {
@@ -4106,6 +4541,289 @@
         ],
         "title": "MacroSeriesDto"
       },
+      "ObservationVintageDto": {
+        "properties": {
+          "observation_id": {
+            "type": "string",
+            "title": "Observation Id"
+          },
+          "field_key": {
+            "type": "string",
+            "title": "Field Key"
+          },
+          "semantic_type": {
+            "type": "string",
+            "title": "Semantic Type"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "valid_period": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid Period"
+          },
+          "form": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Form"
+          },
+          "fiscal_year": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fiscal Year"
+          },
+          "fiscal_period": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fiscal Period"
+          },
+          "filing_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filing Date"
+          },
+          "accession": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accession"
+          },
+          "knowable_at": {
+            "type": "string",
+            "title": "Knowable At"
+          },
+          "recorded_at": {
+            "type": "string",
+            "title": "Recorded At"
+          },
+          "parser_version": {
+            "type": "string",
+            "title": "Parser Version"
+          },
+          "mapping_version": {
+            "type": "string",
+            "title": "Mapping Version"
+          },
+          "is_restatement": {
+            "type": "boolean",
+            "title": "Is Restatement",
+            "default": false
+          },
+          "supersedes_observation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supersedes Observation Id"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "freshness_state": {
+            "type": "string",
+            "title": "Freshness State",
+            "default": "unknown"
+          },
+          "is_active_in_served_head": {
+            "type": "boolean",
+            "title": "Is Active In Served Head",
+            "default": false
+          },
+          "source_vintage_id": {
+            "type": "string",
+            "title": "Source Vintage Id"
+          },
+          "raw_fetch_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Fetch Id"
+          },
+          "raw_object_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Object Id"
+          },
+          "raw_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Source"
+          },
+          "raw_source_record_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Source Record Id"
+          },
+          "raw_payload_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Payload Sha256"
+          },
+          "raw_content_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Content Type"
+          },
+          "raw_byte_length": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Byte Length"
+          },
+          "raw_fetched_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Fetched At"
+          },
+          "evidence_quote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Quote"
+          },
+          "external_filing_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Filing Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "observation_id",
+          "field_key",
+          "semantic_type",
+          "knowable_at",
+          "recorded_at",
+          "parser_version",
+          "mapping_version",
+          "source_vintage_id"
+        ],
+        "title": "ObservationVintageDto"
+      },
       "OpsDataEngineBuildDto": {
         "properties": {
           "git_sha": {
@@ -4411,6 +5129,53 @@
         ],
         "title": "PanelCoverageResponse"
       },
+      "PegConventionCellDto": {
+        "properties": {
+          "convention": {
+            "type": "string",
+            "title": "Convention"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "peg": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peg"
+          },
+          "peg_rank": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peg Rank"
+          },
+          "reason_codes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reason Codes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "convention",
+          "label"
+        ],
+        "title": "PegConventionCellDto"
+      },
       "PrincipalKind": {
         "type": "string",
         "enum": [
@@ -4535,6 +5300,41 @@
             "title": "Convention",
             "default": "historical_cagr"
           },
+          "factor_key": {
+            "type": "string",
+            "title": "Factor Key",
+            "default": "strategy_rank"
+          },
+          "factor_label": {
+            "type": "string",
+            "title": "Factor Label",
+            "default": "Strategy Rank (Valuation Gap)"
+          },
+          "factor_value_kind": {
+            "type": "string",
+            "title": "Factor Value Kind",
+            "default": "count"
+          },
+          "sort_dir": {
+            "type": "string",
+            "title": "Sort Dir",
+            "default": "asc"
+          },
+          "query": {
+            "type": "string",
+            "title": "Query",
+            "default": ""
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit",
+            "default": 1000
+          },
           "total": {
             "type": "integer",
             "title": "Total",
@@ -4553,6 +5353,13 @@
             },
             "type": "object",
             "title": "Display Map"
+          },
+          "factor_catalog": {
+            "items": {
+              "$ref": "#/components/schemas/FactorCategoryGroupDto"
+            },
+            "type": "array",
+            "title": "Factor Catalog"
           }
         },
         "type": "object",
@@ -4999,6 +5806,23 @@
             },
             "type": "object",
             "title": "Panel Inputs"
+          },
+          "active_factor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WidePanelCellDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "peg_by_convention": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PegConventionCellDto"
+            },
+            "type": "object",
+            "title": "Peg By Convention"
           },
           "provenance": {
             "$ref": "#/components/schemas/DecisionProvenanceDto"
@@ -5602,6 +6426,55 @@
             },
             "type": "array",
             "title": "Node Values"
+          },
+          "selected_node_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Node Key"
+          },
+          "selected_node_meta": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FactorCatalogItemDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "consumed_leaf_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Consumed Leaf Keys"
+          },
+          "available_nodes": {
+            "items": {
+              "$ref": "#/components/schemas/FactorCatalogItemDto"
+            },
+            "type": "array",
+            "title": "Available Nodes"
+          },
+          "node_period_history": {
+            "items": {
+              "$ref": "#/components/schemas/TraceNodeValueDto"
+            },
+            "type": "array",
+            "title": "Node Period History"
+          },
+          "observation_vintages": {
+            "items": {
+              "$ref": "#/components/schemas/ObservationVintageDto"
+            },
+            "type": "array",
+            "title": "Observation Vintages"
           }
         },
         "type": "object",

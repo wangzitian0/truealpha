@@ -44,9 +44,10 @@ def themes(
 def trace(
     issuer_id: str = Query(..., min_length=1),
     cutoff: str | None = Query(default=None),
+    node_key: str | None = Query(default=None),
     context: AccessContext = Depends(require_access_context),
 ) -> TraceResponse:
-    return get_trace(context, issuer_id=issuer_id, cutoff=cutoff)
+    return get_trace(context, issuer_id=issuer_id, cutoff=cutoff, node_key=node_key)
 
 
 @router.get(

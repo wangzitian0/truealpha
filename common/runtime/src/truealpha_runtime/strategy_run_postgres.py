@@ -223,47 +223,115 @@ def _decisions_sql(convention: str) -> str:
     )
 
 
-def read_strategy_provenance(cursor: Any, strategy_run_id: str) -> dict[str, dict[str, Any]]:
+def read_strategy_universe_map(cursor: Any, strategy_run_id: str) -> dict[str, str]:
+    """Return `{issuer_id: universe_id}` for `strategy_run_id` without scanning JSONB lineage."""
     cursor.execute(
         """
-        select coalesce(ei.legacy_id, d.issuer_id) as issuer_id,
-               to_char(t.operating_period_end, 'YYYY-MM-DD') as operating_period_end,
-               to_char(t.revenue_period_end, 'YYYY-MM-DD') as revenue_period_end,
-               to_char(t.shares_period_end, 'YYYY-MM-DD') as shares_period_end,
-               t.universe_id, t.universe_version, t.universe_sha256,
-               t.gppe_definition_sha256,
-               sr.definition_content_sha256 as tier_definition_sha256
-        from mart.strategy_decisions d
-        join mart.strategy_runs sr on sr.strategy_run_id = d.strategy_run_id
-        left join mart.strategy_run_capture scope on scope.strategy_run_id = d.strategy_run_id
-        left join mart.capture_issuer_lineage t
-          on t.run_id = scope.capture_run_id and t.issuer_id = d.issuer_id and t.cutoff = d.cutoff_at
-        left join mart.entity_identity ei on ei.entity_id::text = d.issuer_id
-        where d.strategy_run_id = %s
+        select coalesce(ei.legacy_id, m.issuer_id) as issuer_id,
+               m.universe_id
+        from mart.strategy_run_capture scope
+        join mart.capture_snapshot_universe_members m on m.run_id = scope.capture_run_id
+        left join mart.entity_identity ei on ei.entity_id::text = m.issuer_id
+        where scope.strategy_run_id = %s
         """,
         (strategy_run_id,),
     )
+    return {
+        str(r["issuer_id"]): str(r["universe_id"])
+        for r in cursor.fetchall()
+        if r.get("issuer_id") and r.get("universe_id")
+    }
+
+
+def read_strategy_provenance(
+    cursor: Any,
+    strategy_run_id: str,
+    issuer_ids: list[str] | tuple[str, ...] | None = None,
+) -> dict[str, dict[str, Any]]:
+    if issuer_ids is not None and not issuer_ids:
+        return {}
+    if issuer_ids is None:
+        cursor.execute(
+            """
+            select coalesce(ei.legacy_id, d.issuer_id) as issuer_id,
+                   to_char(t.operating_period_end, 'YYYY-MM-DD') as operating_period_end,
+                   to_char(t.revenue_period_end, 'YYYY-MM-DD') as revenue_period_end,
+                   to_char(t.shares_period_end, 'YYYY-MM-DD') as shares_period_end,
+                   t.universe_id, t.universe_version, t.universe_sha256,
+                   t.gppe_definition_sha256,
+                   sr.definition_content_sha256 as tier_definition_sha256
+            from mart.strategy_decisions d
+            join mart.strategy_runs sr on sr.strategy_run_id = d.strategy_run_id
+            left join mart.strategy_run_capture scope on scope.strategy_run_id = d.strategy_run_id
+            left join mart.capture_issuer_lineage t
+              on t.run_id = scope.capture_run_id and t.issuer_id = d.issuer_id and t.cutoff = d.cutoff_at
+            left join mart.entity_identity ei on ei.entity_id::text = d.issuer_id
+            where d.strategy_run_id = %s
+            """,
+            (strategy_run_id,),
+        )
+    else:
+        ids = list(issuer_ids)
+        cursor.execute(
+            """
+            with scoped_decisions as materialized (
+                select d.strategy_run_id,
+                       d.issuer_id as raw_issuer_id,
+                       coalesce(ei.legacy_id, d.issuer_id) as public_issuer_id,
+                       d.cutoff_at,
+                       scope.capture_run_id
+                from mart.strategy_decisions d
+                left join mart.strategy_run_capture scope on scope.strategy_run_id = d.strategy_run_id
+                left join mart.entity_identity ei on ei.entity_id::text = d.issuer_id
+                where d.strategy_run_id = %s
+                  and (d.issuer_id = any(%s::text[]) or coalesce(ei.legacy_id, d.issuer_id) = any(%s::text[]))
+            )
+            select sd.public_issuer_id as issuer_id,
+                   to_char(t.operating_period_end, 'YYYY-MM-DD') as operating_period_end,
+                   to_char(t.revenue_period_end, 'YYYY-MM-DD') as revenue_period_end,
+                   to_char(t.shares_period_end, 'YYYY-MM-DD') as shares_period_end,
+                   t.universe_id, t.universe_version, t.universe_sha256,
+                   t.gppe_definition_sha256,
+                   sr.definition_content_sha256 as tier_definition_sha256
+            from scoped_decisions sd
+            join mart.strategy_runs sr on sr.strategy_run_id = sd.strategy_run_id
+            left join mart.capture_issuer_lineage t
+              on t.run_id = sd.capture_run_id and t.issuer_id = sd.raw_issuer_id and t.cutoff = sd.cutoff_at
+            """,
+            (strategy_run_id, ids, ids),
+        )
     return {str(r["issuer_id"]): dict(r) for r in cursor.fetchall() if r.get("issuer_id")}
 
 
 def read_trace_lineage(
-    cursor: Any, strategy_run_id: str, issuer_id: str, cutoff_at: str
+    cursor: Any,
+    strategy_run_id: str,
+    issuer_id: str,
+    cutoff_at: str,
+    candidates: list[str] | tuple[str, ...] | None = None,
 ) -> tuple[str | None, str | None, Any]:
+    lookup = list(dict.fromkeys([*(candidates or ()), issuer_id]))
     cursor.execute(
         """
+        with target_decision as materialized (
+            select scope.capture_run_id, d.issuer_id, d.cutoff_at
+            from mart.strategy_decisions d
+            join mart.strategy_run_capture scope on scope.strategy_run_id = d.strategy_run_id
+            left join mart.entity_identity ei on ei.entity_id::text = d.issuer_id
+            where d.strategy_run_id = %s
+              and (d.issuer_id = any(%s::text[]) or coalesce(ei.legacy_id, d.issuer_id) = any(%s::text[]))
+              and d.cutoff_at = %s::timestamptz
+            order by d.issuer_id
+            limit 1
+        )
         select m.result_id, m.listing_id, m.lineage
-        from mart.strategy_decisions d
-        join mart.strategy_run_capture scope on scope.strategy_run_id = d.strategy_run_id
+        from target_decision td
         join mart.capture_issuer_lineage m
-          on m.run_id = scope.capture_run_id and m.issuer_id = d.issuer_id and m.cutoff = d.cutoff_at
-        left join mart.entity_identity ei on ei.entity_id::text = d.issuer_id
-        where d.strategy_run_id = %s
-          and (d.issuer_id = %s or coalesce(ei.legacy_id, d.issuer_id) = %s)
-          and d.cutoff_at = %s::timestamptz
+          on m.run_id = td.capture_run_id and m.issuer_id = td.issuer_id and m.cutoff = td.cutoff_at
         order by m.result_id
         limit 1
         """,
-        (strategy_run_id, issuer_id, issuer_id, cutoff_at),
+        (strategy_run_id, lookup, lookup, cutoff_at),
     )
     row = cursor.fetchone()
     if row is None:

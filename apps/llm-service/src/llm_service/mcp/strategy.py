@@ -29,6 +29,10 @@ class StrategyRankingsToolRequest(_ToolModel):
     universe: str | None = "all"
     cutoff: str | None = None
     convention: str | None = None
+    factor_key: str | None = None
+    sort_dir: str | None = None
+    q: str | None = None
+    offset: int = Field(default=0, ge=0)
     limit: int = Field(default=1000, ge=1, le=1000)
 
 
@@ -65,6 +69,10 @@ def register_strategy_tools(server: FastMCP) -> None:
             universe=req.universe,
             cutoff=req.cutoff,
             convention=req.convention,
+            factor_key=req.factor_key,
+            sort_dir=req.sort_dir,
+            q=req.q,
+            offset=req.offset,
             limit=req.limit,
         )
 

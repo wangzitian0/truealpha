@@ -1,15 +1,17 @@
 import Link from "next/link";
 import { api } from "@/client/api";
 import { decodeRouteParam, formatCell, formatNumberMagnitude, formatPercentFromFraction, formatRatio, formatSignedRatio, formatTierLabel, formatUsdMagnitude, signColor } from "@/client/format";
-import { PEG_CONVENTION_LABELS, PEG_GROWTH_CONVENTIONS, type PegGrowthConvention, valuationBasisLabel } from "@/client/strategy";
+import { type PegGrowthConvention, valuationBasisLabel } from "@/client/strategy";
 import { CardExportButton } from "@/components/card-export-button";
 import { EntityBackButton } from "@/components/entity-back-button";
+import { EntityFactorForest } from "@/components/entity-factor-forest";
 import { EntityFundamentalsList } from "@/components/entity-fundamentals-list";
+import { EntityHeroScorecard } from "@/components/entity-hero-scorecard";
 import { StatBox } from "@/components/entity-stat-card";
 import { HeadFreshnessBadge } from "@/components/head-freshness-badge";
-import { IconChevronDown, IconChevronRight } from "@/components/icons";
+import { IconChevronRight } from "@/components/icons";
 import { InPageTabs, type InPageTabItem } from "@/components/in-page-tabs";
-import { confidenceDotClass, formatSignedPercent, gapPillClass, shortPegConvention, splitIssuerLabel } from "@/components/label-utils";
+import { confidenceDotClass, formatSignedPercent, gapPillClass, splitIssuerLabel } from "@/components/label-utils";
 import { AvailabilityBadge, ConfidenceBadge, ReadStateNotice, ReasonCodesPills } from "@/components/read-state";
 import { ResearchTable } from "@/components/research-table";
 import { TraceInputsTable } from "@/components/trace-inputs-table";
@@ -41,6 +43,8 @@ export default async function EntityDetailPage({
   const { ticker, company } = splitIssuerLabel(detail?.label ?? issuerId);
   const themeRows = detail?.themes ?? [];
   const nodeValues = detail?.node_values ?? [];
+  const factorForest = detail?.factor_forest ?? [];
+  const factorGroups = detail?.factor_groups ?? [];
   const analysts = analystRatings?.analysts ?? [];
   const partners = supplyExposure?.partners ?? [];
   const scenarios = supplyExposure?.scenario_exposures ?? [];
@@ -51,26 +55,36 @@ export default async function EntityDetailPage({
     ? `/research/trace?issuer_id=${encodeURIComponent(detail?.issuer_id ?? issuerId)}&cutoff=${encodeURIComponent(latest.cutoff_at)}`
     : `/research/trace?issuer_id=${encodeURIComponent(detail?.issuer_id ?? issuerId)}`;
 
+  const forestCount = factorForest.reduce((acc, t) => acc + (t.node_count ?? 0), 0);
   const tabs: InPageTabItem[] = [];
   if (detail) {
     tabs.push({
       id: "valuation",
-      label: "Valuation",
-      count: rows.length || undefined,
+      label: "Factor Forest",
+      count: forestCount || nodeValues.length || rows.length || undefined,
       content: (
         <div className="space-y-4">
-          {nodeValues.length > 0 && (
-            <div className="space-y-2">
-              <div className="flex items-baseline justify-between gap-2 px-0.5">
-                <h2 className="text-sm font-semibold text-white">Key Fundamentals</h2>
-                <span className="text-[11px] text-muted-foreground">Tap any row for evidence</span>
+          {factorForest.length > 0 ? (
+            <EntityFactorForest
+              issuerId={detail.issuer_id ?? issuerId}
+              cutoffAt={latest?.cutoff_at ?? detail.cutoff_at}
+              trees={factorForest}
+              groups={factorGroups}
+            />
+          ) : (
+            nodeValues.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-baseline justify-between gap-2 px-0.5">
+                  <h2 className="text-sm font-semibold text-white">Key Fundamentals</h2>
+                  <span className="text-[11px] text-muted-foreground">Tap any row for evidence</span>
+                </div>
+                <EntityFundamentalsList
+                  issuerId={detail.issuer_id ?? issuerId}
+                  cutoffAt={latest?.cutoff_at ?? detail.cutoff_at}
+                  nodeValues={nodeValues}
+                />
               </div>
-              <EntityFundamentalsList
-                issuerId={detail.issuer_id ?? issuerId}
-                cutoffAt={latest?.cutoff_at ?? detail.cutoff_at}
-                nodeValues={nodeValues}
-              />
-            </div>
+            )
           )}
 
           {rows.length > 0 && (
@@ -393,28 +407,13 @@ export default async function EntityDetailPage({
       <div className="flex items-center justify-between gap-2">
         <EntityBackButton />
         <div className="flex items-center gap-1.5">
-          <details className="relative">
-            <summary className="inline-flex min-h-[36px] cursor-pointer list-none items-center gap-1 rounded-full border border-border bg-card-elevated/90 px-2.5 py-1 text-[11px] font-medium text-gray-200 select-none sm:min-h-0">
-              <span className="text-muted-foreground">PEG:</span>
-              <span className="font-semibold text-white">{shortPegConvention(convention)}</span>
-              <IconChevronDown className="h-3 w-3 text-muted-foreground" />
-            </summary>
-            <div className="absolute right-0 z-30 mt-1.5 w-44 rounded-xl border border-border bg-[#151a2b]/98 p-1 shadow-xl shadow-black/70 backdrop-blur-xl">
-              {PEG_GROWTH_CONVENTIONS.map((c) => (
-                <Link
-                  key={c}
-                  href={`/research/entities/${encodeURIComponent(issuerId)}?convention=${c}`}
-                  className={
-                    c === convention
-                      ? "block rounded-lg bg-accent/20 px-3 py-2 text-xs font-semibold text-white"
-                      : "block rounded-lg px-3 py-2 text-xs font-medium text-gray-300 hover:bg-card-elevated"
-                  }
-                >
-                  {PEG_CONVENTION_LABELS[c]}
-                </Link>
-              ))}
-            </div>
-          </details>
+          <Link
+            href={traceHref}
+            prefetch={false}
+            className="inline-flex min-h-[34px] items-center rounded-full border border-border bg-card-elevated/90 px-3 py-1 text-[11px] font-medium text-gray-200 transition hover:border-accent hover:text-white sm:min-h-[28px]"
+          >
+            Vintages &amp; Raw →
+          </Link>
           <CardExportButton
             issuerId={detail?.issuer_id ?? issuerId}
             cutoff={latest?.cutoff_at}
@@ -479,33 +478,19 @@ export default async function EntityDetailPage({
             </div>
           </div>
 
-          {/* 2×2 Hero Valuation Scorecard (Screen 1) */}
-          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-            <StatBox
-              label={`Gap (${basisLabel})${latest?.rank != null ? ` · #${latest.rank}` : ""}`}
-              value={formatSignedPercent(latest?.valuation_gap)}
-            />
-            <StatBox
-              label={`Current → Target ${basisLabel}`}
-              value={`${formatCell(formatRatio(latest?.current_multiple))}x → ${formatCell(formatRatio(latest?.target_multiple))}x`}
-            />
-            <StatBox
-              label="Labor Efficiency"
-              value={formatCell(formatUsdMagnitude(latest?.capital_adjusted_labor_efficiency))}
-            />
-            <StatBox
-              label={`PEG (${shortPegConvention(convention)})`}
-              value={
-                latest?.peg != null
-                  ? formatCell(formatRatio(latest.peg))
-                  : (latest?.peg_reason_codes?.length ?? 0) > 0
-                    ? latest!.peg_reason_codes!.join(", ")
-                    : convention === "historical_cagr"
-                      ? formatCell(null)
-                      : "unsourced"
-              }
-            />
-          </div>
+          {/* 2×2 Hero Valuation Scorecard with 0ms client-side PEG convention switcher */}
+          <EntityHeroScorecard
+            initialConvention={convention}
+            basisLabel={basisLabel}
+            rank={latest?.rank}
+            valuationGap={latest?.valuation_gap}
+            currentMultiple={latest?.current_multiple}
+            targetMultiple={latest?.target_multiple}
+            laborEfficiency={latest?.capital_adjusted_labor_efficiency}
+            fallbackPeg={latest?.peg}
+            fallbackPegReasons={latest?.peg_reason_codes}
+            pegConventions={detail.peg_conventions}
+          />
 
           {/* 4 Instant In-Page Segmented Tabs */}
           <InPageTabs tabs={tabs} defaultTab="valuation" ariaLabel="Entity detail sections" />

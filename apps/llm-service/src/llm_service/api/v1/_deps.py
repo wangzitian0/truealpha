@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import Iterator
 
 from fastapi import Depends, HTTPException, Request, Security, status
 from fastapi.security import APIKeyCookie, HTTPAuthorizationCredentials, HTTPBearer
@@ -21,11 +21,11 @@ def _has_authorization_header(request: Request) -> bool:
     return any(name.lower() == b"authorization" for name, _ in request.scope.get("headers", ()))
 
 
-async def get_optional_principal(
+def get_optional_principal(
     request: Request,
     _bearer_cred: HTTPAuthorizationCredentials | None = Security(_bearer_scheme),
     _cookie_token: str | None = Security(_session_cookie),
-) -> AsyncIterator[PrincipalRecord | None]:
+) -> Iterator[PrincipalRecord | None]:
     if _has_authorization_header(request):
         bearer = presented_bearer(request.scope)
         principal = None if bearer is None else auth_service.resolve_principal_from_token(None, bearer_token=bearer)

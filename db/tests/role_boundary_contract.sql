@@ -184,6 +184,20 @@ begin
     set local role mart_readonly;
     select count(*) into row_count from mart.universe_constituents;
     reset role;
+
+    if exists (
+        select 1 from pg_attribute
+        where attrelid = 'mart.issuer_observation_vintages'::regclass
+          and attname = 'object_uri'
+          and not attisdropped
+    ) then
+        raise exception 'mart.issuer_observation_vintages must not expose raw.fetches.object_uri';
+    end if;
+
+    set local role mart_readonly;
+    select count(*) into row_count from mart.capture_snapshot_universe_members;
+    select count(*) into row_count from mart.issuer_observation_vintages;
+    reset role;
 end;
 $$;
 

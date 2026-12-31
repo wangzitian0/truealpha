@@ -15,6 +15,12 @@ export type StrategyDecisionItem = Schemas["StrategyDecisionItemDto"];
 export type WidePanelCell = Schemas["WidePanelCellDto"];
 export type EntityDisplayItem = Schemas["EntityDisplayItem"];
 export type RankingsResponse = Schemas["RankingsResponse"];
+export type FactorCatalogItem = Schemas["FactorCatalogItemDto"];
+export type FactorCategoryGroup = Schemas["FactorCategoryGroupDto"];
+export type FactorForestNode = Schemas["FactorForestNodeDto"];
+export type FactorTree = Schemas["FactorTreeDto"];
+export type PegConventionCell = Schemas["PegConventionCellDto"];
+export type ObservationVintage = Schemas["ObservationVintageDto"];
 export type TraceResponse = Schemas["TraceResponse"];
 export type EntityDetailResponse = Schemas["EntityDetailResponse"];
 export type SupplyChainExposure = Schemas["SupplyChainExposure"];
@@ -120,7 +126,20 @@ export const api = {
   getPanelCoverage: (params?: { strategy_id?: string; universe?: string; cutoff?: string; node_key?: string; issuer_id?: string; limit?: number }, opts?: RequestOpts) =>
     apiRequest<PanelCoverageResponse>(`${apiRoute("/api/v1/panel/coverage")}${qs(params ?? {})}`, opts),
   getPanelMacro: (opts?: RequestOpts) => apiRequest<MacroPanelResponse>(apiRoute("/api/v1/panel/macro"), opts),
-  getRankings: (params?: { strategy_id?: string; universe?: string; cutoff?: string; convention?: string; limit?: number }, opts?: RequestOpts) =>
+  getRankings: (
+    params?: {
+      strategy_id?: string;
+      universe?: string;
+      cutoff?: string;
+      convention?: string;
+      factor_key?: string;
+      sort_dir?: string;
+      q?: string;
+      offset?: number;
+      limit?: number;
+    },
+    opts?: RequestOpts,
+  ) =>
     apiRequest<RankingsResponse>(`${apiRoute("/api/v1/strategy/rankings")}${qs(params ?? {})}`, opts),
   listBacktests: (params: number | { limit?: number; strategy_key?: string } = 20, opts?: RequestOpts) => {
     const query = typeof params === "number" ? { limit: params } : params;
@@ -132,7 +151,7 @@ export const api = {
     apiRequest<BacktestDetailResponse>(apiRoute("/api/v1/strategy/backtests/{run_id}", { run_id: runId }), opts),
   getFunds: (opts?: RequestOpts) => apiRequest<FundValuationsResponse>(apiRoute("/api/v1/entities/holdings"), opts),
   getThemes: (opts?: RequestOpts) => apiRequest<ThemesResponse>(apiRoute("/api/v1/entities/themes"), opts),
-  getTrace: (params: { issuer_id: string; cutoff?: string }, opts?: RequestOpts) =>
+  getTrace: (params: { issuer_id: string; cutoff?: string; node_key?: string }, opts?: RequestOpts) =>
     apiRequest<TraceResponse>(`${apiRoute("/api/v1/entities/trace")}${qs(params)}`, opts),
   getEntity: (issuerId: string, opts?: RequestOpts, convention?: string) =>
     apiRequest<EntityDetailResponse>(`${apiRoute("/api/v1/entities/{issuer_id}", { issuer_id: issuerId })}${qs({ convention })}`, opts),
