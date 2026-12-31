@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 
 from fastapi import Depends, HTTPException, Request, Security, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import APIKeyCookie, HTTPAuthorizationCredentials, HTTPBearer
 from infra2_sdk.telemetry import bind_log_context
 from truealpha_runtime.access import AccessContext, PrincipalKind
@@ -21,17 +22,21 @@ def _has_authorization_header(request: Request) -> bool:
     return any(name.lower() == b"authorization" for name, _ in request.scope.get("headers", ()))
 
 
-def get_optional_principal(
+async def get_optional_principal(
     request: Request,
     _bearer_cred: HTTPAuthorizationCredentials | None = Security(_bearer_scheme),
     _cookie_token: str | None = Security(_session_cookie),
-) -> Iterator[PrincipalRecord | None]:
+) -> AsyncIterator[PrincipalRecord | None]:
     if _has_authorization_header(request):
         bearer = presented_bearer(request.scope)
-        principal = None if bearer is None else auth_service.resolve_principal_from_token(None, bearer_token=bearer)
+        principal = (
+            None
+            if bearer is None
+            else await run_in_threadpool(auth_service.resolve_principal_from_token, None, bearer_token=bearer)
+        )
     else:
         token = request.cookies.get(SESSION_COOKIE_NAME)
-        principal = auth_service.resolve_principal_from_token(token, bearer_token=None)
+        principal = await run_in_threadpool(auth_service.resolve_principal_from_token, token, bearer_token=None)
     if principal is None:
         yield None
         return
