@@ -3,8 +3,8 @@ import { api } from "@/client/api";
 import { CreateDocumentForm, DeleteDocumentButton } from "@/components/document-actions";
 import { LibraryCardsSection } from "@/components/library-cards-section";
 import { LibraryReportPreviewCard } from "@/components/library-report-preview-card";
-import { loadAuthed } from "../../_load";
 import { ReadStateNotice } from "@/components/read-state";
+import { loadAuthed } from "../../_load";
 
 export const dynamic = "force-dynamic";
 
@@ -35,14 +35,14 @@ export default async function LibraryPage({
   return (
     <section aria-labelledby="library-heading" className="space-y-6">
       <div>
-        <h1 id="library-heading" className="text-2xl font-bold tracking-tight">Research Library</h1>
-        <p className="mt-1 text-sm text-gray-400">
-          Governed Xiaohongshu HTML cards via <code className="text-accent">/api/v1/library/cards</code> and owner-isolated notes via <code className="text-accent">/api/v1/library/documents</code>.
+        <h1 id="library-heading" className="text-2xl font-bold tracking-tight text-white sm:text-3xl">Research Library</h1>
+        <p className="mt-1.5 text-sm text-muted-foreground">
+          Governed Xiaohongshu HTML cards via <code className="text-accent-hover">/api/v1/library/cards</code> and owner-isolated notes via <code className="text-accent-hover">/api/v1/library/documents</code>.
         </p>
       </div>
 
       <div className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
+        <div className="ios-segmented max-w-full overflow-x-auto no-scrollbar text-xs" role="group" aria-label="Card kind filter">
           {CARD_KINDS.map((kind) => {
             const active = (sp.card_kind ?? "") === kind;
             const href = kind ? `/research/library?card_kind=${encodeURIComponent(kind)}` : "/research/library";
@@ -50,9 +50,11 @@ export default async function LibraryPage({
               <Link
                 key={kind || "all"}
                 href={href}
-                className={`rounded-lg border px-2.5 py-1 ${
-                  active ? "border-accent bg-accent/15 text-accent" : "border-border text-gray-300 hover:border-accent"
-                }`}
+                className={
+                  active
+                    ? "whitespace-nowrap rounded-lg bg-accent/20 px-3 py-1.5 font-semibold text-white ring-1 ring-inset ring-accent/50"
+                    : "whitespace-nowrap rounded-lg px-3 py-1.5 font-medium text-muted-foreground hover:bg-card-elevated hover:text-white"
+                }
               >
                 {kind || "All cards"}
               </Link>
@@ -69,7 +71,7 @@ export default async function LibraryPage({
                   ...(cardKind ? { card_kind: cardKind } : {}),
                   offset: String(Math.max(0, cardOffset - cardLimit)),
                 }).toString()}`}
-                className="rounded-lg border border-border px-3 py-1.5 text-gray-300 hover:border-accent"
+                className="inline-flex min-h-[40px] items-center rounded-xl border border-border bg-card px-3.5 py-2 font-medium text-gray-200 hover:border-accent sm:min-h-0"
               >
                 ← Previous cards
               </Link>
@@ -82,7 +84,7 @@ export default async function LibraryPage({
                   ...(cardKind ? { card_kind: cardKind } : {}),
                   offset: String(cardOffset + cardLimit),
                 }).toString()}`}
-                className="rounded-lg border border-border px-3 py-1.5 text-accent hover:border-accent"
+                className="inline-flex min-h-[40px] items-center rounded-xl border border-border bg-card px-3.5 py-2 font-medium text-accent-hover hover:border-accent sm:min-h-0"
               >
                 Next cards →
               </Link>
@@ -100,15 +102,15 @@ export default async function LibraryPage({
         {docs.length === 0 && !error ? (
           <ReadStateNotice state={{ kind: "empty" }} overrides={{ empty: "No documents saved yet." }} />
         ) : (
-          <ul className="divide-y divide-border rounded-xl border border-border bg-card">
+          <ul className="divide-y divide-border/70 rounded-2xl border border-border/80 bg-card/90">
             {docs.map((doc) => (
-              <li key={doc.document_id} className="flex items-center justify-between px-4 py-3 text-sm">
-                <div>
-                  <Link href={`/research/library/${encodeURIComponent(doc.document_id)}`} className="inline-flex items-center gap-2 text-accent hover:underline">
+              <li key={doc.document_id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 text-sm">
+                <div className="min-w-0">
+                  <Link href={`/research/library/${encodeURIComponent(doc.document_id)}`} className="inline-flex flex-wrap items-center gap-2 font-medium text-accent-hover hover:underline">
                     <span>Saved Note</span>
-                    <code data-evidence="true" className="font-mono text-xs text-gray-400">{doc.document_id}</code>
+                    <code data-evidence="true" className="font-mono text-xs text-muted-foreground">{doc.document_id}</code>
                   </Link>
-                  <div className="text-xs text-gray-500">Created {doc.created_at}</div>
+                  <div className="mt-0.5 text-xs text-muted-foreground">Created {doc.created_at}</div>
                 </div>
                 <DeleteDocumentButton documentId={doc.document_id} />
               </li>
@@ -119,7 +121,7 @@ export default async function LibraryPage({
       {(sp.before_created_at || data?.next_before) && (
         <div className="flex items-center justify-between gap-3 text-xs">
           {sp.before_created_at ? (
-            <Link href="/research/library" className="rounded-lg border border-border px-3 py-1.5 text-gray-300 hover:border-accent hover:text-white">
+            <Link href="/research/library" className="inline-flex min-h-[40px] items-center rounded-xl border border-border bg-card px-3.5 py-2 text-gray-200 hover:border-accent hover:text-white sm:min-h-0">
               ← Latest
             </Link>
           ) : (
@@ -128,7 +130,7 @@ export default async function LibraryPage({
           {data?.next_before && (
             <Link
               href={`/research/library?before_created_at=${encodeURIComponent(data.next_before.created_at)}&before_document_id=${encodeURIComponent(data.next_before.document_id)}`}
-              className="rounded-lg border border-border px-3 py-1.5 text-accent hover:border-accent"
+              className="inline-flex min-h-[40px] items-center rounded-xl border border-border bg-card px-3.5 py-2 text-accent-hover hover:border-accent sm:min-h-0"
             >
               Older documents →
             </Link>

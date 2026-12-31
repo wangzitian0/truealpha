@@ -11,7 +11,7 @@ export default async function ResearchLayout({ children }: { children: React.Rea
   }
 
   return (
-    <div className="space-y-8">
+    <div className="flex flex-col gap-6 md:gap-8">
       <ResearchNav />
       {children}
     </div>

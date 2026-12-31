@@ -30,40 +30,61 @@ export default function LoginPage() {
   }
 
   return (
-    <section className="mx-auto max-w-sm">
-      <h1 className="text-2xl font-bold tracking-tight">Sign in</h1>
-      <form onSubmit={handleSubmit} className="mt-6 flex flex-col gap-4">
-        <label className="flex flex-col gap-1 text-sm">
+    <section
+      aria-labelledby="login-heading"
+      className="mx-auto mt-6 max-w-sm rounded-3xl border border-border/80 bg-card/90 p-6 shadow-2xl shadow-black/40 backdrop-blur-md sm:mt-14 sm:p-8"
+    >
+      <div className="mb-6 flex flex-col items-center text-center">
+        <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-tr from-blue-700 via-accent to-sky-400 text-2xl font-bold text-white shadow-lg shadow-accent/25">
+          α
+        </div>
+        <h1 id="login-heading" className="text-2xl font-bold tracking-tight text-white">
+          Sign in
+        </h1>
+        <p className="mt-1 text-xs text-muted-foreground">
+          TrueAlpha Research Workbench
+        </p>
+      </div>
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+        <label className="flex flex-col gap-1.5 text-sm font-medium text-gray-200">
           Email
           <input
             type="email"
             required
             autoComplete="email"
+            inputMode="email"
+            enterKeyHint="next"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            className="rounded-md border border-border bg-card px-3 py-2"
+            placeholder="you@example.com"
+            className="min-h-[46px] rounded-xl border border-border bg-background/80 px-3.5 py-2.5 text-base text-white placeholder:text-muted-foreground/70 focus:border-accent sm:text-sm"
           />
         </label>
-        <label className="flex flex-col gap-1 text-sm">
+        <label className="flex flex-col gap-1.5 text-sm font-medium text-gray-200">
           Password
           <input
             type="password"
             required
             autoComplete="current-password"
+            enterKeyHint="go"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            className="rounded-md border border-border bg-card px-3 py-2"
+            placeholder="Enter password"
+            className="min-h-[46px] rounded-xl border border-border bg-background/80 px-3.5 py-2.5 text-base text-white placeholder:text-muted-foreground/70 focus:border-accent sm:text-sm"
           />
         </label>
         {error && (
-          <p role="alert" className="text-sm text-amber-400">
+          <p
+            role="alert"
+            className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-300"
+          >
             {error}
           </p>
         )}
         <button
           type="submit"
           disabled={submitting}
-          className="rounded-md bg-accent px-3 py-2 font-medium text-white disabled:opacity-50"
+          className="mt-1 min-h-[48px] w-full rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-white shadow-lg shadow-accent/25 transition hover:bg-accent-hover active:opacity-85 disabled:opacity-50"
         >
           {submitting ? "Signing in…" : "Sign in"}
         </button>

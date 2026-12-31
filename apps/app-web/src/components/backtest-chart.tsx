@@ -18,7 +18,7 @@ export function BacktestChart({ valuationsMonthly, valuationsDaily }: Props) {
     ...(resolution !== "1M" ? valuationsDaily : []),
   ];
   if (allVals.length === 0) {
-    return <div className="p-8 text-center text-gray-400">No valuation data available</div>;
+    return <div className="rounded-2xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">No valuation data available</div>;
   }
 
   const benchmark = activeTab === "nav" ? valuationsDaily.filter((v) => v.benchmark_cum_nav !== null) : [];
@@ -40,32 +40,48 @@ export function BacktestChart({ valuationsMonthly, valuationsDaily }: Props) {
     data.length ? <path d={`M ${data.map((d, i) => `${toX(i, data.length)},${toY(val(d))}`).join(" L ")}`} fill="none" stroke={color} strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round" /> : null;
 
   return (
-    <div className="rounded-xl border border-border bg-card p-5">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex gap-2">
+    <div className="rounded-2xl border border-border/80 bg-card/90 p-4 sm:p-5">
+      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+        <div className="ios-segmented w-full sm:w-auto" role="group" aria-label="Chart series">
           {([["nav", "Cumulative NAV"], ["drawdown", "Underwater Drawdown"]] as const).map(([tab, label]) => (
-            <button key={tab} type="button" onClick={() => setActiveTab(tab)} className={`rounded-lg px-3 py-1 text-xs font-semibold ${activeTab === tab ? "bg-accent text-white" : "bg-muted text-gray-400 hover:text-white"}`}>{label}</button>
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setActiveTab(tab)}
+              className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition sm:flex-none ${activeTab === tab ? "bg-accent text-white shadow-sm" : "text-muted-foreground hover:text-white"}`}
+            >
+              {label}
+            </button>
           ))}
         </div>
-        <div className="flex items-center gap-2 text-xs">
-          <span className="text-gray-400">Resolution:</span>
-          {([["both", "Both (Overlay)"], ["1M", "Month ends"], ["1D", "Daily"]] as const).map(([res, label]) => (
-            <button key={res} type="button" onClick={() => setResolution(res)} className={`rounded px-2 py-0.5 ${resolution === res ? "bg-primary text-white" : "text-gray-400"}`}>{label}</button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-muted-foreground">Resolution:</span>
+          <div className="ios-segmented" role="group" aria-label="Chart resolution">
+            {([["both", "Both (Overlay)"], ["1M", "Month ends"], ["1D", "Daily"]] as const).map(([res, label]) => (
+              <button
+                key={res}
+                type="button"
+                onClick={() => setResolution(res)}
+                className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition ${resolution === res ? "bg-primary text-white" : "text-muted-foreground hover:text-white"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
       <div className="relative overflow-x-auto">
-        <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto">
-          {[minNav, minNav + rangeNav * 0.5, maxNav].map((yVal, idx) => <line key={idx} x1={pad} y1={toY(yVal)} x2={width - pad} y2={toY(yVal)} stroke="#333" strokeDasharray="4 4" />)}
-          <text x={pad} y={toY(maxNav) - 8} fill="#888" fontSize="10">{formatRatio(maxNav) ?? String(maxNav)}</text>
-          <text x={pad} y={toY(minNav) + 16} fill="#888" fontSize="10">{formatRatio(minNav) ?? String(minNav)}</text>
+        <svg viewBox={`0 0 ${width} ${height}`} className="h-auto w-full min-w-[320px]">
+          {[minNav, minNav + rangeNav * 0.5, maxNav].map((yVal, idx) => <line key={idx} x1={pad} y1={toY(yVal)} x2={width - pad} y2={toY(yVal)} stroke="#262e42" strokeDasharray="4 4" />)}
+          <text x={pad} y={toY(maxNav) - 8} fill="#94a3b8" fontSize="11">{formatRatio(maxNav) ?? String(maxNav)}</text>
+          <text x={pad} y={toY(minNav) + 16} fill="#94a3b8" fontSize="11">{formatRatio(minNav) ?? String(minNav)}</text>
           {resolution !== "1D" && renderPath(valuationsMonthly, "#3b82f6", 2.5)}
           {resolution !== "1M" && renderPath(valuationsDaily, "#10b981", 1.5)}
-          {renderPath(benchmark, "#a3a3a3", 1.5, (d) => Number(d.benchmark_cum_nav))}
+          {renderPath(benchmark, "#94a3b8", 1.5, (d) => Number(d.benchmark_cum_nav))}
         </svg>
       </div>
 
-      <div className="mt-3 flex items-center justify-center gap-6 text-xs text-gray-400">
+      <div className="mt-3 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs text-muted-foreground">
         {resolution !== "1D" && (
           <div className="flex items-center gap-2"><span className="h-2 w-4 rounded bg-blue-500" /><span>Strategy, month ends</span></div>
         )}
@@ -73,7 +89,7 @@ export function BacktestChart({ valuationsMonthly, valuationsDaily }: Props) {
           <div className="flex items-center gap-2"><span className="h-2 w-4 rounded bg-emerald-500" /><span>Strategy, daily</span></div>
         )}
         {benchmark.length > 0 && (
-          <div className="flex items-center gap-2"><span className="h-2 w-4 rounded bg-neutral-400" /><span>Benchmark, daily</span></div>
+          <div className="flex items-center gap-2"><span className="h-2 w-4 rounded bg-slate-400" /><span>Benchmark, daily</span></div>
         )}
       </div>
     </div>

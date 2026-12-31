@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/client/api";
+import { IconSignOut } from "@/components/icons";
 
 export function SignOutButton() {
   const [submitting, setSubmitting] = useState(false);
@@ -28,9 +29,11 @@ export function SignOutButton() {
       disabled={submitting}
       data-sign-out="true"
       data-hydrated={hydrated ? "true" : undefined}
-      className="rounded-lg border border-border px-3 py-1.5 text-xs text-gray-400 hover:border-accent hover:text-white disabled:opacity-50"
+      aria-label="Sign out"
+      className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border/90 bg-card/80 px-2.5 py-1.5 text-xs font-medium text-gray-300 transition hover:border-accent/60 hover:text-white active:opacity-80 disabled:opacity-50 sm:px-3"
     >
-      {submitting ? "Signing out…" : "Sign out"}
+      <IconSignOut className="h-3.5 w-3.5" />
+      <span className="max-sm:sr-only">{submitting ? "Signing out…" : "Sign out"}</span>
     </button>
   );
 }

@@ -15,10 +15,10 @@ export default async function HoldingsPage() {
 
   return (
     <section aria-labelledby="holdings-heading" className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 id="holdings-heading" className="text-2xl font-bold tracking-tight">Fund holdings &amp; valuation</h1>
-          <p className="mt-2 text-sm text-gray-400">SEC N-PORT weights joined to governed strategy valuation outputs.</p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <h1 id="holdings-heading" className="text-2xl font-bold tracking-tight text-white sm:text-3xl">Fund holdings &amp; valuation</h1>
+          <p className="mt-1.5 text-sm text-muted-foreground">SEC N-PORT weights joined to governed strategy valuation outputs.</p>
         </div>
         {data && (
           <HeadFreshnessBadge
@@ -32,46 +32,65 @@ export default async function HoldingsPage() {
       </div>
       {error && <ReadStateNotice state={{ kind: "error", message: error }} />}
       {funds.length === 0 && !error ? (
-        <p className="text-sm text-gray-400">No holdings captured yet.</p>
+        <p className="rounded-2xl border border-border bg-card p-5 text-sm text-muted-foreground">No holdings captured yet.</p>
       ) : (
         funds.map((fund) => (
-          <div key={fund.fund_id} className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <h2 className="text-lg font-semibold">{fund.fund_name}</h2>
+          <div key={fund.fund_id} className="space-y-4">
+            <div className="flex flex-col gap-4 rounded-2xl border border-border/80 bg-card/90 p-4 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between sm:p-5">
+              <div className="min-w-0 flex-1 space-y-2">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+                  <h2 className="text-lg font-semibold text-white">{fund.fund_name}</h2>
                   {fund.availability_status && <AvailabilityBadge status={fund.availability_status} />}
                   <ConfidenceBadge confidence={fund.confidence} />
                   {fund.source_evidence_status && (
-                    <span className="font-mono text-[11px] text-gray-400">{fund.source_evidence_status}</span>
+                    <span className="font-mono text-[11px] text-muted-foreground">{fund.source_evidence_status}</span>
                   )}
                 </div>
-                <span className="block text-xs text-gray-400">
-                  period {fund.report_period} · filed weight {formatCell(formatRatio(fund.total_weight_pct))}% · resolved {formatCell(formatRatio(fund.resolved_weight_pct))}% · valued {formatCell(formatRatio(fund.valued_weight_pct))}%
-                  {fund.weighted_gap ? ` · weighted gap (${valuationBasisLabel(fund.weighted_gap_basis)}) ${formatCell(formatRatio(fund.weighted_gap))}` : ""}
-                  {fund.virtual_revenue ? ` · virtual rev ${formatUsdMagnitude(fund.virtual_revenue)}` : ""}
-                  {fund.virtual_gross_profit ? ` · virtual GP ${formatUsdMagnitude(fund.virtual_gross_profit)}` : ""}
-                  {fund.virtual_employees ? ` · virtual emp ${formatNumberMagnitude(fund.virtual_employees)}` : ""}
-                  {fund.virtual_gppe ? ` · virtual GPPE ${formatUsdMagnitude(fund.virtual_gppe)}` : ""}
-                </span>
+                <div className="flex flex-wrap gap-1.5 font-mono text-[11px] text-gray-300">
+                  <span className="rounded-lg border border-border/70 bg-background/60 px-2.5 py-1">period {fund.report_period}</span>
+                  <span className="rounded-lg border border-border/70 bg-background/60 px-2.5 py-1">filed {formatCell(formatRatio(fund.total_weight_pct))}%</span>
+                  <span className="rounded-lg border border-border/70 bg-background/60 px-2.5 py-1">resolved {formatCell(formatRatio(fund.resolved_weight_pct))}%</span>
+                  <span className="rounded-lg border border-border/70 bg-background/60 px-2.5 py-1">valued {formatCell(formatRatio(fund.valued_weight_pct))}%</span>
+                  {fund.weighted_gap && (
+                    <span className="rounded-lg border border-border/70 bg-background/60 px-2.5 py-1">
+                      weighted gap ({valuationBasisLabel(fund.weighted_gap_basis)}) {formatCell(formatRatio(fund.weighted_gap))}
+                    </span>
+                  )}
+                  {fund.virtual_revenue && (
+                    <span className="rounded-lg border border-border/70 bg-background/60 px-2.5 py-1">virtual rev {formatUsdMagnitude(fund.virtual_revenue)}</span>
+                  )}
+                  {fund.virtual_gross_profit && (
+                    <span className="rounded-lg border border-border/70 bg-background/60 px-2.5 py-1">virtual GP {formatUsdMagnitude(fund.virtual_gross_profit)}</span>
+                  )}
+                  {fund.virtual_employees && (
+                    <span className="rounded-lg border border-border/70 bg-background/60 px-2.5 py-1">virtual emp {formatNumberMagnitude(fund.virtual_employees)}</span>
+                  )}
+                  {fund.virtual_gppe && (
+                    <span className="rounded-lg border border-border/70 bg-background/60 px-2.5 py-1">virtual GPPE {formatUsdMagnitude(fund.virtual_gppe)}</span>
+                  )}
+                </div>
                 <ReasonCodesPills codes={fund.reason_codes} />
               </div>
               <CardExportButton kind="etf" issuerId={fund.fund_id} isAdmin={principal?.principalKind === "administrator"} />
             </div>
-            <ResearchTable caption={`Holdings for ${fund.fund_name}`} headers={["Holding", "Ticker", "Weight", "P/S", "P/GP", "Target mid", "Gap", "GPPE tier"]}>
+            <ResearchTable
+              caption={`Holdings for ${fund.fund_name}`}
+              headers={["Holding", "Ticker", "Weight", "P/S", "P/GP", "Target mid", "Gap", "GPPE tier"]}
+              filterPlaceholder="Filter holding or ticker…"
+            >
               {(fund.lines ?? []).map((line, index) => {
                 const wt = formatRatio(line.weight_pct);
                 const tgt = formatRatio(line.target_pgp_midpoint) ?? formatRatio(line.target_ps_midpoint);
                 return (
-                  <tr key={`${line.holding_name}-${index}`} className="border-t border-border">
-                    <td className="px-3 py-1.5">{line.holding_name}</td>
-                    <td className="px-3 py-1.5 font-mono text-xs text-gray-400">{formatCell(line.ticker)}</td>
-                    <td className="px-3 py-1.5 tabular-nums">{formatCell(wt ? `${wt}%` : null)}</td>
-                    <td className="px-3 py-1.5 tabular-nums">{formatCell(formatRatio(line.current_ps))}</td>
-                    <td className="px-3 py-1.5 tabular-nums">{formatCell(formatRatio(line.current_pgp))}</td>
-                    <td className="px-3 py-1.5 tabular-nums">{formatCell(tgt)}</td>
-                    <td className="px-3 py-1.5 tabular-nums">{formatCell(formatRatio(line.valuation_gap))}</td>
-                    <td className="px-3 py-1.5 text-xs">{formatCell(line.tier)}</td>
+                  <tr key={`${line.holding_name}-${index}`} className="border-t border-border/70">
+                    <th scope="row" className="px-3 py-2 font-medium">{line.holding_name}</th>
+                    <td className="px-3 py-2 font-mono text-xs text-muted-foreground">{formatCell(line.ticker)}</td>
+                    <td className="px-3 py-2 tabular-nums">{formatCell(wt ? `${wt}%` : null)}</td>
+                    <td className="px-3 py-2 tabular-nums">{formatCell(formatRatio(line.current_ps))}</td>
+                    <td className="px-3 py-2 tabular-nums">{formatCell(formatRatio(line.current_pgp))}</td>
+                    <td className="px-3 py-2 tabular-nums">{formatCell(tgt)}</td>
+                    <td className="px-3 py-2 tabular-nums">{formatCell(formatRatio(line.valuation_gap))}</td>
+                    <td className="px-3 py-2 text-xs">{formatCell(line.tier)}</td>
                   </tr>
                 );
               })}

@@ -104,18 +104,18 @@ export default async function AdminDatahubPage() {
   const oUniverses = Array.from(uSet).sort();
   const metrics = [...BASE_METRICS, ...Array.from(extraMetrics).sort()];
   const oMap = new Map(rawOutcomes.map((r) => [`${String(r.universe_id ?? "")}\0${String(r.field ?? "")}`, r]));
-  const card = "rounded-xl border border-border bg-card p-4";
+  const card = "min-w-0 rounded-2xl border border-border/80 bg-card/90 p-3.5 sm:p-4";
 
   return (
-    <section aria-labelledby="datahub-heading" className="space-y-8">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 id="datahub-heading" className="text-2xl font-bold tracking-tight">DataHub</h1>
-          <p className="mt-1 text-sm text-gray-400">
+    <section aria-labelledby="datahub-heading" className="space-y-6 sm:space-y-8">
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <h1 id="datahub-heading" className="text-2xl font-bold tracking-tight text-white sm:text-3xl">DataHub</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
             Question coverage, oracle outcomes, confidence, invariants, vendor quotas, LLM usage, capture runs, and API ledger.
           </p>
         </div>
-        <Link href="/admin" className="rounded-lg border border-border bg-card px-3 py-2 text-xs text-gray-300 hover:border-accent hover:text-white">
+        <Link href="/admin" className="inline-flex min-h-[40px] shrink-0 items-center self-start rounded-full border border-border bg-card px-3.5 py-2 text-xs font-medium text-gray-200 transition hover:border-accent hover:text-white active:opacity-80 sm:min-h-0 sm:py-2">
           Triggers &amp; Operations →
         </Link>
       </div>
@@ -136,7 +136,7 @@ export default async function AdminDatahubPage() {
       )}
 
       {stats && (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6" data-testid="datahub-summary-strip">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 sm:gap-4" data-testid="datahub-summary-strip">
           <div className={card}>
             <div className="flex items-center justify-between text-xs text-gray-500">
               <span>Question Coverage</span>
@@ -230,7 +230,7 @@ export default async function AdminDatahubPage() {
       <QuestionCoverageDetails questionCoverage={questionCoverage} />
       <div className="space-y-2">
         <h2 className="text-lg font-semibold">Oracle outcomes (mart.oracle_outcomes)</h2>
-        <div className="overflow-x-auto rounded-lg border border-border bg-card p-4">
+        <div className="overflow-x-auto rounded-2xl border border-border/80 bg-card/90 p-4" tabIndex={0} role="region" aria-label="Oracle outcomes">
           <table className="w-full text-left text-sm" data-testid="oracle-outcomes-table">
             <thead className="text-gray-400">
               <tr>

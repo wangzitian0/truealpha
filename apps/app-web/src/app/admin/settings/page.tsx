@@ -14,7 +14,7 @@ function scalar(value: unknown): string {
 
 export default async function AdminSettingsPage() {
   const { data: settings, error } = await loadAuthed("/admin/settings", (opts) => api.getAdminSettings(opts), { admin: true });
-  const card = "rounded-xl border border-border bg-card p-4";
+  const card = "min-w-0 rounded-2xl border border-border/80 bg-card/90 p-3.5 sm:p-4";
   const td = "px-4 py-2";
   const tdMono = `${td} font-mono text-xs`;
 
@@ -32,10 +32,10 @@ export default async function AdminSettingsPage() {
   const standardsSchedules = (standardsPlane.schedules ?? {}) as Record<string, Record<string, unknown>>;
 
   return (
-    <section aria-labelledby="admin-settings-heading" className="space-y-8">
+    <section aria-labelledby="admin-settings-heading" className="space-y-6 sm:space-y-8">
       <div>
-        <h1 id="admin-settings-heading" className="text-2xl font-bold tracking-tight">Global Settings &amp; Contracts</h1>
-        <p className="mt-1 text-sm text-gray-400">
+        <h1 id="admin-settings-heading" className="text-2xl font-bold tracking-tight text-white sm:text-3xl">Global Settings &amp; Contracts</h1>
+        <p className="mt-1 text-sm text-muted-foreground">
           Read-only view of <code className="text-gray-300">environment_contract.v1.json</code>,{" "}
           <code className="text-gray-300">confidence_bands.v1.json</code>, and{" "}
           <code className="text-gray-300">mart.freshness_limit</code>.
@@ -44,7 +44,7 @@ export default async function AdminSettingsPage() {
       {error && <ReadStateNotice state={{ kind: "error", message: error }} />}
       {settings && (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" data-testid="admin-settings-summary">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 sm:gap-4" data-testid="admin-settings-summary">
             <div className={card}>
               <div className="text-xs text-gray-400">Environment / Schema</div>
               <div className="mt-1 font-mono text-sm">

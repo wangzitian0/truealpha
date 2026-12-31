@@ -118,10 +118,10 @@ export default async function AdminOpsPage() {
 
   return (
     <section aria-labelledby="admin-heading" className="space-y-8">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 id="admin-heading" className="text-2xl font-bold tracking-tight">Operations</h1>
-          <p className="mt-1 text-sm text-gray-400">Dagster runs, dependencies, served heads, nightly verdicts, and manual controls.</p>
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+        <div className="min-w-0">
+          <h1 id="admin-heading" className="text-2xl font-bold tracking-tight text-white sm:text-3xl">Operations</h1>
+          <p className="mt-1 text-sm text-muted-foreground">Dagster runs, dependencies, served heads, nightly verdicts, and manual controls.</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <TriggerRunButton />
@@ -130,7 +130,7 @@ export default async function AdminOpsPage() {
       {error && <ReadStateNotice state={{ kind: "error", message: error }} />}
       {ops && (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6" data-testid="admin-ops-summary">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 sm:gap-4" data-testid="admin-ops-summary">
             <div className={card}>
               <div className="flex items-center justify-between text-xs text-gray-500">
                 <span>Release</span>
@@ -263,6 +263,7 @@ export default async function AdminOpsPage() {
               <ResearchTable
                 caption="Nightly verdicts"
                 headers={["Check", "Verdict", "Age / Max", "Ran at", "Summary", "Dagster run"]}
+                filterPlaceholder="Filter check or verdict…"
               >
                 {sortedVerdicts.map((v) => {
                   const label = verdictLabel(v);
@@ -309,7 +310,7 @@ export default async function AdminOpsPage() {
             <h2 className="text-lg font-semibold">Recent runs</h2>
             {typeof ops.runs === "string" ? <p className="text-sm text-gray-400">{RUNS_UNAVAILABLE_MESSAGE}</p>
               : (ops.runs ?? []).length === 0 ? <p className="text-sm text-gray-400">{RUNS_EMPTY_MESSAGE}</p> : (
-              <ResearchTable caption="Recent runs" headers={["Job", "Status", "Created", "Duration (s)", "Run ID"]}>
+              <ResearchTable caption="Recent runs" headers={["Job", "Status", "Created", "Duration (s)", "Run ID"]} filterPlaceholder="Filter job or status…">
                 {ops.runs.map((r) => (
                   <tr key={r.run_id} className="border-t border-border font-mono text-xs">
                     <td className={td}>{r.job_name}</td>
