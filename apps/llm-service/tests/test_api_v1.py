@@ -1593,3 +1593,110 @@ def test_fetch_issuer_display_map_prefers_populated_row_over_nameless_uuid_row()
     stripped = public_display_map(dmap)
     assert "d2efd84f-e4c7-5d78-83c7-73f4e74e3047" not in stripped
     assert "issuer:lei:8I5DZWZKVSZI1NUHU748" in stripped
+
+
+def test_get_rankings_default_sort_factor_sort_search_and_scoped_display_map(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from decimal import Decimal
+
+    from llm_service.services._mart import EntityDisplayItem
+    from truealpha_contracts.strategy import DecisionOutcome
+    from truealpha_runtime.strategy_run import StrategyRunDecision, StrategyRunReport
+    from truealpha_runtime.strategy_run_postgres import PostgresStrategyRunRepository
+
+    cutoff = datetime(2026, 6, 30, tzinfo=UTC)
+    report = StrategyRunReport(
+        strategy_id="large_model_value_v0",
+        source="mart",
+        corpus_sha256="c" * 64,
+        strategy_run_id="strategy-run:sort-test",
+        decisions=(
+            StrategyRunDecision(
+                issuer_id="issuer:cik:0000000001",
+                cutoff_at=cutoff,
+                outcome=DecisionOutcome.SELECTED,
+                eligible=True,
+                rank=2,
+                valuation_gap=Decimal("-0.20"),
+            ),
+            StrategyRunDecision(
+                issuer_id="issuer:cik:0000000002",
+                cutoff_at=cutoff,
+                outcome=DecisionOutcome.SELECTED,
+                eligible=True,
+                rank=1,
+                valuation_gap=Decimal("0.50"),
+            ),
+            StrategyRunDecision(
+                issuer_id="issuer:cik:0000000003",
+                cutoff_at=cutoff,
+                outcome=DecisionOutcome.EXCLUDED,
+                eligible=False,
+                rank=None,
+                valuation_gap=None,
+            ),
+        ),
+    )
+
+    class _FakeCur:
+        def execute(self, *_a: Any, **_k: Any) -> None:
+            pass
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            return []
+
+    monkeypatch.setattr(strategy_service, "with_mart_readonly", lambda fn, **_k: fn(_FakeCur()))
+    monkeypatch.setattr(PostgresStrategyRunRepository, "get_latest_from_cursor", lambda *_a, **_k: report)
+    monkeypatch.setattr(
+        strategy_service,
+        "load_entity_display_items_from_cursor",
+        lambda _c: {
+            "issuer:cik:0000000001": EntityDisplayItem(
+                issuer_id="issuer:cik:0000000001", ticker="AAPL", display_name="Apple Inc.", label="AAPL · Apple Inc."
+            ),
+            "issuer:cik:0000000002": EntityDisplayItem(
+                issuer_id="issuer:cik:0000000002", ticker="NVDA", display_name="NVIDIA Corp", label="NVDA · NVIDIA Corp"
+            ),
+            "issuer:cik:0000000003": EntityDisplayItem(
+                issuer_id="issuer:cik:0000000003", ticker="ZZZ", display_name="Excluded Co", label="ZZZ · Excluded Co"
+            ),
+        },
+    )
+    monkeypatch.setattr(strategy_service, "read_strategy_provenance", lambda *_a, **_k: {})
+    monkeypatch.setattr(strategy_service, "load_wide_panel_from_cursor", lambda *_a, **_k: {})
+    monkeypatch.setattr(strategy_service, "load_available_metric_nodes_from_cursor", lambda *_a, **_k: {})
+
+    ctx = auth_service.access_context_for(
+        auth_service.PrincipalRecord(principal_id="p:1", tenant_id="t:1", principal_kind="member")
+    )
+
+    # Default (factor_key=None) -> strategy_rank ascending (rank 1, rank 2, None last)
+    default_res = strategy_service.get_rankings(ctx, universe="all", database_url="postgresql://x")
+    assert default_res.factor_key == "strategy_rank"
+    assert default_res.sort_dir == "asc"
+    assert [r.issuer_id for r in default_res.rows] == [
+        "issuer:cik:0000000002",
+        "issuer:cik:0000000001",
+        "issuer:cik:0000000003",
+    ]
+
+    # Explicit valuation_gap -> descending (+0.50 before -0.20, None last)
+    gap_res = strategy_service.get_rankings(
+        ctx, universe="all", factor_key="valuation_gap", database_url="postgresql://x"
+    )
+    assert gap_res.factor_key == "valuation_gap"
+    assert gap_res.sort_dir == "desc"
+    assert [r.issuer_id for r in gap_res.rows] == [
+        "issuer:cik:0000000002",
+        "issuer:cik:0000000001",
+        "issuer:cik:0000000003",
+    ]
+
+    # Search + limit + scoped display_map
+    page_res = strategy_service.get_rankings(
+        ctx, universe="all", q="NVDA", offset=0, limit=1, database_url="postgresql://x"
+    )
+    assert page_res.total == 1
+    assert [r.issuer_id for r in page_res.rows] == ["issuer:cik:0000000002"]
+    assert set(page_res.display_map.keys()) == {"issuer:cik:0000000002"}

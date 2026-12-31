@@ -145,10 +145,74 @@ def issuer_identity_sql(column: str, placeholder: str = "%s") -> str:
     )
 
 
-_RESOLVE_BATCH_CANDIDATES_SQL = (
-    f"select u.raw_q, ei.entity_id::text as entity_id, ei.legacy_id, ei.current_ticker, ei.cik, ei.lei, ei.listing_id "
-    f"from unnest(%s::text[]) as u(raw_q) cross join lateral (select btrim(u.raw_q) as q) inp join mart.entity_identity ei on ({_IDENTITY_MATCH_SQL})"
+_RESOLVE_BATCH_CANDIDATES_SQL = """
+with raw_inputs as materialized (
+  select u.raw_q,
+         btrim(u.raw_q) as q,
+         lower(btrim(u.raw_q)) as q_low,
+         upper(btrim(u.raw_q)) as q_up,
+         case
+           when lower(btrim(u.raw_q)) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+             then lower(btrim(u.raw_q))::uuid
+         end as q_uuid,
+         case
+           when btrim(u.raw_q) ~* '^listing:[0-9a-z]{4}:[0-9a-z.\\-]+$'
+             then lower(btrim(u.raw_q))
+         end as q_listing_low,
+         case
+           when btrim(u.raw_q) ~* '^listing:[0-9a-z]{4}:[0-9a-z.\\-]+$'
+             then upper(split_part(btrim(u.raw_q), ':', 3))
+         end as q_listing_ticker,
+         case
+           when regexp_replace(btrim(u.raw_q), '^(?:issuer:cik:|company:cik:|cik:)', '', 'i') ~ '^[0-9]{1,10}$'
+             then lpad(regexp_replace(btrim(u.raw_q), '^(?:issuer:cik:|company:cik:|cik:)', '', 'i'), 10, '0')
+         end as q_cik10,
+         upper(regexp_replace(btrim(u.raw_q), '^(?:issuer:lei:|company:lei:|lei:)', '', 'i')) as q_lei
+  from unnest(%s::text[]) as u(raw_q)
+), matched as (
+  select r.raw_q, ei.entity_id, ei.legacy_id, ei.current_ticker, ei.cik, ei.lei, ei.listing_id
+  from raw_inputs r
+  join mart.entity_identity ei on ei.entity_id = r.q_uuid
+  where r.q_uuid is not null
+  union
+  select r.raw_q, ei.entity_id, ei.legacy_id, ei.current_ticker, ei.cik, ei.lei, ei.listing_id
+  from raw_inputs r
+  join mart.entity_identity ei on ei.legacy_id = r.q
+  where ei.legacy_id is not null
+  union
+  select r.raw_q, ei.entity_id, ei.legacy_id, ei.current_ticker, ei.cik, ei.lei, ei.listing_id
+  from raw_inputs r
+  join mart.entity_identity ei on upper(ei.legacy_id) = r.q_up
+  where ei.legacy_id is not null
+  union
+  select r.raw_q, ei.entity_id, ei.legacy_id, ei.current_ticker, ei.cik, ei.lei, ei.listing_id
+  from raw_inputs r
+  join mart.entity_identity ei on upper(ei.current_ticker) = coalesce(r.q_listing_ticker, r.q_up)
+  where ei.current_ticker is not null
+  union
+  select r.raw_q, ei.entity_id, ei.legacy_id, ei.current_ticker, ei.cik, ei.lei, ei.listing_id
+  from raw_inputs r
+  join mart.entity_identity ei on upper(split_part(ei.listing_id, ':', 3)) = r.q_up
+  where ei.listing_id is not null
+  union
+  select r.raw_q, ei.entity_id, ei.legacy_id, ei.current_ticker, ei.cik, ei.lei, ei.listing_id
+  from raw_inputs r
+  join mart.entity_identity ei on lower(ei.listing_id) = r.q_listing_low
+  where r.q_listing_low is not null and ei.listing_id is not null
+  union
+  select r.raw_q, ei.entity_id, ei.legacy_id, ei.current_ticker, ei.cik, ei.lei, ei.listing_id
+  from raw_inputs r
+  join mart.entity_identity ei on lpad(btrim(ei.cik), 10, '0') = r.q_cik10
+  where r.q_cik10 is not null and ei.cik is not null and btrim(ei.cik) ~ '^[0-9]{1,10}$'
+  union
+  select r.raw_q, ei.entity_id, ei.legacy_id, ei.current_ticker, ei.cik, ei.lei, ei.listing_id
+  from raw_inputs r
+  join mart.entity_identity ei on upper(ei.lei) = r.q_lei
+  where ei.lei is not null and r.q_lei <> ''
 )
+select raw_q, entity_id::text as entity_id, legacy_id, current_ticker, cik, lei, listing_id
+from matched
+"""
 _BASIC_INFO_BRIDGE_SQL = (
     "with params as ("
     " select %s::text[] as ids,"

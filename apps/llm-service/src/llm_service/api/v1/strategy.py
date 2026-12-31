@@ -29,6 +29,10 @@ def rankings(
     universe: str | None = Query(default="all"),
     cutoff: str | None = Query(default=None),
     convention: str | None = Query(default=None),
+    factor_key: str | None = Query(default=None),
+    sort_dir: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    offset: int = Query(default=0, ge=0),
     limit: int = Query(default=1000, ge=1, le=1000),
     context: AccessContext = Depends(require_access_context),
 ) -> RankingsResponse:
@@ -38,6 +42,10 @@ def rankings(
         universe=universe,
         cutoff=cutoff,
         convention=convention,
+        factor_key=factor_key,
+        sort_dir=sort_dir,
+        q=q,
+        offset=offset,
         limit=limit,
     )
 

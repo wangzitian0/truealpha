@@ -7,6 +7,12 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 from truealpha_contracts.environment_contract import UnknownUniverse, load_environment_contract
+from truealpha_contracts.metrics import (
+    FACTOR_CATALOG,
+    FACTOR_CATEGORIES,
+    FactorCatalogEntry,
+    resolve_factor_catalog_entry,
+)
 from truealpha_contracts.strategy import ExclusionReason
 from truealpha_contracts.universes import id_prefix_like, universes_with_role
 from truealpha_runtime.issuer_modules_mart import (
@@ -69,6 +75,134 @@ class WidePanelCellDto(BaseModel):
     availability: str = "unavailable"
 
 
+class FactorCatalogItemDto(BaseModel):
+    key: str
+    label: str
+    short_label: str
+    category_id: str
+    tags: list[str] = Field(default_factory=list)
+    node_kind: str
+    value_kind: str
+    default_sort: str = "desc"
+    rankable: bool = True
+    formula_op: str | None = None
+    formula_display: str | None = None
+    unit: str | None = None
+    is_materialized: bool = True
+    description: str = ""
+
+
+class FactorCategoryGroupDto(BaseModel):
+    category_id: str
+    label: str
+    short_label: str
+    order: int
+    description: str
+    factors: list[FactorCatalogItemDto] = Field(default_factory=list)
+
+
+class PegConventionCellDto(BaseModel):
+    convention: str
+    label: str
+    peg: str | None = None
+    peg_rank: int | None = None
+    reason_codes: list[str] = Field(default_factory=list)
+
+
+PEG_CONVENTION_DISPLAY_LABELS: dict[str, str] = {
+    "historical_cagr": "Historical CAGR",
+    "consensus": "Analyst Consensus",
+    "geometric_cagr": "3Y Geometric CAGR",
+    "guidance": "Company Guidance",
+}
+PEG_PANEL_KEYS: tuple[str, ...] = (
+    "peg_consensus",
+    "peg_consensus_rank",
+    "peg_geometric_cagr",
+    "peg_geometric_cagr_rank",
+    "peg_guidance",
+    "peg_guidance_rank",
+)
+
+
+def entry_to_catalog_dto(
+    entry: FactorCatalogEntry,
+    *,
+    unit: str | None = None,
+    is_materialized: bool = True,
+) -> FactorCatalogItemDto:
+    return FactorCatalogItemDto(
+        key=entry.key,
+        label=entry.label,
+        short_label=entry.short_label,
+        category_id=entry.category_id,
+        tags=list(entry.tags),
+        node_kind=entry.node_kind.value,
+        value_kind=entry.value_kind.value,
+        default_sort=entry.default_sort,
+        rankable=entry.rankable,
+        formula_op=entry.formula_op,
+        formula_display=entry.formula_display,
+        unit=unit,
+        is_materialized=is_materialized,
+        description=entry.description,
+    )
+
+
+def build_factor_catalog_groups(
+    materialized_units: dict[str, str | None],
+    *,
+    include_non_rankable: bool = False,
+) -> list[FactorCategoryGroupDto]:
+    """Group canonical + dynamically discovered `mart.metric_node_values` keys into taxonomy categories."""
+    composite_always = {
+        "strategy_rank",
+        "valuation_gap",
+        "current_multiple",
+        "target_multiple",
+        "target_weight",
+        "capital_adjusted_labor_efficiency",
+        "peg",
+        "confidence",
+    }
+    if include_non_rankable:
+        composite_always.update({"tier", "outcome", "valuation_basis"})
+
+    ordered_keys = list(dict.fromkeys([*FACTOR_CATALOG.keys(), *sorted(materialized_units.keys())]))
+    buckets: dict[str, list[FactorCatalogItemDto]] = {c.category_id: [] for c in FACTOR_CATEGORIES}
+    for key in ordered_keys:
+        if key.endswith("_rank") and key in {"peg_consensus_rank", "peg_geometric_cagr_rank", "peg_guidance_rank"}:
+            continue
+        is_mat = key in materialized_units or key in composite_always
+        if not is_mat and key not in FACTOR_CATALOG:
+            continue
+        entry = resolve_factor_catalog_entry(key, unit=materialized_units.get(key))
+        if not include_non_rankable and not entry.rankable:
+            continue
+        if not is_mat and entry.node_kind.value not in {"composite", "derived"}:
+            continue
+        buckets.setdefault(entry.category_id, []).append(
+            entry_to_catalog_dto(entry, unit=materialized_units.get(key), is_materialized=is_mat)
+        )
+
+    out: list[FactorCategoryGroupDto] = []
+    for cat in sorted(FACTOR_CATEGORIES, key=lambda c: c.order):
+        factors = buckets.get(cat.category_id) or []
+        if not factors:
+            continue
+        out.append(
+            FactorCategoryGroupDto(
+                category_id=cat.category_id,
+                label=cat.label,
+                short_label=cat.short_label,
+                order=cat.order,
+                description=cat.description,
+                factors=factors,
+            )
+        )
+    return out
+
+
 class HeadFreshnessMixin(BaseModel):
     governed: bool = False
     head_age_hours: float | None = None
@@ -118,6 +252,8 @@ class StrategyDecisionItemDto(BaseModel):
     trace_id: str = ""
     gppe_variants: dict[str, WidePanelCellDto | None] = Field(default_factory=dict)
     panel_inputs: dict[str, WidePanelCellDto | None] = Field(default_factory=dict)
+    active_factor: WidePanelCellDto | None = None
+    peg_by_convention: dict[str, PegConventionCellDto] = Field(default_factory=dict)
     provenance: DecisionProvenanceDto = Field(default_factory=DecisionProvenanceDto)
 
 
@@ -245,13 +381,58 @@ def load_entity_display_items_from_cursor(cur: Any) -> dict[str, EntityDisplayIt
     return out
 
 
+def load_available_metric_nodes_from_cursor(
+    cur: Any,
+    *,
+    strategy_run_id: str | None = None,
+) -> dict[str, str | None]:
+    """Return `{node_key: unit}` for metric nodes materialized in the scoped run."""
+    if strategy_run_id:
+        cur.execute(
+            """
+            select v.node_key, max(v.unit) as unit
+            from mart.metric_node_values v
+            where v.run_id in (
+                select b.capture_run_id from mart.strategy_run_capture b where b.strategy_run_id = %s
+            )
+            group by v.node_key
+            order by v.node_key
+            """,
+            (strategy_run_id,),
+        )
+    else:
+        cur.execute(
+            """
+            select v.node_key, max(v.unit) as unit
+            from mart.metric_node_values v
+            where v.run_id in (
+                select h.run_id from mart.served_head h
+                join mart.served_artifact sa on sa.artifact_key = h.artifact_key
+                where h.run_id is not null and sa.served_to = 'consumers'
+            )
+            group by v.node_key
+            order by v.node_key
+            """
+        )
+    out: dict[str, str | None] = {}
+    for row in cur.fetchall():
+        nkey = row.get("node_key")
+        if isinstance(nkey, str) and nkey:
+            unit = row.get("unit")
+            out[nkey] = str(unit) if unit is not None else None
+    return out
+
+
 def load_wide_panel_from_cursor(
     cur: Any,
     node_keys: tuple[str, ...],
     *,
     universe: str | None = None,
     strategy_run_id: str | None = None,
+    issuer_ids: list[str] | tuple[str, ...] | None = None,
 ) -> dict[str, dict[str, WidePanelCellDto]]:
+    if issuer_ids is not None and not issuer_ids:
+        return {}
     requested = set(node_keys)
     query_keys: list[str] = []
     seen_q: set[str] = set()
@@ -283,6 +464,13 @@ def load_wide_panel_from_cursor(
             "from mart.strategy_run_capture b where b.strategy_run_id = %s)"
         )
         params.append(strategy_run_id)
+    issuer_scope_clause = ""
+    if issuer_ids is not None:
+        ids = list(issuer_ids)
+        issuer_scope_clause = (
+            "\n        and (v.issuer_id = any(%s::text[]) or coalesce(ei.legacy_id, v.issuer_id) = any(%s::text[]))"
+        )
+        params.extend((ids, ids))
 
     sql = f"""
       select distinct on (coalesce(ei.legacy_id, v.issuer_id), v.node_key)
@@ -293,7 +481,7 @@ def load_wide_panel_from_cursor(
       from mart.metric_node_values v
       left join mart.entity_identity ei on ei.entity_id::text = v.issuer_id
       where v.node_key = any(%s::text[])
-        and {served_clause}{run_scope_clause}
+        and {served_clause}{run_scope_clause}{issuer_scope_clause}
       order by coalesce(ei.legacy_id, v.issuer_id), v.node_key, v.period desc
     """
 

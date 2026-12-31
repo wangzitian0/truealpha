@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import hashlib
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from pydantic import BaseModel, Field
+from truealpha_contracts.metrics import resolve_factor_catalog_entry
 from truealpha_runtime.access import AccessContext
 from truealpha_runtime.backtest_trigger import enqueue_backtest_trigger, prepare_backtest_trigger
 from truealpha_runtime.strategy_run import StrategyRunReport, StrategyRunUnavailable
-from truealpha_runtime.strategy_run_postgres import PostgresStrategyRunRepository, read_strategy_provenance
+from truealpha_runtime.strategy_run_postgres import (
+    PostgresStrategyRunRepository,
+    read_strategy_provenance,
+    read_strategy_universe_map,
+)
 
 from llm_service.config import settings
 from llm_service.services._db import with_app_runtime, with_mart_readonly
@@ -18,13 +23,20 @@ from llm_service.services._mart import (
     DASHBOARD_STRATEGY_ID,
     EXCLUSION_LABELS,
     GPPE_VARIANT_KEYS,
+    PEG_CONVENTION_DISPLAY_LABELS,
+    PEG_PANEL_KEYS,
     RANKING_PANEL_INPUT_KEYS,
     DecisionProvenanceDto,
     EntityDisplayItem,
+    FactorCategoryGroupDto,
     HeadFreshnessMixin,
+    PegConventionCellDto,
     StrategyDecisionItemDto,
     WidePanelCellDto,
+    build_factor_catalog_groups,
+    load_available_metric_nodes_from_cursor,
     load_entity_display_items_from_cursor,
+    load_wide_panel_from_cursor,
     matches_ranking_universe,
     normalize_peg_convention,
     normalize_ranking_universe,
@@ -33,9 +45,6 @@ from llm_service.services._mart import (
 )
 from llm_service.services._mart import (
     display_label as _display_label,
-)
-from llm_service.services._mart import (
-    load_wide_panel_from_cursor as _load_wide_panel_from_cursor,
 )
 
 _EXCLUSION_LABELS = EXCLUSION_LABELS
@@ -50,9 +59,17 @@ class RankingsResponse(HeadFreshnessMixin):
     review_state: str | None = None
     universe: str = "all"
     convention: str = "historical_cagr"
+    factor_key: str = "strategy_rank"
+    factor_label: str = "Strategy Rank (Valuation Gap)"
+    factor_value_kind: str = "count"
+    sort_dir: str = "asc"
+    query: str = ""
+    offset: int = 0
+    limit: int = 1000
     total: int = 0
     rows: list[StrategyDecisionItemDto] = Field(default_factory=list)
     display_map: dict[str, EntityDisplayItem] = Field(default_factory=dict)
+    factor_catalog: list[FactorCategoryGroupDto] = Field(default_factory=list)
 
 
 class BacktestRunDto(BaseModel):
@@ -151,6 +168,120 @@ def _decision_availability(decision: Any) -> str:
     )
 
 
+_DECISION_FACTOR_KEYS = frozenset(
+    {
+        "rank",
+        "strategy_rank",
+        "valuation_gap",
+        "current_multiple",
+        "target_multiple",
+        "target_weight",
+        "price_to_sales",
+        "price_to_gross_profit",
+        "capital_adjusted_labor_efficiency",
+        "confidence",
+        "peg",
+        "peg_rank",
+    }
+)
+
+
+def _to_decimal(val: Any) -> Decimal | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, Decimal):
+        return val if val.is_finite() else None
+    try:
+        dec = Decimal(str(val))
+        return dec if dec.is_finite() else None
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+
+
+def _decision_factor_raw_value(decision: Any, factor_key: str) -> Any:
+    if factor_key in {"rank", "strategy_rank"}:
+        return getattr(decision, "rank", None)
+    if factor_key == "valuation_gap":
+        return getattr(decision, "valuation_gap", None)
+    if factor_key == "target_weight":
+        return getattr(decision, "target_weight", None)
+    if factor_key == "price_to_sales":
+        return getattr(decision, "current_price_to_sales", None)
+    if factor_key == "price_to_gross_profit":
+        return getattr(decision, "current_price_to_gross_profit", None)
+    if factor_key == "current_multiple":
+        cur_pgp = getattr(decision, "current_price_to_gross_profit", None)
+        return cur_pgp if cur_pgp is not None else getattr(decision, "current_price_to_sales", None)
+    if factor_key == "target_multiple":
+        tgt_pgp = getattr(decision, "target_price_to_gross_profit", None)
+        return tgt_pgp if tgt_pgp is not None else getattr(decision, "target_price_to_sales", None)
+    if factor_key == "capital_adjusted_labor_efficiency":
+        return getattr(decision, "capital_adjusted_labor_efficiency", None)
+    if factor_key == "confidence":
+        return getattr(decision, "confidence", None)
+    if factor_key == "peg":
+        return getattr(decision, "peg", None)
+    if factor_key == "peg_rank":
+        return getattr(decision, "peg_rank", None)
+    return None
+
+
+def _build_peg_by_convention(
+    decision: Any,
+    panel: dict[str, WidePanelCellDto],
+    *,
+    norm_convention: str,
+) -> dict[str, PegConventionCellDto]:
+    out: dict[str, PegConventionCellDto] = {}
+    if norm_convention == "historical_cagr":
+        hist_peg = str(decision.peg) if getattr(decision, "peg", None) is not None else None
+        hist_rank = getattr(decision, "peg_rank", None)
+        hist_reasons = [str(c) for c in (getattr(decision, "peg_reason_codes", None) or ())]
+        out["historical_cagr"] = PegConventionCellDto(
+            convention="historical_cagr",
+            label=PEG_CONVENTION_DISPLAY_LABELS["historical_cagr"],
+            peg=hist_peg,
+            peg_rank=hist_rank,
+            reason_codes=hist_reasons,
+        )
+    else:
+        out["historical_cagr"] = PegConventionCellDto(
+            convention="historical_cagr",
+            label=PEG_CONVENTION_DISPLAY_LABELS["historical_cagr"],
+            peg=None,
+            peg_rank=None,
+            reason_codes=[],
+        )
+
+    for conv, val_key, rank_key, fallback_reason in (
+        ("consensus", "peg_consensus", "peg_consensus_rank", "growth_convention_unsourced:analyst_consensus"),
+        ("geometric_cagr", "peg_geometric_cagr", "peg_geometric_cagr_rank", "insufficient_earnings_history"),
+        ("guidance", "peg_guidance", "peg_guidance_rank", "growth_convention_unsourced:company_guidance"),
+    ):
+        cell = panel.get(val_key)
+        rank_cell = panel.get(rank_key)
+        peg_val = cell.value if cell and cell.value is not None else None
+        rank_dec = _to_decimal(rank_cell.value) if rank_cell else None
+        rank_int = int(rank_dec) if rank_dec is not None else None
+        if norm_convention == conv and peg_val is None and getattr(decision, "peg", None) is not None:
+            peg_val = str(decision.peg)
+            rank_int = getattr(decision, "peg_rank", None)
+        reasons: list[str] = []
+        if peg_val is None:
+            if norm_convention == conv and getattr(decision, "peg_reason_codes", None):
+                reasons = [str(c) for c in decision.peg_reason_codes]
+            else:
+                reasons = [fallback_reason]
+        out[conv] = PegConventionCellDto(
+            convention=conv,
+            label=PEG_CONVENTION_DISPLAY_LABELS[conv],
+            peg=peg_val,
+            peg_rank=rank_int,
+            reason_codes=reasons,
+        )
+    return out
+
+
 def _decision_to_dto(
     decision: Any,
     *,
@@ -159,6 +290,8 @@ def _decision_to_dto(
     display_map: dict[str, EntityDisplayItem],
     provenance_map: dict[str, dict[str, Any]],
     wide_panel: dict[str, dict[str, WidePanelCellDto]],
+    active_factor_key: str = "strategy_rank",
+    norm_convention: str = "historical_cagr",
 ) -> StrategyDecisionItemDto:
     iid = decision.issuer_id
     prov_raw = provenance_map.get(iid, {})
@@ -205,6 +338,17 @@ def _decision_to_dto(
             availability=avail,
         )
     panel_inputs: dict[str, WidePanelCellDto | None] = {k: panel.get(k) for k in RANKING_PANEL_INPUT_KEYS}
+    active_cell: WidePanelCellDto | None = panel.get(active_factor_key)
+    if active_cell is None:
+        raw_val = _decision_factor_raw_value(decision, active_factor_key)
+        if raw_val is not None:
+            active_cell = WidePanelCellDto(
+                node_key=active_factor_key,
+                period=prov.operating_period_end or decision.cutoff_at.date().isoformat(),
+                value=str(raw_val),
+                confidence=str(decision.confidence) if decision.confidence is not None else None,
+                availability=avail,
+            )
     return StrategyDecisionItemDto(
         issuer_id=iid,
         label=_display_label(iid, display_map),
@@ -243,7 +387,61 @@ def _decision_to_dto(
         trace_id=trace_id,
         gppe_variants=gppe_variants,
         panel_inputs=panel_inputs,
+        active_factor=active_cell,
+        peg_by_convention=_build_peg_by_convention(decision, panel, norm_convention=norm_convention),
         provenance=prov,
+    )
+
+
+def _matches_search_query(decision: Any, label: str, query_lower: str) -> bool:
+    if not query_lower:
+        return True
+    hay = " ".join(
+        part
+        for part in (
+            label,
+            decision.issuer_id,
+            decision.tier,
+            decision.outcome.value if hasattr(decision.outcome, "value") else decision.outcome,
+        )
+        if part
+    ).lower()
+    return query_lower in hay
+
+
+def _sort_decisions(
+    decisions: list[Any],
+    *,
+    factor_key: str,
+    sort_dir: str,
+    sort_panel: dict[str, dict[str, WidePanelCellDto]],
+) -> list[Any]:
+    is_desc = sort_dir == "desc"
+    if factor_key in {"rank", "strategy_rank"}:
+        if is_desc:
+            return sorted(
+                decisions,
+                key=lambda d: (0, -d.rank, d.issuer_id) if d.rank is not None else (1, 0, d.issuer_id),
+            )
+        return sorted(
+            decisions,
+            key=lambda d: (0, d.rank, d.issuer_id) if d.rank is not None else (1, 0, d.issuer_id),
+        )
+
+    def _val_of(d: Any) -> Decimal | None:
+        if factor_key in _DECISION_FACTOR_KEYS:
+            return _to_decimal(_decision_factor_raw_value(d, factor_key))
+        cell = sort_panel.get(d.issuer_id, {}).get(factor_key)
+        return _to_decimal(cell.value) if cell else None
+
+    if is_desc:
+        return sorted(
+            decisions,
+            key=lambda d: (0, -v, d.issuer_id) if (v := _val_of(d)) is not None else (1, Decimal(0), d.issuer_id),
+        )
+    return sorted(
+        decisions,
+        key=lambda d: (0, v, d.issuer_id) if (v := _val_of(d)) is not None else (1, Decimal(0), d.issuer_id),
     )
 
 
@@ -254,11 +452,26 @@ def get_rankings(
     universe: str | None = "all",
     cutoff: str | None = None,
     convention: str | None = None,
+    factor_key: str | None = None,
+    sort_dir: str | None = None,
+    q: str | None = None,
+    offset: int = 0,
     limit: int = 1000,
     database_url: str | None = None,
 ) -> RankingsResponse:
     norm_universe = "all" if universe is None else (normalize_ranking_universe(universe) or "all")
     norm_convention = normalize_peg_convention(convention)
+    clean_factor_key = (factor_key or "").strip() or "strategy_rank"
+    factor_entry = resolve_factor_catalog_entry(clean_factor_key)
+    norm_sort_dir = (
+        sort_dir.strip().lower()
+        if sort_dir and sort_dir.strip().lower() in {"asc", "desc"}
+        else factor_entry.default_sort
+    )
+    clean_q = (q or "").strip()
+    q_lower = clean_q.lower()
+    safe_offset = max(0, offset)
+    safe_limit = max(1, min(limit, 1000))
     repo = PostgresStrategyRunRepository(database_url=database_url or settings.database_url)
 
     def _q(
@@ -268,6 +481,10 @@ def get_rankings(
         dict[str, EntityDisplayItem],
         dict[str, dict[str, Any]],
         dict[str, dict[str, WidePanelCellDto]],
+        list[Any],
+        int,
+        str | None,
+        list[FactorCategoryGroupDto],
     ]:
         rep = repo.get_latest_from_cursor(
             cur,
@@ -277,18 +494,78 @@ def get_rankings(
             convention=norm_convention,
         )
         if isinstance(rep, StrategyRunUnavailable):
-            return rep, {}, {}, {}
+            return rep, {}, {}, {}, [], 0, None, []
         d_map = load_entity_display_items_from_cursor(cur)
-        p_map = read_strategy_provenance(cur, rep.strategy_run_id) if rep.strategy_run_id else {}
-        w_panel = _load_wide_panel_from_cursor(
-            cur,
-            GPPE_VARIANT_KEYS + RANKING_PANEL_INPUT_KEYS,
-            universe=norm_universe,
-            strategy_run_id=rep.strategy_run_id,
-        )
-        return rep, d_map, p_map, w_panel
+        run_id = rep.strategy_run_id
+        u_map = read_strategy_universe_map(cur, run_id) if (run_id and norm_universe != "all") else {}
+        fallback_prov: dict[str, dict[str, Any]] = {}
+        if norm_universe != "all" and not u_map and run_id:
+            fallback_prov = read_strategy_provenance(cur, run_id)
 
-    report, display_map, prov_map, wide_panel = with_mart_readonly(_q, database_url=database_url)
+        def _uid_of(iid: str) -> str | None:
+            return u_map.get(iid) or fallback_prov.get(iid, {}).get("universe_id")
+
+        target_cut = cutoff or max((d.cutoff_at.isoformat() for d in rep.decisions), default=None)
+        filtered = [
+            d
+            for d in rep.decisions
+            if (target_cut is None or d.cutoff_at.isoformat() == target_cut)
+            and matches_ranking_universe(_uid_of(d.issuer_id), norm_universe)
+            and _matches_search_query(d, _display_label(d.issuer_id, d_map), q_lower)
+        ]
+
+        sort_panel: dict[str, dict[str, WidePanelCellDto]] = {}
+        if clean_factor_key not in _DECISION_FACTOR_KEYS:
+            sort_panel = load_wide_panel_from_cursor(
+                cur,
+                (clean_factor_key,),
+                universe=norm_universe,
+                strategy_run_id=run_id,
+            )
+
+        ordered = _sort_decisions(
+            filtered,
+            factor_key=clean_factor_key,
+            sort_dir=norm_sort_dir,
+            sort_panel=sort_panel,
+        )
+        total_count = len(ordered)
+        page_decisions = ordered[safe_offset : safe_offset + safe_limit]
+        page_ids = [d.issuer_id for d in page_decisions]
+
+        if fallback_prov:
+            p_map = {iid: fallback_prov[iid] for iid in page_ids if iid in fallback_prov}
+        else:
+            p_map = read_strategy_provenance(cur, run_id, issuer_ids=page_ids) if (run_id and page_ids) else {}
+
+        needed_keys = tuple(
+            dict.fromkeys(
+                [
+                    *GPPE_VARIANT_KEYS,
+                    *RANKING_PANEL_INPUT_KEYS,
+                    *PEG_PANEL_KEYS,
+                    *((clean_factor_key,) if clean_factor_key not in _DECISION_FACTOR_KEYS else ()),
+                ]
+            )
+        )
+        w_panel = (
+            load_wide_panel_from_cursor(
+                cur,
+                needed_keys,
+                universe=norm_universe,
+                strategy_run_id=run_id,
+                issuer_ids=page_ids,
+            )
+            if page_ids
+            else {}
+        )
+        materialized = load_available_metric_nodes_from_cursor(cur, strategy_run_id=run_id)
+        catalog = build_factor_catalog_groups(materialized, include_non_rankable=False)
+        return rep, d_map, p_map, w_panel, page_decisions, total_count, target_cut, catalog
+
+    report, display_map, prov_map, wide_panel, page_decisions, total_count, target_cutoff, catalog = with_mart_readonly(
+        _q, database_url=database_url
+    )
 
     if isinstance(report, StrategyRunUnavailable):
         return RankingsResponse(
@@ -297,15 +574,14 @@ def get_rankings(
             strategy_id=strategy_id,
             universe=norm_universe,
             convention=norm_convention,
+            factor_key=clean_factor_key,
+            factor_label=factor_entry.label,
+            factor_value_kind=factor_entry.value_kind.value,
+            sort_dir=norm_sort_dir,
+            query=clean_q,
+            offset=safe_offset,
+            limit=safe_limit,
         )
-    target_cutoff = cutoff or max((d.cutoff_at.isoformat() for d in report.decisions), default=None)
-    filtered = [
-        d
-        for d in report.decisions
-        if (target_cutoff is None or d.cutoff_at.isoformat() == target_cutoff)
-        and matches_ranking_universe(prov_map.get(d.issuer_id, {}).get("universe_id"), norm_universe)
-    ]
-    ordered = sorted(filtered, key=lambda d: (0, d.rank, d.issuer_id) if d.rank is not None else (1, 0, d.issuer_id))
     items = [
         _decision_to_dto(
             d,
@@ -314,9 +590,13 @@ def get_rankings(
             display_map=display_map,
             provenance_map=prov_map,
             wide_panel=wide_panel,
+            active_factor_key=clean_factor_key,
+            norm_convention=norm_convention,
         )
-        for d in ordered
+        for d in page_decisions
     ]
+    page_id_set = {d.issuer_id for d in page_decisions}
+    scoped_display = public_display_map({k: v for k, v in display_map.items() if k in page_id_set})
     return RankingsResponse(
         available=True,
         strategy_id=report.strategy_id,
@@ -330,9 +610,17 @@ def get_rankings(
         cutoff_at=target_cutoff,
         universe=norm_universe,
         convention=norm_convention,
-        total=len(items),
-        rows=items[:limit],
-        display_map=public_display_map(display_map),
+        factor_key=clean_factor_key,
+        factor_label=factor_entry.label,
+        factor_value_kind=factor_entry.value_kind.value,
+        sort_dir=norm_sort_dir,
+        query=clean_q,
+        offset=safe_offset,
+        limit=safe_limit,
+        total=total_count,
+        rows=items,
+        display_map=scoped_display,
+        factor_catalog=catalog,
     )
 
 

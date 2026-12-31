@@ -5,28 +5,62 @@ import { IconSearch } from "@/components/icons";
 import { splitIssuerLabel } from "@/components/label-utils";
 import { ReadStateNotice } from "@/components/read-state";
 import { TraceInputsTable } from "@/components/trace-inputs-table";
+import { TraceVintageExplorer } from "@/components/trace-vintage-explorer";
 import { loadAuthed } from "../../_load";
 
 export const dynamic = "force-dynamic";
 
-export default async function TracePage({ searchParams }: { searchParams: Promise<{ issuer_id?: string; issuer?: string; cutoff?: string }> }) {
+export default async function TracePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ issuer_id?: string; issuer?: string; cutoff?: string; node_key?: string }>;
+}) {
   const params = await searchParams;
   const issuer = params.issuer_id ?? params.issuer ?? "";
+  const nodeKey = params.node_key?.trim() || "";
+
   const { data: bundle, error } = await loadAuthed("/research/trace", async (opts) => {
-    const [trace, coverage] = await Promise.all([
-      issuer ? api.getTrace({ issuer_id: issuer, cutoff: params.cutoff || undefined }, opts) : Promise.resolve(null),
-      api.getPanelCoverage({ strategy_id: DASHBOARD_STRATEGY_ID }, opts).catch(() => null),
+    const [trace, quick] = await Promise.all([
+      issuer
+        ? api.getTrace(
+            {
+              issuer_id: issuer,
+              cutoff: params.cutoff || undefined,
+              node_key: nodeKey || undefined,
+            },
+            opts,
+          )
+        : Promise.resolve(null),
+      !issuer
+        ? api.getRankings({ strategy_id: DASHBOARD_STRATEGY_ID, universe: "topt", limit: 12 }, opts).catch(() => null)
+        : Promise.resolve(null),
     ]);
-    return { trace, decisions: coverage?.decisions ?? [] };
+    return { trace, quickIssuers: quick?.rows ?? [] };
   });
+
   const data = bundle?.trace ?? null;
-  const quickIssuers = (bundle?.decisions ?? []).slice(0, 12);
+  const quickIssuers = bundle?.quickIssuers ?? [];
 
   return (
-    <section aria-labelledby="trace-heading" className="space-y-3 sm:space-y-5">
-      <h1 id="trace-heading" className="text-xl font-bold tracking-tight text-white sm:text-2xl">Lineage Trace</h1>
+    <section aria-labelledby="trace-heading" className="space-y-3 sm:space-y-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h1 id="trace-heading" className="text-xl font-bold tracking-tight text-white sm:text-2xl">
+            Vintages &amp; Raw Provenance
+          </h1>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Trace any (company, factor) from the served query layer down to immutable source captures
+          </p>
+        </div>
+      </div>
 
-      <form method="get" action="/research/trace" className="space-y-2.5 rounded-2xl border border-border/80 bg-card/95 p-3.5 text-xs" data-testid="trace-issuer-picker">
+      <form
+        method="get"
+        action="/research/trace"
+        className="space-y-2.5 rounded-2xl border border-border/80 bg-card/95 p-3.5 text-xs"
+        data-testid="trace-issuer-picker"
+      >
+        {nodeKey && <input type="hidden" name="node_key" value={nodeKey} />}
         {quickIssuers.length > 0 && (
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:flex-wrap">
             {quickIssuers.map((d) => {
@@ -34,7 +68,8 @@ export default async function TracePage({ searchParams }: { searchParams: Promis
               return (
                 <Link
                   key={d.issuer_id}
-                  href={`/research/trace?issuer_id=${encodeURIComponent(d.issuer_id)}&cutoff=${encodeURIComponent(d.cutoff_at)}`}
+                  prefetch={false}
+                  href={`/research/trace?issuer_id=${encodeURIComponent(d.issuer_id)}&cutoff=${encodeURIComponent(d.cutoff_at)}${nodeKey ? `&node_key=${encodeURIComponent(nodeKey)}` : ""}`}
                   className={`shrink-0 whitespace-nowrap rounded-full border px-3 py-1 font-mono text-xs transition active:opacity-80 ${
                     d.issuer_id === issuer
                       ? "border-accent bg-accent/20 font-semibold text-white"
@@ -55,11 +90,14 @@ export default async function TracePage({ searchParams }: { searchParams: Promis
               name="issuer_id"
               defaultValue={issuer}
               aria-label="Issuer ID"
-              placeholder="Paste issuer ID…"
-              className="min-h-[42px] w-full rounded-xl border border-border bg-background/80 pl-9 pr-3 py-1.5 font-mono text-base text-white placeholder:text-muted-foreground focus:border-accent sm:min-h-0 sm:text-xs"
+              placeholder="Paste ticker, CIK, or issuer ID…"
+              className="min-h-[42px] w-full rounded-xl border border-border bg-background/80 pl-9 pr-3 py-1.5 font-mono text-base text-white placeholder:text-muted-foreground focus:border-accent sm:min-h-[36px] sm:text-xs"
             />
           </div>
-          <button type="submit" className="min-h-[42px] shrink-0 rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white transition hover:bg-accent-hover active:opacity-85 sm:min-h-0">
+          <button
+            type="submit"
+            className="min-h-[42px] shrink-0 rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white transition hover:bg-accent-hover active:opacity-85 sm:min-h-[36px]"
+          >
             Inspect
           </button>
         </div>
@@ -70,29 +108,17 @@ export default async function TracePage({ searchParams }: { searchParams: Promis
       {data && !data.available && <ReadStateNotice state={{ kind: "unavailable", reason: data.reason ?? "trace_not_found" }} />}
 
       {data?.available && (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border/80 bg-card/95 px-4 py-3 text-xs">
-            <div className="min-w-0">
-              <div className="font-semibold text-white">{data.label}</div>
-              <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
-                {data.cutoff_at ? `Cutoff ${data.cutoff_at.slice(0, 10)}` : ""}
-                <code data-evidence="true" className="sr-only">{data.issuer_id}</code>
-                <span data-evidence="true" className="sr-only">{data.trace_id}</span>
-              </div>
-            </div>
-            <Link
-              href={`/research/entities/${encodeURIComponent(data.issuer_id)}`}
-              className="shrink-0 rounded-full border border-border bg-card-elevated px-3 py-1 font-medium text-accent-hover hover:border-accent"
-            >
-              Entity →
-            </Link>
+        <div className="space-y-4">
+          <TraceVintageExplorer trace={data} />
+          <div className="space-y-1.5">
+            <h2 className="px-0.5 text-sm font-semibold text-white">Active Snapshot Input Vector</h2>
+            <TraceInputsTable
+              nodeValues={data.node_values ?? []}
+              lineageResultId={data.lineage_result_id ?? null}
+              lineageInputs={data.lineage_inputs as never}
+              mode="lineage"
+            />
           </div>
-          <TraceInputsTable
-            nodeValues={data.node_values ?? []}
-            lineageResultId={data.lineage_result_id ?? null}
-            lineageInputs={data.lineage_inputs as never}
-            mode="lineage"
-          />
         </div>
       )}
     </section>

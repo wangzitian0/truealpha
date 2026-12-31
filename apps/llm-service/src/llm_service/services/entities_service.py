@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, Field
+from truealpha_contracts.metrics import (
+    FOREST_TREE_TEMPLATES,
+    leaf_source_fields_for_factor,
+    resolve_factor_catalog_entry,
+)
 from truealpha_runtime.access import AccessContext
 from truealpha_runtime.issuer_modules_mart import (
     _ANALYST_RATINGS_BY_IDS_SQL,
@@ -24,9 +30,15 @@ from llm_service.services._db import with_mart_readonly
 from llm_service.services._mart import (
     DASHBOARD_STRATEGY_ID,
     EXCLUSION_LABELS,
+    PEG_CONVENTION_DISPLAY_LABELS,
     EntityDisplayItem,
+    FactorCatalogItemDto,
+    FactorCategoryGroupDto,
     HeadFreshnessMixin,
+    PegConventionCellDto,
     StrategyDecisionItemDto,
+    build_factor_catalog_groups,
+    entry_to_catalog_dto,
     external_issuer_id_for_row,
     load_entity_display_items_from_cursor,
     normalize_peg_convention,
@@ -174,6 +186,76 @@ class TraceNodeValueDto(BaseModel):
     reason_codes: list[str] = Field(default_factory=list)
 
 
+class FactorForestNodeDto(BaseModel):
+    node_key: str
+    label: str
+    short_label: str
+    category_id: str
+    tags: list[str] = Field(default_factory=list)
+    node_kind: str
+    value_kind: str
+    value: str | None = None
+    unit: str | None = None
+    period: str | None = None
+    confidence: str | None = None
+    availability_status: str = "unavailable"
+    reason_codes: list[str] = Field(default_factory=list)
+    formula_op: str | None = None
+    formula_display: str | None = None
+    rankable: bool = True
+    history_periods_count: int = 0
+    children: list[FactorForestNodeDto] = Field(default_factory=list)
+
+
+FactorForestNodeDto.model_rebuild()
+
+
+class FactorTreeDto(BaseModel):
+    tree_key: str
+    title: str
+    subtitle: str
+    category_id: str
+    applicable: bool = True
+    applicability_note: str | None = None
+    node_count: int = 0
+    available_count: int = 0
+    roots: list[FactorForestNodeDto] = Field(default_factory=list)
+
+
+class ObservationVintageDto(BaseModel):
+    observation_id: str
+    field_key: str
+    semantic_type: str
+    value: str | None = None
+    currency: str | None = None
+    valid_period: str | None = None
+    form: str | None = None
+    fiscal_year: str | None = None
+    fiscal_period: str | None = None
+    filing_date: str | None = None
+    accession: str | None = None
+    knowable_at: str
+    recorded_at: str
+    parser_version: str
+    mapping_version: str
+    is_restatement: bool = False
+    supersedes_observation_id: str | None = None
+    confidence: str | None = None
+    freshness_state: str = "unknown"
+    is_active_in_served_head: bool = False
+    source_vintage_id: str
+    raw_fetch_id: int | None = None
+    raw_object_id: str | None = None
+    raw_source: str | None = None
+    raw_source_record_id: str | None = None
+    raw_payload_sha256: str | None = None
+    raw_content_type: str | None = None
+    raw_byte_length: int | None = None
+    raw_fetched_at: str | None = None
+    evidence_quote: str | None = None
+    external_filing_url: str | None = None
+
+
 class TraceResponse(BaseModel):
     available: bool = True
     reason: str | None = None
@@ -187,6 +269,12 @@ class TraceResponse(BaseModel):
     lineage_inputs: list[dict[str, Any]] = Field(default_factory=list)
     decision: StrategyDecisionItemDto | None = None
     node_values: list[TraceNodeValueDto] = Field(default_factory=list)
+    selected_node_key: str | None = None
+    selected_node_meta: FactorCatalogItemDto | None = None
+    consumed_leaf_keys: list[str] = Field(default_factory=list)
+    available_nodes: list[FactorCatalogItemDto] = Field(default_factory=list)
+    node_period_history: list[TraceNodeValueDto] = Field(default_factory=list)
+    observation_vintages: list[ObservationVintageDto] = Field(default_factory=list)
 
 
 class ThemePurityRowDto(BaseModel):
@@ -288,6 +376,9 @@ class EntityDetailResponse(HeadFreshnessMixin):
     analyst_ratings: AnalystRatings | None = None
     supply_chain_exposure: SupplyChainExposure | None = None
     display_map: dict[str, EntityDisplayItem] = Field(default_factory=dict)
+    peg_conventions: dict[str, PegConventionCellDto] = Field(default_factory=dict)
+    factor_forest: list[FactorTreeDto] = Field(default_factory=list)
+    factor_groups: list[FactorCategoryGroupDto] = Field(default_factory=list)
 
 
 _TRACE_INPUT_KEYS = (
@@ -462,7 +553,7 @@ def _fetch_trace_nodes_from_cursor(cur: Any, candidates: list[str]) -> list[Trac
         order by v.node_id, v.period, h.advanced_at desc, v.run_id
       ) one_head_per_node
       order by node_key, period desc
-      limit 100
+      limit 500
     """
     cur.execute(node_sql, (candidates,))
     return [
@@ -568,17 +659,173 @@ def _parses_as_instant(value: str) -> bool:
     return True
 
 
+_ACCESSION_RE = re.compile(r"^\d{10}-\d{2}-\d{6}$")
+_OBSERVATION_VINTAGES_SQL = """
+with matched_ids as materialized (
+  select observation_id, semantic_type, knowable_at, recorded_at
+  from (
+    select observation_id, semantic_type, knowable_at, recorded_at
+    from mart.issuer_observation_vintages
+    where subject_id = any(%s::text[])
+    union
+    select observation_id, semantic_type, knowable_at, recorded_at
+    from mart.issuer_observation_vintages
+    where payload_issuer_id = any(%s::text[])
+  ) dedup
+),
+ranked_ids as materialized (
+  select observation_id
+  from (
+    select observation_id,
+           row_number() over (
+             partition by semantic_type
+             order by knowable_at desc, recorded_at desc, observation_id desc
+           ) as rn
+    from matched_ids
+  ) r
+  where r.rn <= 30
+)
+select v.observation_id, v.subject_kind, v.subject_id, v.payload_issuer_id, v.payload_listing_id,
+       v.semantic_type, v.semantic_version, v.valid_from, v.valid_to, v.knowable_at, v.recorded_at,
+       v.parser_version, v.mapping_version, v.is_restatement, v.supersedes_observation_id,
+       v.confidence::text as confidence, v.freshness_state, v.normalized_payload_sha256,
+       v.source_vintage_id, v.source_request_id, v.vintage_record_id, v.source_published_at,
+       v.raw_object_id, v.raw_fetch_id, v.raw_source, v.raw_source_record_id,
+       v.raw_payload_sha256, v.raw_content_type, v.raw_byte_length, v.raw_fetched_at,
+       v.vintage_json, v.scalar_fields
+from ranked_ids r
+join mart.issuer_observation_vintages v using (observation_id)
+order by v.knowable_at desc, v.recorded_at desc, v.observation_id desc
+"""
+_DEFAULT_TRACE_FIELD_KEYS: tuple[str, ...] = tuple(k for k, _, _ in _TRACE_INPUT_KEYS)
+
+
+def _iso_or_str(val: Any) -> str:
+    if val is None:
+        return ""
+    if hasattr(val, "isoformat"):
+        return str(val.isoformat())
+    return str(val)
+
+
+def _sec_edgar_url(cik: str | None, accession: str | None) -> str | None:
+    if not cik or not accession:
+        return None
+    clean_acc = accession.strip()
+    if not _ACCESSION_RE.match(clean_acc):
+        return None
+    clean_cik = "".join(ch for ch in cik if ch.isdigit()).lstrip("0")
+    if not clean_cik:
+        return None
+    return f"https://www.sec.gov/Archives/edgar/data/{clean_cik}/{clean_acc.replace('-', '')}/{clean_acc}-index.htm"
+
+
+def _extract_observation_vintages(
+    obs_rows: list[dict[str, Any]],
+    *,
+    lineage: Any,
+    target_fields: tuple[str, ...],
+    cik: str | None,
+) -> list[ObservationVintageDto]:
+    active_obs_ids: set[str] = set()
+    active_vintage_ids: set[str] = set()
+    if isinstance(lineage, list):
+        for item in lineage:
+            if not isinstance(item, dict):
+                continue
+            if isinstance(oid := item.get("observation_id"), str) and oid:
+                active_obs_ids.add(oid)
+            if isinstance(vid := item.get("source_vintage_id"), str) and vid:
+                active_vintage_ids.add(vid)
+
+    target_set = set(target_fields)
+    out: list[ObservationVintageDto] = []
+    for row in obs_rows:
+        scalars = row.get("scalar_fields") if isinstance(row.get("scalar_fields"), dict) else {}
+        vintage_map = row.get("vintage_json") if isinstance(row.get("vintage_json"), dict) else {}
+        obs_id = str(row.get("observation_id") or "")
+        src_vid = str(row.get("source_vintage_id") or "")
+        is_active = (obs_id in active_obs_ids) or (src_vid in active_vintage_ids)
+        curr = scalars.get("currency")
+        curr_str = str(curr) if isinstance(curr, str) and curr else None
+        raw_fetch_id = row.get("raw_fetch_id")
+        fetch_id_int = int(raw_fetch_id) if isinstance(raw_fetch_id, int) and not isinstance(raw_fetch_id, bool) else None
+        byte_len = row.get("raw_byte_length")
+        byte_len_int = int(byte_len) if isinstance(byte_len, int) and not isinstance(byte_len, bool) else None
+        valid_from_str = _iso_or_str(row.get("valid_from"))[:10] or None
+
+        matched_keys = [k for k in target_fields if k in scalars and scalars[k] is not None]
+        if not matched_keys and target_set:
+            continue
+        for fkey in matched_keys:
+            f_meta = vintage_map.get(fkey) if isinstance(vintage_map.get(fkey), dict) else {}
+            acc = str(f_meta["accession"]) if f_meta.get("accession") else None
+            quote = f_meta.get("evidence_ref") or f_meta.get("raw")
+            quote_str = str(quote) if quote is not None and str(quote).strip() else None
+            period_val = (
+                str(f_meta["period_end"])
+                if f_meta.get("period_end")
+                else valid_from_str
+            )
+            out.append(
+                ObservationVintageDto(
+                    observation_id=obs_id,
+                    field_key=fkey,
+                    semantic_type=str(row.get("semantic_type") or ""),
+                    value=str(scalars[fkey]),
+                    currency=curr_str if fkey not in {"headcount", "employees_total", "shares_outstanding"} else None,
+                    valid_period=period_val,
+                    form=str(f_meta["form"]) if f_meta.get("form") else None,
+                    fiscal_year=str(f_meta["fy"]) if f_meta.get("fy") is not None else None,
+                    fiscal_period=str(f_meta["fp"]) if f_meta.get("fp") else None,
+                    filing_date=str(f_meta["filed"]) if f_meta.get("filed") else None,
+                    accession=acc,
+                    knowable_at=_iso_or_str(row.get("knowable_at")),
+                    recorded_at=_iso_or_str(row.get("recorded_at")),
+                    parser_version=str(row.get("parser_version") or ""),
+                    mapping_version=str(row.get("mapping_version") or ""),
+                    is_restatement=bool(row.get("is_restatement")),
+                    supersedes_observation_id=(
+                        str(row["supersedes_observation_id"]) if row.get("supersedes_observation_id") else None
+                    ),
+                    confidence=str(row["confidence"]) if row.get("confidence") is not None else None,
+                    freshness_state=str(row.get("freshness_state") or "unknown"),
+                    is_active_in_served_head=is_active,
+                    source_vintage_id=src_vid,
+                    raw_fetch_id=fetch_id_int,
+                    raw_object_id=str(row["raw_object_id"]) if row.get("raw_object_id") else None,
+                    raw_source=str(row["raw_source"]) if row.get("raw_source") else None,
+                    raw_source_record_id=str(row["raw_source_record_id"]) if row.get("raw_source_record_id") else None,
+                    raw_payload_sha256=str(row["raw_payload_sha256"]) if row.get("raw_payload_sha256") else None,
+                    raw_content_type=str(row["raw_content_type"]) if row.get("raw_content_type") else None,
+                    raw_byte_length=byte_len_int,
+                    raw_fetched_at=_iso_or_str(row.get("raw_fetched_at")) or None,
+                    evidence_quote=quote_str,
+                    external_filing_url=_sec_edgar_url(cik, acc),
+                )
+            )
+    return out
+
+
 def get_trace(
     context: AccessContext,
     *,
     issuer_id: str,
     cutoff: str | None = None,
+    node_key: str | None = None,
     candidates: list[str] | None = None,
     database_url: str | None = None,
 ) -> TraceResponse:
     del context
     if cutoff is not None and not _parses_as_instant(cutoff):
         return TraceResponse(available=False, reason="invalid_cutoff", issuer_id=issuer_id)
+
+    clean_node_key = (node_key or "").strip() or None
+    target_fields = (
+        leaf_source_fields_for_factor(clean_node_key)
+        if clean_node_key
+        else _DEFAULT_TRACE_FIELD_KEYS
+    ) or _DEFAULT_TRACE_FIELD_KEYS
 
     def _q(
         cur: Any,
@@ -589,6 +836,7 @@ def get_trace(
         list[TraceNodeValueDto],
         str | None,
         list[dict[str, Any]],
+        list[ObservationVintageDto],
     ]:
         if candidates is not None:
             cand = list(candidates)
@@ -610,18 +858,50 @@ def get_trace(
         nodes = _fetch_trace_nodes_from_cursor(cur, cand)
         res_id: str | None = None
         lin_inputs: list[dict[str, Any]] = []
+        raw_lineage: Any = None
+        list_id: str | None = None
         target_cutoff = resolved_dec.cutoff_at if resolved_dec else cutoff
         if run_id and target_cutoff:
-            res_id, list_id, lineage = read_trace_lineage(cur, run_id, resolved_iid, target_cutoff)
-            lin_inputs = _extract_lineage_inputs(lineage, list_id)
-        return resolved_dec, resolved_iid, corpus_sha, nodes, res_id, lin_inputs
+            res_id, list_id, raw_lineage = read_trace_lineage(cur, run_id, resolved_iid, target_cutoff, cand)
+            lin_inputs = _extract_lineage_inputs(raw_lineage, list_id)
+        obs_cands = list(dict.fromkeys([*cand, *([list_id] if list_id else [])]))
+        cur.execute(_OBSERVATION_VINTAGES_SQL, (obs_cands, obs_cands))
+        obs_rows = [r for r in cur.fetchall() if isinstance(r, dict)]
+        cik_vals = _extract_cik_candidates(obs_cands)
+        vintages = _extract_observation_vintages(
+            obs_rows,
+            lineage=raw_lineage,
+            target_fields=target_fields,
+            cik=cik_vals[0] if cik_vals else None,
+        )
+        return resolved_dec, resolved_iid, corpus_sha, nodes, res_id, lin_inputs, vintages
 
-    resolved_dec, resolved_iid, corpus_sha, nodes, lineage_result_id, lineage_inputs = with_mart_readonly(
-        _q, database_url=database_url
+    resolved_dec, resolved_iid, corpus_sha, nodes, lineage_result_id, lineage_inputs, observation_vintages = (
+        with_mart_readonly(_q, database_url=database_url)
+    )
+    node_unit_map: dict[str, str | None] = {}
+    for n in nodes:
+        node_unit_map.setdefault(n.node_key, n.unit)
+    available_nodes = [
+        entry_to_catalog_dto(resolve_factor_catalog_entry(k, unit=node_unit_map.get(k)), unit=node_unit_map.get(k))
+        for k in sorted(dict.fromkeys([*node_unit_map.keys(), *_DEFAULT_TRACE_FIELD_KEYS]))
+    ]
+    selected_meta = (
+        entry_to_catalog_dto(
+            resolve_factor_catalog_entry(clean_node_key, unit=node_unit_map.get(clean_node_key)),
+            unit=node_unit_map.get(clean_node_key),
+        )
+        if clean_node_key
+        else None
+    )
+    period_history = (
+        [n for n in nodes if n.node_key == clean_node_key]
+        if clean_node_key
+        else []
     )
     return TraceResponse(
-        available=resolved_dec is not None or bool(nodes),
-        reason=None if (resolved_dec or nodes) else "trace_not_found",
+        available=resolved_dec is not None or bool(nodes) or bool(observation_vintages),
+        reason=None if (resolved_dec or nodes or observation_vintages) else "trace_not_found",
         trace_id=resolved_dec.trace_id if resolved_dec else "",
         issuer_id=resolved_iid,
         label=resolved_dec.label if resolved_dec else resolved_iid,
@@ -631,6 +911,12 @@ def get_trace(
         lineage_inputs=lineage_inputs,
         decision=resolved_dec,
         node_values=nodes,
+        selected_node_key=clean_node_key,
+        selected_node_meta=selected_meta,
+        consumed_leaf_keys=list(target_fields),
+        available_nodes=available_nodes,
+        node_period_history=period_history,
+        observation_vintages=observation_vintages,
     )
 
 
@@ -871,6 +1157,216 @@ def _apply_entity_peg_convention(
     ]
 
 
+def _build_entity_peg_conventions(
+    decision_row: dict[str, Any] | None,
+    node_values: list[TraceNodeValueDto],
+) -> dict[str, PegConventionCellDto]:
+    out: dict[str, PegConventionCellDto] = {
+        "historical_cagr": PegConventionCellDto(
+            convention="historical_cagr",
+            label=PEG_CONVENTION_DISPLAY_LABELS["historical_cagr"],
+            peg=_opt_str(decision_row, "peg"),
+            peg_rank=_opt_int(decision_row, "peg_rank"),
+            reason_codes=[str(c) for c in ((decision_row or {}).get("peg_reason_codes") or ())],
+        )
+    }
+    for conv, (target_key, fallback_reason) in _PEG_NODE_TARGETS.items():
+        rank_key = f"{target_key}_rank"
+        node = next((n for n in node_values if n.node_key == target_key), None)
+        node_rank = next((n for n in node_values if n.node_key == rank_key and n.value is not None), None)
+        if node is not None and node.value is not None:
+            rank_int: int | None = None
+            if node_rank and node_rank.value:
+                try:
+                    rank_int = int(Decimal(node_rank.value))
+                except (ValueError, ArithmeticError):
+                    rank_int = None
+            out[conv] = PegConventionCellDto(
+                convention=conv,
+                label=PEG_CONVENTION_DISPLAY_LABELS[conv],
+                peg=node.value,
+                peg_rank=rank_int,
+                reason_codes=[],
+            )
+        else:
+            reasons = list(node.reason_codes) if node is not None and node.reason_codes else [fallback_reason]
+            out[conv] = PegConventionCellDto(
+                convention=conv,
+                label=PEG_CONVENTION_DISPLAY_LABELS[conv],
+                peg=None,
+                peg_rank=None,
+                reason_codes=reasons,
+            )
+    return out
+
+
+def _build_entity_factor_forest(
+    *,
+    decision: StrategyDecisionItemDto | None,
+    node_values: list[TraceNodeValueDto],
+    basic_info: IssuerBasicInfoDto | None,
+) -> tuple[list[FactorTreeDto], list[FactorCategoryGroupDto]]:
+    """Build multi-tree recursive computation forest in pure Python from already-fetched entity queries."""
+    latest_by_key: dict[str, TraceNodeValueDto] = {}
+    history_counts: dict[str, int] = {}
+    unit_map: dict[str, str | None] = {}
+    for n in node_values:
+        history_counts[n.node_key] = history_counts.get(n.node_key, 0) + 1
+        unit_map.setdefault(n.node_key, n.unit)
+        if n.node_key not in latest_by_key:
+            latest_by_key[n.node_key] = n
+
+    composite_values: dict[str, tuple[str | None, str | None, str, list[str]]] = {}
+    if decision is not None:
+        d_avail = decision.availability
+        d_conf = decision.confidence
+        d_cut = decision.cutoff_at[:10] if decision.cutoff_at else None
+        composite_values.update(
+            {
+                "valuation_gap": (decision.valuation_gap, d_cut, d_avail, []),
+                "tier": (decision.tier, d_cut, "available" if decision.tier else "unavailable", []),
+                "outcome": (decision.outcome, d_cut, "available", []),
+                "valuation_basis": (decision.valuation_basis, d_cut, "available" if decision.valuation_basis else "unavailable", []),
+                "current_multiple": (decision.current_multiple, d_cut, "available" if decision.current_multiple else "unavailable", []),
+                "target_multiple": (decision.target_multiple, d_cut, "available" if decision.target_multiple else "unavailable", []),
+                "target_weight": (decision.target_weight, d_cut, "available" if decision.target_weight else "unavailable", []),
+                "capital_adjusted_labor_efficiency": (
+                    decision.capital_adjusted_labor_efficiency,
+                    d_cut,
+                    "available" if decision.capital_adjusted_labor_efficiency else "unavailable",
+                    [],
+                ),
+                "peg": (
+                    decision.peg,
+                    d_cut,
+                    "available" if decision.peg else "unavailable",
+                    list(decision.peg_reason_codes or ()),
+                ),
+                "confidence": (d_conf, d_cut, "available" if d_conf else "unavailable", []),
+            }
+        )
+        if decision.current_price_to_sales is not None:
+            composite_values.setdefault("price_to_sales", (decision.current_price_to_sales, d_cut, "available", []))
+        if decision.current_price_to_gross_profit is not None:
+            composite_values.setdefault(
+                "price_to_gross_profit", (decision.current_price_to_gross_profit, d_cut, "available", [])
+            )
+    if basic_info is not None:
+        b_cut = basic_info.as_of_cutoff[:10] if basic_info.as_of_cutoff else None
+        if basic_info.market_cap and "market_cap" not in latest_by_key:
+            composite_values.setdefault("market_cap", (basic_info.market_cap, b_cut, "available", []))
+        if basic_info.shares_outstanding and "shares_outstanding" not in latest_by_key:
+            composite_values.setdefault("shares_outstanding", (basic_info.shares_outstanding, b_cut, "available", []))
+        if basic_info.close_price and "price" not in latest_by_key:
+            composite_values.setdefault("price", (basic_info.close_price, b_cut, "available", []))
+
+    visited_keys: set[str] = set()
+
+    def _build_node(key: str, *, stack: frozenset[str] = frozenset()) -> FactorForestNodeDto:
+        visited_keys.add(key)
+        node = latest_by_key.get(key)
+        entry = resolve_factor_catalog_entry(key, unit=node.unit if node else None)
+        comp = composite_values.get(key)
+        if comp is not None and (node is None or key in {"valuation_gap", "tier", "outcome", "current_multiple", "target_multiple", "target_weight", "peg", "confidence", "capital_adjusted_labor_efficiency"}):
+            val, period, avail, reasons = comp
+            conf = decision.confidence if decision else None
+            unit = node.unit if node else None
+        elif node is not None:
+            val, period, avail, reasons = node.value, node.period, node.availability_status, list(node.reason_codes)
+            conf = node.confidence
+            unit = node.unit
+        elif comp is not None:
+            val, period, avail, reasons = comp
+            conf = basic_info.market_cap_confidence if (key == "market_cap" and basic_info) else (decision.confidence if decision else None)
+            unit = None
+        else:
+            val, period, avail, reasons, conf, unit = None, None, "unavailable", [], None, None
+
+        children_dtos: list[FactorForestNodeDto] = []
+        if key not in stack:
+            next_stack = stack | {key}
+            for child_key in entry.children:
+                if child_key in next_stack:
+                    continue
+                children_dtos.append(_build_node(child_key, stack=next_stack))
+        return FactorForestNodeDto(
+            node_key=key,
+            label=entry.label,
+            short_label=entry.short_label,
+            category_id=entry.category_id,
+            tags=list(entry.tags),
+            node_kind=entry.node_kind.value,
+            value_kind=entry.value_kind.value,
+            value=val,
+            unit=unit,
+            period=period,
+            confidence=conf,
+            availability_status=avail,
+            reason_codes=reasons,
+            formula_op=entry.formula_op,
+            formula_display=entry.formula_display,
+            rankable=entry.rankable,
+            history_periods_count=history_counts.get(key, 0),
+            children=children_dtos,
+        )
+
+    def _count_tree(roots: list[FactorForestNodeDto]) -> tuple[int, int]:
+        total = 0
+        avail = 0
+        seen_local: set[str] = set()
+
+        def _walk(n: FactorForestNodeDto) -> None:
+            nonlocal total, avail
+            if n.node_key not in seen_local:
+                seen_local.add(n.node_key)
+                total += 1
+                if n.value is not None:
+                    avail += 1
+            for ch in n.children:
+                _walk(ch)
+
+        for r in roots:
+            _walk(r)
+        return total, avail
+
+    active_metric = (decision.labor_efficiency_metric or "") if decision else ""
+    trees: list[FactorTreeDto] = []
+    for tpl in FOREST_TREE_TEMPLATES:
+        roots = [_build_node(rk) for rk in tpl.root_keys]
+        if tpl.tree_key == "fundamentals_and_scale":
+            extras = [
+                k
+                for k in sorted(latest_by_key.keys())
+                if k not in visited_keys and not k.endswith("_rank")
+            ]
+            for ek in extras:
+                roots.append(_build_node(ek))
+        t_total, t_avail = _count_tree(roots)
+        applicable = True
+        note = tpl.applicability_note
+        if tpl.tree_key == "gppe_banking_tce":
+            applicable = active_metric == "gppe_banking_tce_v1" or t_avail > 0
+            note = "Active branch" if active_metric == "gppe_banking_tce_v1" else "Financial institutions only"
+        elif tpl.tree_key == "gppe_uniform" and active_metric == "gppe_uniform_charge_v0":
+            note = "Active branch"
+        trees.append(
+            FactorTreeDto(
+                tree_key=tpl.tree_key,
+                title=tpl.title,
+                subtitle=tpl.subtitle,
+                category_id=tpl.category_id,
+                applicable=applicable,
+                applicability_note=note,
+                node_count=t_total,
+                available_count=t_avail,
+                roots=roots,
+            )
+        )
+
+    groups = build_factor_catalog_groups(unit_map, include_non_rankable=True)
+    return trees, groups
+
+
 def get_entity_detail(
     context: AccessContext,
     *,
@@ -887,7 +1383,13 @@ def get_entity_detail(
         decision_row = _fetch_company_decision_from_cursor(cur, cand, legacy_by_entity)
         decisions = [_decision_row_to_dto(decision_row, display_map=display_map)] if decision_row else []
         node_values = _fetch_trace_nodes_from_cursor(cur, cand)
+        peg_conventions = _build_entity_peg_conventions(decision_row, node_values)
         decisions = _apply_entity_peg_convention(decisions, node_values, convention)
+        factor_forest, factor_groups = _build_entity_factor_forest(
+            decision=decisions[0] if decisions else None,
+            node_values=node_values,
+            basic_info=basic_info,
+        )
         themes = _fetch_company_themes_from_cursor(cur, cand)
         sc_row = _fetch_module_row_from_cursor(cur, _SUPPLY_CHAIN_BY_IDS_SQL, cand)
         ar_row = _fetch_module_row_from_cursor(cur, _ANALYST_RATINGS_BY_IDS_SQL, cand)
@@ -929,6 +1431,9 @@ def get_entity_detail(
             analyst_ratings=ratings,
             supply_chain_exposure=supply,
             display_map=public_display_map(display_map),
+            peg_conventions=peg_conventions,
+            factor_forest=factor_forest,
+            factor_groups=factor_groups,
         )
 
     return with_mart_readonly(_q, database_url=database_url)

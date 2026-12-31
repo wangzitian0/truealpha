@@ -221,6 +221,7 @@ grant select on mart.question_coverage_report to app_ops_reader;
 grant select on mart.datahub_confidence_report to app_ops_reader;
 grant select on mart.capture_issuer_lineage to mart_readonly;
 grant select on mart.capture_issuer_lineage to app_ops_reader;
+grant select on mart.capture_snapshot_universe_members, mart.issuer_observation_vintages to mart_readonly, app_ops_reader;
 grant select on mart.oracle_outcomes to app_ops_reader;
 grant select on mart.cell_confidence to app_ops_reader;
 grant select on mart.fund_virtual_company to app_ops_reader;

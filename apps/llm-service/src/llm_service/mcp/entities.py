@@ -46,6 +46,7 @@ class EntitiesThemesToolRequest(_ToolModel):
 class EntitiesTraceToolRequest(_ToolModel):
     issuer_id: str
     cutoff: str | None = None
+    node_key: str | None = None
 
 
 class EntitiesIssuerModuleToolRequest(BaseModel):
@@ -106,7 +107,12 @@ def register_entities_tools(
         annotations=_TOOL_POLICIES["entities_trace"].annotations(),
     )
     def entities_trace(request: EntitiesTraceToolRequest) -> TraceResponse:
-        return get_trace(resolve_mcp_access_context(), issuer_id=request.issuer_id, cutoff=request.cutoff)
+        return get_trace(
+            resolve_mcp_access_context(),
+            issuer_id=request.issuer_id,
+            cutoff=request.cutoff,
+            node_key=request.node_key,
+        )
 
     @server.tool(
         name="entities_supply_chain",

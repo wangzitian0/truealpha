@@ -162,3 +162,27 @@ def test_banking_tce_defaults_missing_preferred_stock_value_to_zero() -> None:
     wide_row = evaluate_wide_panel(wide, targets=("gppe_banking_tce_v1",), include_confidence=True).row(0, named=True)
     assert wide_row["gppe_banking_tce_v1"] == pytest.approx(float(expected), rel=1e-12)
     assert wide_row["conf__gppe_banking_tce_v1"] == pytest.approx(0.85)
+
+
+def test_factor_catalog_matches_polars_panel_expression_dependencies() -> None:
+    """Declarative forest DAG in truealpha_contracts.metrics must stay 1:1 with Polars PANEL_EXPRESSIONS."""
+    from factors.panel import PANEL_EXPRESSIONS, consumed_columns
+    from truealpha_contracts.metrics import (
+        FACTOR_CATALOG,
+        leaf_source_fields_for_factor,
+        resolve_factor_catalog_entry,
+    )
+
+    for key, expr in PANEL_EXPRESSIONS.items():
+        assert key in FACTOR_CATALOG, f"PANEL_EXPRESSIONS key {key!r} missing from FACTOR_CATALOG"
+        entry = resolve_factor_catalog_entry(key)
+        assert set(entry.children) == set(consumed_columns(expr)), (
+            f"{key}: catalog children {entry.children} != consumed_columns {consumed_columns(expr)}"
+        )
+
+    assert "headcount" in leaf_source_fields_for_factor("gppe_uniform_charge_v0")
+    assert "gross_profit" in leaf_source_fields_for_factor("gppe_uniform_charge_v0")
+    assert "total_assets" in leaf_source_fields_for_factor("gppe_uniform_charge_v0")
+    dyn = resolve_factor_catalog_entry("custom_experimental_alpha", unit="pct")
+    assert dyn.category_id == "extended_factors"
+    assert dyn.value_kind.value == "percentage"
