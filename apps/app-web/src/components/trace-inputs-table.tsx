@@ -1,5 +1,6 @@
+import type { CSSProperties } from "react";
 import type { Schemas } from "@/client/api";
-import { formatCell, formatNumberMagnitude, formatRatio } from "@/client/format";
+import { formatNumberMagnitude, formatRatio } from "@/client/format";
 
 export type TraceNodeValue = Schemas["TraceNodeValueDto"];
 
@@ -37,35 +38,51 @@ export function TraceInputsTable({
           accession: n.availability_status,
           source: (n.reason_codes ?? []).join(", ") || null,
         }));
+  const colHeaders = [
+    "Input",
+    "Value",
+    "Period",
+    resolvedMode === "lineage" ? "Knowable at" : "Confidence",
+    resolvedMode === "lineage" ? "Accession" : "Availability",
+    "Source",
+  ] as const;
+  const colVars: CSSProperties = {};
+  const varRecord = colVars as Record<string, string>;
+  colHeaders.forEach((label, idx) => {
+    varRecord[`--th-${idx + 1}`] = JSON.stringify(label);
+  });
   return (
     <>
       {resolvedMode === "lineage" && (
-        <p className="mt-1 text-xs text-gray-500">{`Core result: ${lineageResultId ?? NR}.`}</p>
+        <p className="mt-1 text-xs text-muted-foreground">{`Core result: ${lineageResultId ?? NR}.`}</p>
       )}
-      <table className="mt-2 w-full text-left text-xs" data-testid="trace-inputs">
-        <thead className="text-gray-500">
-          <tr>
-            <th className="pr-4 font-normal">Input</th>
-            <th className="pr-4 font-normal">Value</th>
-            <th className="pr-4 font-normal">Period</th>
-            <th className="pr-4 font-normal">{resolvedMode === "lineage" ? "Knowable at" : "Confidence"}</th>
-            <th className="pr-4 font-normal">{resolvedMode === "lineage" ? "Accession" : "Availability"}</th>
-            <th className="font-normal">Source</th>
-          </tr>
-        </thead>
-        <tbody className="font-mono text-gray-300">
-          {rows.map((r) => (
-            <tr key={`${r.key}-${r.period ?? ""}`} data-input={r.key} className="border-t border-border">
-              <td className="py-1 pr-4 text-gray-200">{r.key}</td>
-              <td data-field="value" className="py-1 pr-4 tabular-nums">{r.value ? (formatNumberMagnitude(r.value.split(" ")[0]) ? `${formatNumberMagnitude(r.value.split(" ")[0])}${r.value.includes(" ") ? ` ${r.value.split(" ").slice(1).join(" ")}` : ""}` : r.value) : NR}</td>
-              <td data-field="period" className="py-1 pr-4">{r.period || NR}</td>
-              <td data-field="knowable_at" className="py-1 pr-4">{r.knowable_at || NR}</td>
-              <td data-field="accession" className="py-1 pr-4">{r.accession || NR}</td>
-              <td data-field="source" className="py-1 text-gray-400">{r.source || NR}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <div className="ta-table-shell mt-2 overflow-hidden rounded-xl border border-border/70 bg-background/40" data-mobile-view="cards">
+        <div className="ta-table-scroll" tabIndex={0} role="region" aria-label={resolvedMode === "lineage" ? "Trace lineage inputs" : "Metric forest nodes"}>
+          <table className="w-full text-left text-xs" data-testid="trace-inputs" style={colVars}>
+            <thead className="bg-card-elevated text-muted-foreground">
+              <tr>
+                {colHeaders.map((h, i) => (
+                  <th key={h} scope="col" className={i < colHeaders.length - 1 ? "px-3 py-2 pr-4 font-medium" : "px-3 py-2 font-medium"}>
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="font-mono text-gray-200">
+              {rows.map((r) => (
+                <tr key={`${r.key}-${r.period ?? ""}`} data-input={r.key} className="border-t border-border/70">
+                  <td className="px-3 py-2 pr-4 font-medium text-white">{r.key}</td>
+                  <td data-field="value" className="px-3 py-2 pr-4 tabular-nums">{r.value ? (formatNumberMagnitude(r.value.split(" ")[0]) ? `${formatNumberMagnitude(r.value.split(" ")[0])}${r.value.includes(" ") ? ` ${r.value.split(" ").slice(1).join(" ")}` : ""}` : r.value) : NR}</td>
+                  <td data-field="period" className="px-3 py-2 pr-4">{r.period || NR}</td>
+                  <td data-field="knowable_at" className="px-3 py-2 pr-4">{r.knowable_at || NR}</td>
+                  <td data-field="accession" className="px-3 py-2 pr-4">{r.accession || NR}</td>
+                  <td data-field="source" className="px-3 py-2 text-muted-foreground">{r.source || NR}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </>
   );
 }

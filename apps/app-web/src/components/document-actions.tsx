@@ -28,16 +28,16 @@ export function CreateDocumentForm() {
   }
 
   return (
-    <form onSubmit={submit} className="rounded-xl border border-border bg-card p-5 space-y-3">
-      <div className="flex flex-wrap gap-3">
+    <form onSubmit={submit} className="space-y-3 rounded-2xl border border-border/80 bg-card/90 p-4 sm:p-5">
+      <div className="flex flex-col gap-2.5 sm:flex-row">
         <input
           value={sourceId}
           onChange={(e) => setSourceId(e.target.value)}
           placeholder="Artifact ID (e.g. note:nvda-2026q3)"
           required
-          className="flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm text-white"
+          className="min-h-[44px] flex-1 rounded-xl border border-border bg-background/80 px-3.5 py-2 text-base text-white placeholder:text-muted-foreground focus:border-accent sm:min-h-0 sm:text-sm"
         />
-        <button type="submit" disabled={busy} className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
+        <button type="submit" disabled={busy} className="min-h-[44px] rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white transition hover:bg-accent-hover active:opacity-85 disabled:opacity-50 sm:min-h-0">
           {busy ? "Saving..." : "Save note"}
         </button>
       </div>
@@ -47,7 +47,7 @@ export function CreateDocumentForm() {
         placeholder="Research note or markdown..."
         rows={3}
         required
-        className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-white"
+        className="w-full rounded-xl border border-border bg-background/80 px-3.5 py-2.5 text-base text-white placeholder:text-muted-foreground focus:border-accent sm:text-sm"
       />
       {error && <p className="text-xs text-rose-400">{error}</p>}
     </form>
@@ -70,7 +70,7 @@ export function DeleteDocumentButton({ documentId }: { documentId: string }) {
           setBusy(false);
         }
       }}
-      className="rounded border border-rose-500/40 px-2 py-1 text-xs text-rose-300 hover:bg-rose-500/10 disabled:opacity-50"
+      className="rounded-xl border border-rose-500/40 px-3 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/10 active:opacity-80 disabled:opacity-50"
     >
       Delete
     </button>

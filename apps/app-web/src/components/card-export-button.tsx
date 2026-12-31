@@ -4,6 +4,7 @@ import { useState } from "react";
 import { api, ApiError } from "@/client/api";
 import { renderCardHtmlToPngBlob, triggerBlobDownload } from "@/client/card-png";
 import type { PegGrowthConvention } from "@/client/strategy";
+import { IconDownload, IconImage } from "@/components/icons";
 import { universesWithRole } from "@/contracts/universes";
 
 interface CardExportButtonProps {
@@ -112,7 +113,7 @@ export function CardExportButton({
   const busy = downloading || pngBusy || queueBusy;
 
   return (
-    <div className="inline-flex flex-col items-end gap-1.5">
+    <div className="flex w-full flex-col items-stretch gap-1.5 sm:inline-flex sm:w-auto sm:items-end">
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -123,10 +124,11 @@ export function CardExportButton({
           data-export-format={format}
           data-export-convention={convention}
           data-export-universe={universe}
-          className="inline-flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 px-3.5 py-1.5 text-xs font-semibold text-accent transition hover:border-accent hover:bg-accent/20 focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50"
+          className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-accent/45 bg-accent/15 px-3.5 py-2 text-xs font-semibold text-accent-hover transition hover:border-accent hover:bg-accent/25 active:opacity-80 disabled:opacity-50 sm:min-h-0 sm:flex-none"
           title="Export 1080x1440 3:4 portrait HTML card for Xiaohongshu"
         >
-          {downloading ? "Exporting..." : effectiveKindLabel(kind, issuerId)}
+          <IconDownload className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{downloading ? "Exporting..." : effectiveKindLabel(kind, issuerId)}</span>
         </button>
         {format === "html" && (
           <button
@@ -134,21 +136,22 @@ export function CardExportButton({
             onClick={() => runExport("html", true)}
             disabled={busy}
             data-testid="card-export-png-button"
-            className="inline-flex items-center rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold text-gray-200 transition hover:border-accent hover:text-white disabled:opacity-50"
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-border bg-card-elevated px-3 py-2 text-xs font-semibold text-gray-200 transition hover:border-accent hover:text-white active:opacity-80 disabled:opacity-50 sm:min-h-0"
             title="Download 1080x1440 PNG image"
           >
-            {pngBusy ? "Rendering PNG..." : "Download PNG (1080×1440)"}
+            <IconImage className="h-3.5 w-3.5 shrink-0" />
+            <span>{pngBusy ? "Rendering PNG..." : "Download PNG (1080×1440)"}</span>
           </button>
         )}
       </div>
       {notMaterialized && (
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center gap-2 sm:justify-end">
           <button
             type="button"
             onClick={() => runExport("json", false)}
             disabled={busy}
             data-testid="card-export-json-fallback"
-            className="rounded border border-border px-2.5 py-1 text-[11px] text-gray-300 hover:border-accent"
+            className="rounded-xl border border-border bg-card px-3 py-1.5 text-xs text-gray-200 hover:border-accent active:opacity-80"
           >
             Download JSON Verdict
           </button>
@@ -158,16 +161,16 @@ export function CardExportButton({
               onClick={queueMaterialization}
               disabled={busy}
               data-testid="card-materialize-button"
-              className="rounded border border-sky-700 bg-sky-950/60 px-2.5 py-1 text-[11px] text-sky-300 hover:border-sky-400"
+              className="rounded-xl border border-sky-700 bg-sky-950/60 px-3 py-1.5 text-xs text-sky-300 hover:border-sky-400 active:opacity-80"
             >
               {queueBusy ? "Queuing..." : "Queue HTML Materialization"}
             </button>
           )}
         </div>
       )}
-      {noticeMessage && <span className="max-w-xs text-right text-[11px] text-emerald-300">{noticeMessage}</span>}
+      {noticeMessage && <span className="max-w-xs text-left text-[11px] text-emerald-300 sm:text-right">{noticeMessage}</span>}
       {errorMessage && (
-        <span role="alert" className="max-w-xs text-right text-[11px] text-amber-300">
+        <span role="alert" className="max-w-xs text-left text-[11px] text-amber-300 sm:text-right">
           {errorMessage}
         </span>
       )}

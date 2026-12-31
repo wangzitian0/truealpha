@@ -67,7 +67,7 @@ export function HeadRollbackControl({ heads = [], captureRuns = [] }: Props) {
   return (
     <details
       data-testid="head-rollback-control"
-      className="rounded-xl border border-amber-500/30 bg-card/70 p-4 text-sm"
+      className="rounded-2xl border border-amber-500/35 bg-card/80 p-4 text-sm"
     >
       <summary className="cursor-pointer font-semibold text-amber-300">
         Head rollback (append-only pointer advance)
@@ -79,7 +79,7 @@ export function HeadRollbackControl({ heads = [], captureRuns = [] }: Props) {
             <select
               value={selectedHeadIdx}
               onChange={(e) => selectHead(Number(e.target.value))}
-              className="w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono text-xs"
+              className="min-h-[44px] w-full rounded-xl border border-border bg-background px-3 py-2 font-mono text-base sm:min-h-0 sm:py-1.5 sm:text-xs"
             >
               {heads.map((h, i) => (
                 <option key={`${String(h.universe_id)}-${String(h.factor_id)}-${i}`} value={i}>
@@ -98,7 +98,7 @@ export function HeadRollbackControl({ heads = [], captureRuns = [] }: Props) {
             value={universeId}
             onChange={(e) => setUniverseId(e.target.value)}
             placeholder="universe:topt-us-v1"
-            className="w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono text-xs"
+            className="min-h-[44px] w-full rounded-xl border border-border bg-background px-3 py-2 font-mono text-base sm:min-h-0 sm:py-1.5 sm:text-xs"
           />
         </label>
         <label className="space-y-1 text-xs text-gray-300">
@@ -109,7 +109,7 @@ export function HeadRollbackControl({ heads = [], captureRuns = [] }: Props) {
             value={universeVersion}
             onChange={(e) => setUniverseVersion(e.target.value)}
             placeholder="2026-11-01"
-            className="w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono text-xs"
+            className="min-h-[44px] w-full rounded-xl border border-border bg-background px-3 py-2 font-mono text-base sm:min-h-0 sm:py-1.5 sm:text-xs"
           />
         </label>
         <label className="space-y-1 text-xs text-gray-300">
@@ -119,7 +119,7 @@ export function HeadRollbackControl({ heads = [], captureRuns = [] }: Props) {
             required
             value={factorId}
             onChange={(e) => setFactorId(e.target.value)}
-            className="w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono text-xs"
+            className="min-h-[44px] w-full rounded-xl border border-border bg-background px-3 py-2 font-mono text-base sm:min-h-0 sm:py-1.5 sm:text-xs"
           />
         </label>
         <label className="space-y-1 text-xs text-gray-300">
@@ -131,7 +131,7 @@ export function HeadRollbackControl({ heads = [], captureRuns = [] }: Props) {
               onChange={(e) => {
                 if (e.target.value) setTargetRunId(e.target.value);
               }}
-              className="mb-1 w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono text-xs"
+              className="mb-1 min-h-[44px] w-full rounded-xl border border-border bg-background px-3 py-2 font-mono text-base sm:min-h-0 sm:py-1.5 sm:text-xs"
             >
               <option value="">Select a known capture run or type below…</option>
               {captureRuns.map((r, i) => (
@@ -148,7 +148,7 @@ export function HeadRollbackControl({ heads = [], captureRuns = [] }: Props) {
             onChange={(e) => setTargetRunId(e.target.value)}
             placeholder="capture-run:..."
             list="capture-run-choices"
-            className="w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono text-xs"
+            className="min-h-[44px] w-full rounded-xl border border-border bg-background px-3 py-2 font-mono text-base sm:min-h-0 sm:py-1.5 sm:text-xs"
           />
           {captureRuns.length > 0 && (
             <datalist id="capture-run-choices">
@@ -168,14 +168,14 @@ export function HeadRollbackControl({ heads = [], captureRuns = [] }: Props) {
             value={reason}
             onChange={(e) => setReason(e.target.value)}
             placeholder="Why this pointer should point to the target capture run"
-            className="w-full rounded border border-border bg-background px-2.5 py-1.5 text-xs"
+            className="min-h-[44px] w-full rounded-xl border border-border bg-background px-3 py-2 text-base sm:min-h-0 sm:py-1.5 sm:text-xs"
           />
         </label>
         <div className="flex flex-wrap items-center gap-3 md:col-span-2">
           <button
             type="submit"
             disabled={state.kind === "submitting"}
-            className="rounded-lg border border-amber-400/50 bg-amber-500/20 px-4 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/30 disabled:opacity-50"
+            className="min-h-[44px] w-full rounded-xl border border-amber-400/50 bg-amber-500/20 px-4 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/30 active:opacity-85 disabled:opacity-50 sm:min-h-0 sm:w-auto sm:py-1.5"
           >
             {state.kind === "submitting" ? "Submitting rollback…" : "Queue head rollback"}
           </button>

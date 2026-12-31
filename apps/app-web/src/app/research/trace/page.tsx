@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { api } from "@/client/api";
 import { DASHBOARD_STRATEGY_ID } from "@/client/strategy";
+import { IconSearch } from "@/components/icons";
 import { ReadStateNotice } from "@/components/read-state";
 import { TraceInputsTable } from "@/components/trace-inputs-table";
 import { loadAuthed } from "../../_load";
@@ -23,30 +24,37 @@ export default async function TracePage({ searchParams }: { searchParams: Promis
   return (
     <section aria-labelledby="trace-heading" className="space-y-6">
       <div>
-        <h1 id="trace-heading" className="text-2xl font-bold tracking-tight">Output trace</h1>
-        <p className="mt-2 text-sm text-gray-400">Resolves a materialized output to its <code className="text-accent">mart.metric_node_values</code> lineage.</p>
+        <h1 id="trace-heading" className="text-2xl font-bold tracking-tight text-white sm:text-3xl">Output trace</h1>
+        <p className="mt-1.5 text-sm text-muted-foreground">Resolves a materialized output to its <code className="text-accent-hover">mart.metric_node_values</code> lineage.</p>
       </div>
-      <form method="get" action="/research/trace" className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3 text-xs" data-testid="trace-issuer-picker">
-        <label htmlFor="trace-issuer-input" className="text-gray-400">Issuer ID</label>
-        <input
-          id="trace-issuer-input"
-          name="issuer_id"
-          defaultValue={issuer}
-          placeholder="issuer:cik:0000320193"
-          className="min-w-[240px] flex-1 rounded border border-border bg-background px-2.5 py-1 font-mono text-white"
-        />
-        <button type="submit" className="rounded bg-accent px-3 py-1 font-medium text-white hover:opacity-90">Inspect trace</button>
+      <form method="get" action="/research/trace" className="flex flex-col gap-3 rounded-2xl border border-border/80 bg-card/90 p-4 text-xs" data-testid="trace-issuer-picker">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <label htmlFor="trace-issuer-input" className="text-xs font-medium text-muted-foreground sm:shrink-0">Issuer ID</label>
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <IconSearch className="pointer-events-none absolute left-3 h-4 w-4 text-muted-foreground" />
+            <input
+              id="trace-issuer-input"
+              name="issuer_id"
+              defaultValue={issuer}
+              placeholder="issuer:cik:0000320193"
+              className="min-h-[44px] w-full rounded-xl border border-border bg-background/80 pl-9 pr-3 py-2 font-mono text-base text-white placeholder:text-muted-foreground focus:border-accent sm:min-h-0 sm:text-xs"
+            />
+          </div>
+          <button type="submit" className="min-h-[44px] rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white transition hover:bg-accent-hover active:opacity-85 sm:min-h-0 sm:text-xs">
+            Inspect trace
+          </button>
+        </div>
         {quickIssuers.length > 0 && (
-          <div className="flex w-full flex-wrap items-center gap-1.5 pt-1">
-            <span className="text-gray-500">Quick pick:</span>
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:flex-wrap">
+            <span className="shrink-0 text-muted-foreground">Quick pick:</span>
             {quickIssuers.map((d) => (
               <Link
                 key={d.issuer_id}
                 href={`/research/trace?issuer_id=${encodeURIComponent(d.issuer_id)}&cutoff=${encodeURIComponent(d.cutoff_at)}`}
-                className={`rounded-full border px-2 py-0.5 font-mono transition ${
+                className={`shrink-0 whitespace-nowrap rounded-full border px-3 py-1.5 font-mono transition active:opacity-80 sm:px-2.5 sm:py-1 ${
                   d.issuer_id === issuer
-                    ? "border-accent bg-accent/15 text-white"
-                    : "border-border text-gray-300 hover:border-accent hover:text-white"
+                    ? "border-accent bg-accent/20 text-white"
+                    : "border-border bg-background/50 text-gray-300 hover:border-accent hover:text-white"
                 }`}
               >
                 {d.label}
@@ -59,21 +67,21 @@ export default async function TracePage({ searchParams }: { searchParams: Promis
       {!issuer && quickIssuers.length === 0 && <ReadStateNotice state={{ kind: "empty" }} />}
       {data && !data.available && <ReadStateNotice state={{ kind: "unavailable", reason: data.reason ?? "trace_not_found" }} />}
       {data?.available && (
-        <dl className="space-y-4 rounded-xl border border-border bg-card p-5 text-sm">
+        <dl className="space-y-4 rounded-2xl border border-border/80 bg-card/90 p-4 text-sm sm:p-5">
           <div>
-            <dt className="text-gray-500">Trace ID</dt>
-            <dd data-evidence="true" className="font-mono text-xs text-gray-200">{data.trace_id || "—"}</dd>
+            <dt className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Trace ID</dt>
+            <dd data-evidence="true" className="mt-1 font-mono text-xs text-gray-200">{data.trace_id || "—"}</dd>
           </div>
           <div>
-            <dt className="text-gray-500">Subject / cutoff</dt>
-            <dd title={data.issuer_id}>
-              <span>{data.label}</span>{" "}
-              <code data-evidence="true" className="ml-1 rounded bg-gray-500/15 px-1.5 py-0.5 font-mono text-xs text-gray-400">{data.issuer_id}</code>
-              {data.cutoff_at ? ` @ ${data.cutoff_at}` : ""}
+            <dt className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Subject / cutoff</dt>
+            <dd className="mt-1 flex flex-wrap items-center gap-1.5" title={data.issuer_id}>
+              <span className="font-medium text-white">{data.label}</span>
+              <code data-evidence="true" className="rounded-md bg-gray-500/15 px-1.5 py-0.5 font-mono text-xs text-muted-foreground">{data.issuer_id}</code>
+              {data.cutoff_at ? <span className="font-mono text-xs text-muted-foreground">@ {data.cutoff_at}</span> : null}
             </dd>
           </div>
           <div>
-            <dt className="text-gray-500">Decision inputs</dt>
+            <dt className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Decision inputs</dt>
             <dd>
               <TraceInputsTable
                 nodeValues={data.node_values ?? []}
