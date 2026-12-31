@@ -24,18 +24,21 @@ type NavItem = {
   Icon: ComponentType<SVGProps<SVGSVGElement>>;
 };
 
-const PRIMARY_LINKS: readonly NavItem[] = [
-  { href: "/research/coverage", label: "Coverage", shortLabel: "Coverage", description: "Wide panel & macro inputs", Icon: IconCoverage },
+export const PRIMARY_RESEARCH_LINKS: readonly NavItem[] = [
   { href: "/research/rankings", label: "Rankings", shortLabel: "Rankings", description: "Three-tier valuation gap", Icon: IconRankings },
-  { href: "/research/themes", label: "Theme purity", shortLabel: "Themes", description: "Segment revenue purity", Icon: IconThemes },
+  { href: "/research/themes", label: "Themes", shortLabel: "Themes", description: "Segment revenue purity", Icon: IconThemes },
+  { href: "/research/holdings", label: "Holdings", shortLabel: "Holdings", description: "ETF N-PORT look-through", Icon: IconHoldings },
   { href: "/research/backtest", label: "Backtests", shortLabel: "Backtests", description: "PIT strategy validation", Icon: IconBacktests },
 ];
 
-const SECONDARY_LINKS: readonly NavItem[] = [
-  { href: "/research/holdings", label: "Holdings", shortLabel: "Holdings", description: "ETF N-PORT look-through valuation", Icon: IconHoldings },
-  { href: "/research/trace", label: "Trace", shortLabel: "Trace", description: "Metric forest & filing lineage", Icon: IconTrace },
+export const SECONDARY_RESEARCH_LINKS: readonly NavItem[] = [
   { href: "/research/library", label: "Library", shortLabel: "Library", description: "Research cards, reports & notes", Icon: IconLibrary },
+  { href: "/research/coverage", label: "Coverage", shortLabel: "Coverage", description: "Macro rates & panel coverage", Icon: IconCoverage },
+  { href: "/research/trace", label: "Trace", shortLabel: "Trace", description: "Filing & metric lineage", Icon: IconTrace },
 ];
+
+const ALL_LINKS = [...PRIMARY_RESEARCH_LINKS, ...SECONDARY_RESEARCH_LINKS];
+const LAST_SECTION_KEY = "ta_last_section";
 
 function isActivePath(pathname: string, href: string): boolean {
   return pathname === href || pathname.startsWith(`${href}/`);
@@ -45,10 +48,21 @@ export function ResearchNav() {
   const pathname = usePathname();
   const [moreOpen, setMoreOpen] = useState(false);
 
-  const secondaryActive = SECONDARY_LINKS.some((link) => isActivePath(pathname, link.href));
+  const secondaryActive = SECONDARY_RESEARCH_LINKS.some((link) => isActivePath(pathname, link.href));
 
   useEffect(() => {
     setMoreOpen(false);
+    const matched = ALL_LINKS.find((link) => isActivePath(pathname, link.href));
+    if (matched) {
+      try {
+        window.sessionStorage.setItem(
+          LAST_SECTION_KEY,
+          JSON.stringify({ href: matched.href, label: matched.shortLabel }),
+        );
+      } catch {
+        // Ignore storage errors in restricted contexts.
+      }
+    }
   }, [pathname]);
 
   useEffect(() => {
@@ -74,8 +88,8 @@ export function ResearchNav() {
         />
       )}
 
-      <div className="max-md:relative max-md:z-40 max-md:grid max-md:grid-cols-5 max-md:items-stretch max-md:gap-0.5 max-md:border-t max-md:border-border/90 max-md:bg-[#0b0f1a]/92 max-md:pb-[max(0.35rem,env(safe-area-inset-bottom,0px))] max-md:pl-[max(0.5rem,env(safe-area-inset-left,0px))] max-md:pr-[max(0.5rem,env(safe-area-inset-right,0px))] max-md:pt-1 max-md:backdrop-blur-xl md:contents">
-        {PRIMARY_LINKS.map(({ href, label, shortLabel, Icon }) => {
+      <div className="max-md:relative max-md:z-40 max-md:grid max-md:grid-cols-5 max-md:items-stretch max-md:gap-0.5 max-md:border-t max-md:border-border/90 max-md:bg-[#0b0f1a]/94 max-md:pb-[max(0.35rem,env(safe-area-inset-bottom,0px))] max-md:pl-[max(0.5rem,env(safe-area-inset-left,0px))] max-md:pr-[max(0.5rem,env(safe-area-inset-right,0px))] max-md:pt-1 max-md:backdrop-blur-xl md:contents">
+        {PRIMARY_RESEARCH_LINKS.map(({ href, label, shortLabel, Icon }) => {
           const current = isActivePath(pathname, href);
           return (
             <Link
@@ -124,7 +138,7 @@ export function ResearchNav() {
         id="research-more-sheet"
         className={
           moreOpen
-            ? "ios-sheet-enter fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] z-50 rounded-2xl border border-border bg-[#151a2b]/95 p-2 shadow-2xl shadow-black/70 backdrop-blur-2xl md:static md:contents"
+            ? "ios-sheet-enter fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] z-50 rounded-2xl border border-border bg-[#151a2b]/96 p-2 shadow-2xl shadow-black/75 backdrop-blur-2xl md:static md:contents"
             : "max-md:hidden md:contents"
         }
       >
@@ -140,7 +154,7 @@ export function ResearchNav() {
           </button>
         </div>
         <div className="flex flex-col gap-1 md:contents">
-          {SECONDARY_LINKS.map(({ href, label, description, Icon }) => {
+          {SECONDARY_RESEARCH_LINKS.map(({ href, label, description, Icon }) => {
             const current = isActivePath(pathname, href);
             return (
               <Link

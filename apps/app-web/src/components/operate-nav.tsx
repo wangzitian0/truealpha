@@ -14,7 +14,7 @@ export function OperateNav() {
   return (
     <nav
       aria-label="Operate navigation"
-      className="ios-segmented w-full overflow-x-auto no-scrollbar sm:w-auto"
+      className="ios-segmented min-w-0 flex-1 overflow-x-auto no-scrollbar sm:flex-none"
     >
       {OPERATE_LINKS.map((link) => {
         const current =
@@ -28,8 +28,8 @@ export function OperateNav() {
             aria-current={current ? "page" : undefined}
             className={
               current
-                ? "flex-1 rounded-lg bg-amber-500/20 px-3 py-2 text-center text-xs font-semibold text-amber-200 ring-1 ring-inset ring-amber-400/40 transition sm:flex-none sm:py-1.5"
-                : "flex-1 rounded-lg px-3 py-2 text-center text-xs font-medium text-gray-300 transition hover:bg-card-elevated hover:text-white sm:flex-none sm:py-1.5"
+                ? "inline-flex flex-1 items-center justify-center whitespace-nowrap rounded-lg bg-amber-500/20 px-2.5 py-1.5 text-center text-xs font-semibold text-amber-200 ring-1 ring-inset ring-amber-400/40 transition sm:flex-none sm:px-3"
+                : "inline-flex flex-1 items-center justify-center whitespace-nowrap rounded-lg px-2.5 py-1.5 text-center text-xs font-medium text-gray-300 transition hover:bg-card-elevated hover:text-white sm:flex-none sm:px-3"
             }
           >
             {link.label}
