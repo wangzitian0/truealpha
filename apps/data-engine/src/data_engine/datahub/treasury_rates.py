@@ -42,6 +42,10 @@ DATE_COLUMN = "Date"
 DATE_FORMAT = "%m/%d/%Y"
 CONFIDENCE = Decimal("0.92")
 COMPLETE_FROM = (12, 29)
+#: The Treasury makes the file of a year with its first business day. January 7 is late enough for
+#: every holiday and weekend, and the run that publishes after it. Through this day a missing file
+#: of the current year is expected; the series age limit still judges the stored rates (#2195).
+NEW_YEAR_FILE_DUE = (1, 7)
 _LOCK_NAME = "mart.macro_series_daily"
 
 _UPSERT_CATALOG_SQL = (
@@ -68,6 +72,10 @@ class TreasuryFetchError(RuntimeError):
 
 class TreasuryFormatError(ValueError):
     pass
+
+
+class TreasuryNotPublishedError(TreasuryFetchError):
+    """The Treasury has no file for the year (HTTP 404)."""
 
 
 class TreasuryRefreshError(RuntimeError):
@@ -126,7 +134,8 @@ def fetch_year(year: int, identity: FetchKey) -> bytes:
             max_attempts=3,
         )
     if response.status_code != 200:
-        raise TreasuryFetchError(
+        error = TreasuryNotPublishedError if response.status_code == 404 else TreasuryFetchError
+        raise error(
             f"the Treasury answered HTTP {response.status_code} for the {year} file ({len(response.content)} bytes)"
         )
     return bytes(response.content)
@@ -349,6 +358,13 @@ def refresh_macro_series(
             results.append(year_result)
         except Exception as error:  # noqa: BLE001
             connection.rollback()
+            if (
+                isinstance(error, TreasuryNotPublishedError)
+                and year == today.year
+                and today <= date(year, *NEW_YEAR_FILE_DUE)
+            ):
+                log.warning("treasury %s file is not published yet", year)
+                continue
             log.exception("treasury %s file failed", year)
             failures.append(f"{year}: {type(error).__name__}: {error}")
             first_error = first_error or error
