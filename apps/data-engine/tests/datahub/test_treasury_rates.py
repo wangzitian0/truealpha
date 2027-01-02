@@ -12,6 +12,8 @@ from data_engine.datahub import treasury_rates
 from data_engine.datahub.treasury_rates import (
     BASE_URL,
     TreasuryFormatError,
+    TreasuryRefreshError,
+    YearResult,
     fetch_key_of,
     parse_par_yield_csv,
     refresh_macro_series,
@@ -117,3 +119,39 @@ def test_refresh_macro_series_fetches_historical_bundle_once_across_years(monkey
     assert persisted_years == [2023, 2022]
     assert [r.year for r in results] == [2023, 2022]
     assert [r.inserted for r in results] == [3, 3]
+
+
+@pytest.mark.parametrize(
+    ("today", "failing_year", "status", "fails"),
+    [
+        (date(2027, 1, 1), 2027, 404, False),
+        (date(2027, 1, 7), 2027, 404, False),
+        (date(2027, 1, 8), 2027, 404, True),
+        (date(2027, 1, 2), 2026, 404, True),
+        (date(2027, 1, 2), 2027, 500, True),
+    ],
+    ids=["first-day", "last-day", "overdue", "earlier-year", "server-error"],
+)
+def test_only_a_missing_file_of_the_new_year_is_expected(
+    monkeypatch: pytest.MonkeyPatch, today: date, failing_year: int, status: int, fails: bool
+) -> None:
+    """The Treasury has no file for a year before its first business day (#2195)."""
+
+    def fake_refresh(_conn: object, year: int, **_kw: object) -> tuple[YearResult, None]:
+        if year == failing_year:
+            treasury_rates.fetch_year(year, MagicMock())
+        return YearResult(year=year, inserted=0, fetch_id=None, observations=0), None
+
+    monkeypatch.setattr(treasury_rates, "register_series", lambda *_a, **_kw: None)
+    monkeypatch.setattr(treasury_rates, "years_to_fetch", lambda *_a, **_kw: [2027, 2026])
+    monkeypatch.setattr(treasury_rates, "_refresh_year", fake_refresh)
+    monkeypatch.setattr(treasury_rates, "create_http_client", MagicMock())
+    monkeypatch.setattr(
+        treasury_rates.gateway, "http_get", lambda *_a, **_kw: MagicMock(status_code=status, content=b"")
+    )
+
+    if fails:
+        with pytest.raises(TreasuryRefreshError, match=f"{failing_year}: Treasury"):
+            refresh_macro_series(MagicMock(), today=today)
+    else:
+        assert [r.year for r in refresh_macro_series(MagicMock(), today=today)] == [2026]
